@@ -27,8 +27,9 @@ One command, `make check`, runs all local gates; `make workflow-check` compares 
 | Evidence for the exact tree, tool versions, tested binary | partly (tree id for the build host) | IMPLEMENTED_AND_ENFORCED |
 | Negative tests of the gates | partly | IMPLEMENTED_AND_ENFORCED (`make gates-selftest` and the self-tests) |
 | RPM, lifecycle with real root, full disk, lintian | GitHub | GitHub only, named in every run |
-| Branch protection | not available on the current plan | MISSING, needs the hosting plan or a public repository |
-| actionlint, ruff, gitleaks over the history, CodeQL, scorecard | proposed | later milestone, optional |
+| Branch protection | not available while the repository was private | IMPLEMENTED_AND_ENFORCED: pull request and the three required checks, also for administrators; no force push or deletion; release tags are fixed (repository setting) |
+| CodeQL, gitleaks over the history, OSV-Scanner, Semgrep, dependency review, Scorecard | proposed | workflows present, advisory; not required checks until validated |
+| actionlint, ruff | proposed | later milestone, optional |
 | nftables, daemon and firewall gates of NFTBan | - | NOT_APPLICABLE |
 
 ## 1. How the reference projects do it (read-only inspection via `gh api`)
@@ -53,18 +54,18 @@ Status: **existing** (already in iMVScan) · **added now** (this change) · **pr
 | check-ai-coauthor-trailers.sh `--selftest` (Policy Gates, required); ISEDRAF DCO (required) | commit attribution | `scripts/ci/check-attribution.sh` in ci/security-policy; per-file `Assisted-by` and no-AI-owner rules (H11, H12) in `headers-check` | existing; per-file **added now** |
 | Dependency review (PR), OSV-Scanner (weekly), `go mod tidy` drift (required) | dependency policy | `make deny` (licences, bans, sources, advisories) in ci/security-policy | existing |
 | govulncheck (push/PR + weekly), OSV-Scanner | known vulnerabilities | `make audit` (RustSec) in ci/security-policy. Advisories appear without code changes, so a weekly re-run is needed | existing; weekly **proposed scheduled** |
-| gitleaks-action "Scan for secrets" (required) | secret scanning | `make secrets-check`: `git grep` for credential shapes (private keys, cloud/GitHub/Slack/API tokens, `user:pass@` URLs, SecuriteInfo signature-URL tokens, `password=`-style assignments); prints file:line only; fails closed on grep errors. Hosted secret scanning is unavailable on the private plan (R22). gitleaks with history scan | grep **added now**; gitleaks **proposed scheduled** (runner-only, binary rather than the action) |
+| gitleaks-action "Scan for secrets" (required) | secret scanning | `make secrets-check`: `git grep` for credential shapes (private keys, cloud/GitHub/Slack/API tokens, `user:pass@` URLs, SecuriteInfo signature-URL tokens, `password=`-style assignments); prints file:line only; fails closed on grep errors. gitleaks scans the history (`gitleaks.yml`) | grep enforced; gitleaks advisory |
 | — (Go/Bash project) | unsafe-code policy | `[lints.rust] unsafe_code = "forbid"` (compile-enforced) + `make unsafe-check` in ci/security-policy: forbid lint still present, no `unsafe` block/fn/impl/trait/extern and no `allow/expect/warn(unsafe_code)` in `src/`, `tests/` | lint existing; check **added now** |
 | `go mod tidy` verification (required) | unused dependencies | `cargo machete` (HLD-AMD-001 §10.3 listed it for P1; not yet done). `cargo udeps` needs nightly: not proposed | **proposed scheduled** (runner-only) |
 | — (Go version pinned) | MSRV | `rust-version = "1.95"` is declared but only the pinned 1.100.1 toolchain is ever built. Either `cargo +1.95 check --locked` weekly, or raise `rust-version` to the tested toolchain | **proposed scheduled** / owner decision |
 | Docs Quality (required), schema drift (required) | docs drift | `make notices-check` (THIRD_PARTY_NOTICES and THIRD_PARTY_LICENSES vs Cargo.lock, every licence expression has its text) in ci/security-policy; `docs-check` (CLI help, schemas, feeds) planned in ci/quality (HLD-AMD-002 §10) | notices existing; docs-check planned P3 |
-| CodeQL (required + weekly) | semantic SAST | CodeQL for Rust on a private repository needs GitHub Advanced Security (R22, D-14) | N/A on current plan; revisit at public release |
-| Semgrep (required + weekly) | pattern SAST | `semgrep scan --config auto` (Rust rules) | **proposed scheduled** (runner-only) |
+| CodeQL (required + weekly) | semantic SAST | `codeql.yml`: Rust, Python and workflows, weekly and on pull requests | advisory until validated |
+| Semgrep (required + weekly) | pattern SAST | `semgrep.yml`: Rust, Python, workflow and secret rules, weekly and on pull requests | advisory until validated |
 | release.yml syft SBOM; ISEDRAF SBOM attestation | SBOM | THIRD_PARTY_NOTICES is the interim inventory. `cargo cyclonedx` or syft at release | **proposed release** (P6) |
 | fuzz.yml (weekly) | fuzzing | fuzz smoke, 2 seeds × 200k iterations in ci/tests | existing; long runs **proposed scheduled** |
 | `*-falsifiability.sh`, `--selftest`; ISEDRAF `check-falsifiable` (required) | gates proven able to fail | `headers-selftest` (22 mutations); `secrets-check`/`unsafe-check` verified with canaries (§4). `check-attribution.sh` has no self-test yet | partly **added now**; attribution self-test proposed |
-| Scorecard (weekly), SHA-pinned actions | supply-chain posture | actions are tag-pinned in `ci.yml` (comment says: pin to SHAs before enabling). Scorecard targets public repositories | SHA pinning before first run; Scorecard N/A while private |
-| Branch protection with required contexts; ISEDRAF ruleset | merge gate | free private plan: rulesets unavailable (HTTP 403); the three checks are conventions plus local `make check` | N/A (plan), documented in HLD-AMD-002 §11 |
+| Scorecard (weekly), SHA-pinned actions | supply-chain posture | every action is pinned to a commit SHA (`make workflow-check`); `scorecard.yml` runs weekly and publishes the score | pins enforced; Scorecard advisory |
+| Branch protection with required contexts; ISEDRAF ruleset | merge gate | the three required checks plus local `make check`; the rule itself is a repository setting | enforced |
 | markdownlint, shfmt (weekly) | style | not proposed: no requirement they would verify (HLD-AMD-001 §10.3 rule) | N/A |
 
 ### No scheduled workflow is added now

@@ -132,6 +132,8 @@ def main():
                         "(owner action: review, then run `scripts/release/owner-signoff.sh " + rhead[:12] + " " + a.branch + "` "
                         "in an interactive terminal; it changes messages only and keeps trees and merges identical)")
 
+    # Argument list, no shell; local is the output of git rev-parse.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     ev = subprocess.run([sys.executable, "-I", "scripts/ci/verify.py", "evidence", local], capture_output=True, text=True)
     if ev.returncode != 0:
         blocking.append("validation: " + (ev.stderr.strip().splitlines() or ["no evidence"])[-1])

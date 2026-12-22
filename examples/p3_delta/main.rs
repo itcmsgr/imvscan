@@ -171,6 +171,8 @@ fn dup(dir: &Path) {
 }
 
 fn main() {
+    // Developer benchmark: element 0 is never read, no security decision uses the arguments.
+    // nosemgrep: rust.lang.security.args.args
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("body") => body(Path::new(&a[2]), Path::new(&a[3]), Path::new(&a[4]), a[5].parse().unwrap()),

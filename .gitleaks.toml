@@ -1,0 +1,27 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: gitleaks configuration: default rules plus one exact allowlist entry for a public signing key
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — allowlist entry and its canary checks
+# =============================================================================
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Zig release signing key: a minisign PUBLIC key, published on https://ziglang.org/download/"
+condition = "AND"
+paths = ['''^packaging/toolchain\.toml$''']
+regexTarget = "line"
+regexes = ['''^\s*minisign_key = "RW[A-Za-z0-9+/]{54}"\s*$''']

@@ -96,7 +96,7 @@ class Gen:
                     data = rnd(r, r.randint(64, 65536))
                     open(os.path.join(self.planted, fn), "wb").write(data)
                     self.expected[fn] = name
-                    digest_md5, digest_256, size = hashlib.md5(data).hexdigest(), hashlib.sha256(data).hexdigest(), len(data)
+                    digest_md5, digest_256, size = hashlib.md5(data, usedforsecurity=False).hexdigest(), hashlib.sha256(data).hexdigest(), len(data)
                 else:
                     data = None
                     digest_md5, digest_256, size = rnd(r, 16).hex(), rnd(r, 32).hex(), r.randint(64, 2**22)

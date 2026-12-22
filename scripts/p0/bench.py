@@ -28,6 +28,8 @@ man = json.load(open(a.corpus + "/manifest.json"))
 exp = {k: v for k, v in man["expected"].items()}
 for run in range(a.runs):
     cmd = shlex.split(a.wrap) + [a.bin, "scan", "--rules", a.corpus + "/rules", "--workers", str(a.workers), tree]
+    # Argument list, no shell; running the given binary and wrapper is the purpose of this harness.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     t = time.monotonic(); o = subprocess.run(cmd, capture_output=True); wall = time.monotonic() - t
     try:
         rep = json.loads(o.stdout)

@@ -95,7 +95,7 @@ def main():
         if i % 500 == 0:
             data[100:123] = b"IMVSCAN-P2-PLANTED-BODY"
         if i % 700 == 0:
-            hash_targets.append((hashlib.md5(data).hexdigest(), len(data)))
+            hash_targets.append((hashlib.md5(data, usedforsecurity=False).hexdigest(), len(data)))
         with open(os.path.join(d, "f%06d.bin" % i), "wb") as f:
             f.write(data)
     write_rules(root, 1, a.hex, 11, a.hashes, hash_targets, "A")

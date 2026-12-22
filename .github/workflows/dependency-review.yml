@@ -1,0 +1,65 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: dependency-review checks for iMVScan
+# Implements: ADR-008
+#
+# meta:type="workflow"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: ChatGPT (OpenAI) — workflow adaptation
+# Assisted-by: Claude Code (Anthropic) — coverage check of the changed lockfiles
+# =============================================================================
+name: dependency-review
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scan:
+    name: security/dependency-review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the merge commit and its first parent, for the check below
+      - id: ready
+        run: "true"
+      # The compare API answers 200 with an empty list for a commit that the graph does not know,
+      # and the action then passes. A changed lockfile must therefore be present in the answer.
+      - name: The dependency graph covers the changed lockfiles
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASEHEAD: ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASEHEAD" --jq '.[].manifest' > "$RUNNER_TEMP/graph.txt"
+          python3 -I - "$RUNNER_TEMP/graph.txt" <<'EOF'
+          import subprocess, sys, tomllib
+          def git(*a):
+              return subprocess.run(["git", *a], check=True, capture_output=True, text=True).stdout
+          def locks(rev):
+              paths = [p for p in git("ls-tree", "-r", "--name-only", rev).splitlines() if p.split("/")[-1] == "Cargo.lock"]
+              return {p: {(k["name"], k["version"]) for k in tomllib.loads(git("show", f"{rev}:{p}")).get("package", []) if "source" in k} for p in paths}
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              seen = set(fh.read().splitlines())
+          old, new = locks("HEAD^1"), locks("HEAD")
+          changed = sorted(p for p in old.keys() | new.keys() if old.get(p, set()) != new.get(p, set()))
+          missing = [p for p in changed if p not in seen]
+          print("changed lockfiles:", changed, "not in the dependency graph:", missing)
+          sys.exit(1 if missing else 0)
+          EOF
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          fail-on-severity: low   # as deny.toml: every known vulnerability fails
+          fail-on-scopes: runtime, development, unknown
+          license-check: false    # deny.toml (make deny) is the only licence policy

@@ -77,7 +77,7 @@ for i in range(a.files):
 
 with open(os.path.join(rules, "syn.hdb"), "w") as f:
     for j, (d, rel) in enumerate(hash_targets):
-        f.write("%s:%d:Syn.Hash.Hit.%d\n" % (hashlib.md5(d).hexdigest(), len(d), j))
+        f.write("%s:%d:Syn.Hash.Hit.%d\n" % (hashlib.md5(d, usedforsecurity=False).hexdigest(), len(d), j))
     for j in range(a.hash_rules - len(hash_targets)):   # decoys with plausible sizes
         f.write("%032x:%d:Syn.Hash.Decoy.%d\n" % (r.getrandbits(128), r.randint(200, 256 * 1024), j))
 with open(os.path.join(rules, "syn.hsb"), "w") as f:

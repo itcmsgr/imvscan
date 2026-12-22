@@ -25,7 +25,7 @@ make check RANGE=main..HEAD   # the same, commit attribution limited to the new 
 | Documentation | `make docs-check headers-check` | `make check` |
 | Release | - | `make release-check NOTES=...`, then the package tests |
 
-Checked only on GitHub: RPM build, package lifecycle on five distributions with a real root, full disk, lintian. The run prints them by name.
+Checked only on GitHub: RPM build, package lifecycle on fifteen distribution versions with a real root, full disk, lintian. The run prints them by name.
 
 ## Evidence
 

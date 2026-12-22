@@ -54,7 +54,7 @@ LOCAL_ONLY = {
     "sync-selftest": "tests the transfer scripts; CI transfers nothing",
 }
 # Not reproducible on a developer machine: reported by name, never counted as passed.
-GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (5 distributions, real root)", "packaging/diskfull", "packaging/lint-deb"]
+GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (15 distribution versions, real root)", "packaging/diskfull", "packaging/lint-deb"]
 # Workflow steps after the setup marker may only call make. The two exceptions need the event data or the runner.
 STEP_EXCEPTIONS = (re.compile(r"scripts/ci/check-attribution\.sh --require-signoff"), re.compile(r"^command -v strace "))
 TOOLS = [["git", "--version"], ["cargo", "--version"], ["rustc", "--version"], ["shellcheck", "--version"], ["cargo", "deny", "--version"],
@@ -142,7 +142,11 @@ def run(rng):
         print(f"  {res:<13}{name}" + ("" if res == "PASS" else f"   {log}"), flush=True)
     rec = {"schema": 1, "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "host": platform.node(),
            "before": before, "after": identity(), "tools": versions(), "executables": executables(), "gates": results, "github_only": GITHUB_ONLY}
+    # Argument list, no shell; the range comes from the developer who runs this and git validates it.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     att = subprocess.run(["scripts/ci/check-attribution.sh"] + ([base] if base else []), capture_output=True, text=True)
+    # Argument list, no shell; the range comes from the developer who runs this and git validates it.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     dco = subprocess.run(["scripts/ci/check-attribution.sh", "--require-signoff"] + ([base] if base else []), capture_output=True, text=True)
     rec["commits"] = {"range": base or "whole history", "attribution": "PASS" if att.returncode == 0 else "FAIL",
                       "sign_off": "PASS" if dco.returncode == 0 else "MISSING (the author signs; required for a push)"}

@@ -20,7 +20,7 @@
 # Packaging and installation-lifecycle tests: builds the experimental DEB, RPM and portable
 # artifacts from packaging/manifest.toml and runs the lifecycle suites in distribution
 # containers. No secrets; no publication: artifacts move between jobs of one run only, are
-# visible only to collaborators of this private repository and expire after one day.
+# treated as public and retained for one day.
 name: packaging
 on:
   workflow_dispatch:
@@ -61,7 +61,7 @@ jobs:
       - name: Portable archive lifecycle (unprivileged)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/portable.sh --artifacts target/packages
-      - name: Hand the artifacts to the next jobs (private, one day)
+      - name: Hand the artifacts to the next jobs (one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -111,7 +111,7 @@ jobs:
       - name: Static artifact checks including the RPM
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/static.sh --artifacts target/packages
-      - name: Hand the RPMs to the lifecycle jobs (private, one day)
+      - name: Hand the RPMs to the lifecycle jobs (one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -127,7 +127,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["rockylinux:9", "almalinux:10", "debian:12", "ubuntu:24.04", "opensuse/leap:15.6"]
+        image:
+          - "ubuntu:22.04"
+          - "ubuntu:24.04"
+          - "ubuntu:26.04"
+          - "debian:12"
+          - "debian:13"
+          - "registry.access.redhat.com/ubi9/ubi:latest"
+          - "registry.access.redhat.com/ubi10/ubi:latest"
+          - "rockylinux:9"
+          - "rockylinux/rockylinux:10"
+          - "almalinux:9"
+          - "almalinux:10"
+          - "registry.suse.com/bci/bci-base:15.7"
+          - "registry.suse.com/bci/bci-base:16.0"
+          - "opensuse/leap:15.6"
+          - "opensuse/leap:16.0"
     container: ${{ matrix.image }}
     steps:
       - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
