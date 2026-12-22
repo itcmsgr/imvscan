@@ -1,0 +1,78 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Issue form for false positives
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — issue forms
+# =============================================================================
+name: False positive
+description: iMVScan reported a file that is legitimate
+title: "[False positive] "
+labels: ["false-positive", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. False positive reports make the rules better for everyone.
+        Do not attach malware, database copies or customer files. A SHA-256 digest is enough.
+        Report a security problem in iMVScan itself privately: https://github.com/itcmsgr/imvscan/security/advisories/new
+  - type: input
+    id: version
+    attributes:
+      label: iMVScan version
+      description: "Output of: imvscan --version"
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule name
+      description: The name of the rule as the report shows it
+    validations:
+      required: true
+  - type: input
+    id: software
+    attributes:
+      label: Software and version
+      description: The product that the file belongs to, for example a WordPress plugin with its version
+    validations:
+      required: true
+  - type: input
+    id: sha256
+    attributes:
+      label: SHA-256 of the file
+      description: "Output of: sha256sum FILE"
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Where can we get the original file?
+      description: "A link to the official download, and the path of the file inside it"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: "Part of the report, without private data"
+    validations:
+      required: false
+  - type: checkboxes
+    id: public
+    attributes:
+      label: This page is public
+      options:
+        - label: "I removed passwords, customer names, domains, IP addresses and private paths, and I attached no malware."
+          required: true

@@ -1,0 +1,56 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Issue form for ideas
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — issue forms
+# =============================================================================
+name: Idea
+description: Suggest an improvement, a rule source or a new feature
+title: "[Idea] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For an open question or an early thought, use Discussions.
+        Do not attach malware, database copies or customer files. A SHA-256 digest is enough.
+        Report a security problem in iMVScan itself privately: https://github.com/itcmsgr/imvscan/security/advisories/new
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: "Describe your work and what is missing today"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like?
+      description: "For a rule source, add the link and the licence"
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you use today?
+      description: "Other tools or workarounds"
+    validations:
+      required: false
+  - type: checkboxes
+    id: public
+    attributes:
+      label: This page is public
+      options:
+        - label: "I removed passwords, customer names, domains, IP addresses and private paths, and I attached no malware."
+          required: true

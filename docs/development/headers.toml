@@ -1484,6 +1484,51 @@ type = "config"
 stability = "EXPERIMENTAL"
 assisted_by = ["Claude Code (Anthropic) — allowlist entry and its canary checks"]
 
+[files.".github/ISSUE_TEMPLATE/bug_report.yml"]
+purpose = "Issue form for bugs"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/config.yml"]
+purpose = "Issue form chooser: contact links"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/false_positive.yml"]
+purpose = "Issue form for false positives"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/feature_request.yml"]
+purpose = "Issue form for ideas"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/missed_detection.yml"]
+purpose = "Issue form for malware without a match"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
 [files.".github/dependabot.yml"]
 purpose = "Dependabot version updates for the two Cargo lockfiles and the pinned actions"
 implements = ["ADR-008"]

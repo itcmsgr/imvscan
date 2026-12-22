@@ -1,0 +1,98 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Issue form for bugs
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — issue forms
+# =============================================================================
+name: Bug
+description: iMVScan or its package does not work as documented
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Include the exact command and the complete message.
+        Do not attach malware, database copies or customer files. A SHA-256 digest is enough.
+        Report a security problem in iMVScan itself privately: https://github.com/itcmsgr/imvscan/security/advisories/new
+  - type: input
+    id: version
+    attributes:
+      label: iMVScan version
+      description: "Output of: imvscan --version"
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: Distribution
+      options:
+        - "Ubuntu 26.04"
+        - "Ubuntu 24.04"
+        - "Ubuntu 22.04"
+        - "Debian 13"
+        - "Debian 12"
+        - "Red Hat Enterprise Linux 10"
+        - "Red Hat Enterprise Linux 9"
+        - "Rocky Linux 10"
+        - "Rocky Linux 9"
+        - "AlmaLinux 10"
+        - "AlmaLinux 9"
+        - "SUSE Linux Enterprise Server 16.0"
+        - "SUSE Linux Enterprise Server 15 SP7"
+        - "openSUSE Leap 16.0"
+        - "openSUSE Leap 15.6"
+        - "Other (name it below)"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - DEB
+        - RPM
+        - Portable archive
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: "The commands, in order"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: "Include the message and the exit code"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of imvscan doctor
+      description: "And the name of the distribution, if it is not in the list"
+    validations:
+      required: false
+  - type: checkboxes
+    id: public
+    attributes:
+      label: This page is public
+      options:
+        - label: "I removed passwords, customer names, domains, IP addresses and private paths, and I attached no malware."
+          required: true

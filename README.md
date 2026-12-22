@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="#download-deb-rpm-portable">Download</a> · <a href="#install-on-debian-ubuntu-rhel-rocky-linux-almalinux-and-suse">Install and scan</a> · <a href="#read-the-scan-report">Read the report</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md">Architecture</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/itcmsgr/imvscan/issues">Report a bug or suggest an idea</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/CREDITS.md">Credits</a></strong>
+  <strong><a href="#download-deb-rpm-portable">Download</a> · <a href="#install-on-debian-ubuntu-rhel-rocky-linux-almalinux-and-suse">Install and scan</a> · <a href="#read-the-scan-report">Read the report</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md">Architecture</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/itcmsgr/imvscan/discussions">Discussions</a> · <a href="https://github.com/itcmsgr/imvscan/issues/new/choose">Report a problem</a> · <a href="https://github.com/itcmsgr/imvscan/blob/main/CREDITS.md">Credits</a></strong>
 </p>
 
 **iMVScan is an offline malware scanner for Linux web servers.** Run it from the command line on a website directory or a copy of a backup. It checks the files for PHP web shells, backdoors and other known malware with YARA rules. The report names each rule that matched, the author of the rule and the files that the scanner could not inspect.
@@ -188,6 +188,16 @@ No. Scans run offline. Files are not uploaded and the program sends no telemetry
 
 **Does it replace ClamAV or Linux Malware Detect?**
 No. iMVScan is a separate, independent project. This Preview does not read ClamAV databases (CVD, CLD) and does not run logical signatures (LDB). Use it to evaluate an additional scan on demand, and keep the protection that you already have.
+
+## Questions, reports and ideas
+
+| You want to | Use |
+|---|---|
+| Ask a question or share experience | [Discussions](https://github.com/itcmsgr/imvscan/discussions) |
+| Report a false positive, missed malware, a bug or an idea | [Choose a form](https://github.com/itcmsgr/imvscan/issues/new/choose) |
+| Report a vulnerability in iMVScan | [Private report](https://github.com/itcmsgr/imvscan/security/advisories/new) |
+
+Do not attach malware or customer files: a SHA-256 digest is enough. See [Support](https://github.com/itcmsgr/imvscan/blob/main/.github/SUPPORT.md).
 
 ## Documentation
 
