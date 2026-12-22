@@ -27,7 +27,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-imvscan = { path = "..", version = "0.0.1" }
+imvscan = { path = "..", version = "0.1.0" }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 # Separate crate, never a member of the product build (nightly-only, scheduled/manual).
