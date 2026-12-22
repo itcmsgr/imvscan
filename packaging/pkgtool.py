@@ -392,6 +392,8 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     if os.path.exists(out):
         shutil.rmtree(out)
     os.makedirs(root)
+    # The package root becomes /, which is 0755.
+    # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     os.chmod(root, 0o755)
     generated = {
         "@binary": None,
@@ -430,6 +432,8 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     # Modes: implicit parents 0755, then every manifest entry exactly.
     for dp, dns, fns in os.walk(root):
         for d in dns:
+            # Packaged system directories are 0755; manifest modes are applied below.
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
             os.chmod(os.path.join(dp, d), 0o755)
         for f in fns:
             os.chmod(os.path.join(dp, f), 0o644)
@@ -443,6 +447,8 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
         for name in (("preinst", "postinst", "prerm", "postrm") if target == "deb" else ("pre", "post", "preun", "postun", "posttrans")):
             with open(os.path.join(meta, name), "w", encoding="utf-8") as fh:
                 fh.write(maintainer_script(m, target, version, db_schema, name, test_fail))
+            # Maintainer scripts must be executable.
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
             os.chmod(os.path.join(meta, name), 0o755)
     with open(os.path.join(meta, "inventory.tsv"), "w", encoding="utf-8") as fh:
         fh.write(inventory_text(m, target))
@@ -499,7 +505,7 @@ def build_deb(m, stage_dir, version, out):
             size += os.path.getsize(fp)
     md5 = []
     for fp in sorted(files):
-        h = hashlib.md5(open(fp, "rb").read()).hexdigest()
+        h = hashlib.md5(open(fp, "rb").read(), usedforsecurity=False).hexdigest()
         md5.append(f"{h}  {os.path.relpath(fp, root)}")
     desc_lines = pkg["description"].strip("\n").split("\n")
     long = "\n".join(" " + (line if line.strip() else ".") for line in desc_lines)
@@ -521,7 +527,11 @@ def build_deb(m, stage_dir, version, out):
         os.utime(p, (epoch, epoch))
     for name in ("preinst", "postinst", "prerm", "postrm"):
         shutil.copy2(os.path.join(meta, name), os.path.join(ctl, name))
+        # Maintainer scripts must be executable.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         os.chmod(os.path.join(ctl, name), 0o755)
+    # dpkg-deb requires mode 0755 to 0775 on the control directory.
+    # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     os.chmod(ctl, 0o755)
     os.utime(ctl, (epoch, epoch))
     subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "-z9", "--build", root, out], check=True,

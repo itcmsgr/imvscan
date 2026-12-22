@@ -1,0 +1,56 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: semgrep checks for iMVScan
+# Implements: ADR-008
+#
+# meta:type="workflow"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — workflow with pinned scanner version
+# =============================================================================
+name: semgrep
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "11 5 * * 1"
+permissions:
+  contents: read
+jobs:
+  scan:
+    name: security/semgrep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: ready
+        run: "true"
+      # Advisory: findings go to the Security tab for review. Only a scan that did not run fails the job.
+      - name: Semgrep rules for Rust, Python, workflows and secrets
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet --no-deps --require-hashes --only-binary :all: -r scripts/ci/semgrep-requirements.txt
+          "$RUNNER_TEMP/semgrep/bin/semgrep" scan --metrics=off --disable-version-check --config p/rust --config p/python --config p/github-actions --config p/secrets --sarif --output "$RUNNER_TEMP/raw.sarif" --json-output="$RUNNER_TEMP/raw.json"
+          python3 -I scripts/ci/semgrep-result.py self-test
+          python3 -I scripts/ci/semgrep-result.py "$RUNNER_TEMP/raw.sarif" "$RUNNER_TEMP/raw.json" semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep

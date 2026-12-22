@@ -663,6 +663,8 @@ fn yara(dir: &Path, max_files: usize, planted: Option<&Path>) {
 }
 
 fn main() {
+    // Developer benchmark: element 0 is never read, no security decision uses the arguments.
+    // nosemgrep: rust.lang.security.args.args
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("profile") => profile(Path::new(&a[2]), Path::new(&a[3])),

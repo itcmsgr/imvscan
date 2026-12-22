@@ -1,0 +1,28 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Issue form chooser: contact links
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — issue forms
+# =============================================================================
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/itcmsgr/imvscan/discussions
+    about: Help with installation and use, ideas, and experience from real servers
+  - name: Report a security vulnerability (private)
+    url: https://github.com/itcmsgr/imvscan/security/advisories/new
+    about: Never in a public issue or discussion. SECURITY.md has the other contact.
+  - name: Documentation
+    url: https://github.com/itcmsgr/imvscan#documentation
+    about: Commands, configuration, exit codes and known limitations

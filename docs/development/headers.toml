@@ -1413,3 +1413,127 @@ stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — packaging workflow jobs and matrix", "Claude Code (Anthropic) — actions pinned to commit SHAs, RPM built twice and compared", "Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step"]
+
+[files.".github/workflows/codeql.yml"]
+purpose = "codeql checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["ChatGPT (OpenAI) — workflow adaptation"]
+
+[files.".github/workflows/dependency-review.yml"]
+purpose = "dependency-review checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["ChatGPT (OpenAI) — workflow adaptation", "Claude Code (Anthropic) — coverage check of the changed lockfiles"]
+
+[files.".github/workflows/gitleaks.yml"]
+purpose = "gitleaks checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["ChatGPT (OpenAI) — workflow adaptation", "Claude Code (Anthropic) — verified scanner over the full history"]
+
+[files.".github/workflows/scorecard.yml"]
+purpose = "scorecard checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["ChatGPT (OpenAI) — workflow adaptation", "Claude Code (Anthropic) — published score with job-level permissions"]
+
+[files.".github/workflows/osv-scanner.yml"]
+purpose = "osv-scanner checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — workflow and pinned scanner"]
+
+[files."scripts/ci/semgrep-result.py"]
+purpose = "Accept a Semgrep result only when every pack loaded and every tracked source file was scanned"
+implements = ["ADR-008"]
+type = "ci-gate"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["output"]
+assisted_by = ["Claude Code (Anthropic) — scan completeness check and self-test"]
+
+[files.".github/workflows/semgrep.yml"]
+purpose = "semgrep checks for iMVScan"
+implements = ["ADR-008"]
+type = "workflow"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — workflow with pinned scanner version"]
+
+[files.".gitleaks.toml"]
+purpose = "gitleaks configuration: default rules plus one exact allowlist entry for a public signing key"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+assisted_by = ["Claude Code (Anthropic) — allowlist entry and its canary checks"]
+
+[files.".github/ISSUE_TEMPLATE/bug_report.yml"]
+purpose = "Issue form for bugs"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/config.yml"]
+purpose = "Issue form chooser: contact links"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/false_positive.yml"]
+purpose = "Issue form for false positives"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/feature_request.yml"]
+purpose = "Issue form for ideas"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/ISSUE_TEMPLATE/missed_detection.yml"]
+purpose = "Issue form for malware without a match"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — issue forms"]
+
+[files.".github/dependabot.yml"]
+purpose = "Dependabot version updates for the two Cargo lockfiles and the pinned actions"
+implements = ["ADR-008"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — Dependabot configuration"]

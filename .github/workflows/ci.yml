@@ -133,7 +133,7 @@ jobs:
       - name: File headers and per-file attribution
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: make headers-check
-      - name: Secret patterns (private repository, no hosted secret scanning)
+      - name: Secret patterns
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: make secrets-check
       - name: Unsafe-code policy (forbid lint kept, no unsafe blocks or lint overrides)

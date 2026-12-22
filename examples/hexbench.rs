@@ -58,6 +58,8 @@ fn load_corpus(dir: &Path, mib: usize) -> Vec<Vec<u8>> {
 }
 
 fn main() {
+    // Developer benchmark: element 0 is never read, no security decision uses the arguments.
+    // nosemgrep: rust.lang.security.args.args
     let a: Vec<String> = std::env::args().collect();
     let modes = a.get(4).cloned().unwrap_or_else(|| "ac-kinds,full".into());
     let r0 = rss_kib();

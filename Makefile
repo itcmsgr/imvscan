@@ -53,8 +53,11 @@ docs:
 docs-check:
 	$(CARGO) build --locked --quiet
 	scripts/ci/gen-docs.sh check $(IMVSCAN_BIN)
+# The fuzz crate has its own lockfile: it must resolve against this version and be free of advisories too.
 audit:
 	$(CARGO) audit
+	$(CARGO) metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
+	$(CARGO) audit --file fuzz/Cargo.lock
 remote-check:
 	scripts/ci/remote-check.sh check-code
 remote-fmt:

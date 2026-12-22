@@ -1,0 +1,50 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: osv-scanner checks for iMVScan
+# Implements: ADR-008
+#
+# meta:type="workflow"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — workflow and pinned scanner
+# =============================================================================
+name: osv-scanner
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "41 5 * * 1"
+permissions:
+  contents: read
+jobs:
+  scan:
+    name: security/osv-scanner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: ready
+        run: "true"
+      # A failed download or a wrong digest fails the check; it is never reported as a clean scan.
+      - name: Known vulnerabilities in the product and fuzz dependencies
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          set -eu
+          for f in Cargo.lock fuzz/Cargo.lock; do
+            grep -q '^\[\[package\]\]$' "$f" || { echo "::error::$f lists no packages; this is not a clean scan"; exit 1; }
+          done
+          curl -fsSL --retry 5 --retry-all-errors --max-time 120 -o "$RUNNER_TEMP/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile Cargo.lock --lockfile fuzz/Cargo.lock --lockfile requirements.txt:scripts/ci/semgrep-requirements.txt

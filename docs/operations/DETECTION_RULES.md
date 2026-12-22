@@ -2,7 +2,7 @@
 
 iMVScan installs a selection of the YARA rules of [signature-base](https://github.com/Neo23x0/signature-base)
 (Florian Roth and contributors). They are compiled on the machine after installation; nothing is downloaded.
-A subscription or an own rule set is optional.
+You can scan immediately with the bundled rules or add rules of your own.
 
 | | |
 |---|---|
@@ -28,7 +28,7 @@ A subscription or an own rule set is optional.
 - Report only: a match is a reason to look at the file. iMVScan never changes or deletes it.
 - No match does not mean that a file is clean. Files larger than the size limit and the members of archives are
   not inspected; the report counts both.
-- One rule is not reported (`WEBSHELL_PHP_Generic_Callback`): it matches legitimate administration code of
+- One rule is suppressed (`WEBSHELL_PHP_Generic_Callback`): it matches legitimate administration code of
   common WordPress plugins.
 - The rule files contain the text that they search for. iMVScan recognises its own rule files by their exact
   content and lists them as `own_rule_file`, not as detections. Another scanner may report them.
