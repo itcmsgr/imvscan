@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-history:2",
+  "title": "imvscan signatures history output",
+  "description": "JSON written to stdout by `imvscan signatures history`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "generations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rules_active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excluded_providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "global_exclusion_providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "load_peak_rss_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "compiled_size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "readable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "active",
+          "created_at",
+          "sources",
+          "rules_active",
+          "providers",
+          "excluded_providers",
+          "global_exclusion_providers",
+          "load_peak_rss_bytes",
+          "compiled_size_bytes",
+          "readable"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "generations"
+  ],
+  "additionalProperties": false
+}

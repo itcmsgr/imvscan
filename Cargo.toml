@@ -1,0 +1,88 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Crate manifest: dependencies, features (Pulley default, JIT evaluation only), MSRV, lint policy
+# Implements: ADR-005, ADR-027
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — dependency and feature configuration
+# Assisted-by: Claude Code (Anthropic) — signal-hook dependency selection
+# =============================================================================
+[package]
+name = "imvscan"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+description = "iMVScan — Intelligent Malware & Virus Scanner (P0 feasibility prototype)"
+repository = "https://github.com/itcmsgr/imvscan"
+publish = false
+
+[features]
+default = ["yara"]
+# YARA-X with wasmtime's Pulley interpreter — the only shipped mode (ADR-027 / OD-06).
+yara = ["yara-engine", "yara-x/pulley"]
+# Cranelift JIT — evaluation builds only, never shipped (incompatible with MemoryDenyWriteExecute).
+# Build with: --no-default-features --features yara-jit-eval
+yara-jit-eval = ["yara-engine"]
+# Internal: YARA-X dependency without choosing an execution mode.
+yara-engine = ["dep:yara-x"]
+# P3 investigation PROTOTYPES only (delta evaluation, precompiled generations). Enables the
+# examples/p3_* harnesses and tests/p3_delta_equivalence.rs. Never part of a shipped build.
+p3-prototype = []
+
+[dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+rustix = { version = "1.1", features = ["fs", "param", "process", "std"] }
+aho-corasick = "1.1"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+yara-x = { version = "1.25", optional = true, default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "math-module"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+clap_complete = "4.6.12"
+# Man pages generated from the clap tree (`imvscan __generate`, ADR-043); pure Rust (roff).
+clap_mangen = "0.3.4"
+# SIGINT/SIGTERM → cooperative scan cancellation through the safe `flag` API (the crate
+# confines the unsafe signal-handler registration; our crate stays forbid(unsafe_code)).
+# No default features: no iterator/channel thread.
+signal-hook = { version = "0.4.6", default-features = false }
+
+[[example]]
+name = "p3_delta"
+path = "examples/p3_delta/main.rs"
+required-features = ["p3-prototype", "yara"]
+
+[[example]]
+name = "p3_precompiled"
+required-features = ["p3-prototype", "yara"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[package.metadata.cargo-machete]
+# Owner-approved exception (2026-12-06), not a general suppression policy: md-5 IS used —
+# it is imported as `md5` (src/filesystem/reader.rs, src/signatures/exclusions.rs), which
+# cargo-machete does not map to the package name and reports as unused (false positive).
+# Any further entry needs its own recorded justification and owner approval.
+ignored = ["md-5"]

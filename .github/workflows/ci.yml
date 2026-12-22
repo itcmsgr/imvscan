@@ -1,0 +1,150 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: CI workflow: the three required aggregate checks (ci/quality, ci/tests, ci/security-policy)
+# Implements: ADR-008, ADR-052, ADR-053, ADR-054
+#
+# meta:type="workflow"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — CI job design, policy steps and parity checks
+# Assisted-by: Claude Code (Anthropic) — actions pinned to commit SHAs
+# =============================================================================
+# Three aggregate required checks (ADR register: ci/quality, ci/tests, ci/security-policy).
+# Runs on GitHub (first runs 2026-12-06). Actions are pinned to full commit SHAs (the tag is a comment;
+# make workflow-check rule W7). Mandatory checks never mask each other: see the setup marker.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+jobs:
+  quality:
+    name: ci/quality
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup show   # installs the toolchain pinned in rust-toolchain.toml
+      # Setup marker: every check below runs whenever setup succeeded, even if an earlier
+      # check failed, so one failure never hides another (the job still fails).
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - run: make fmt
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: make lint
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # Generated docs (man pages, completions, reference, JSON schemas) match the command tree.
+      - run: make docs-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - name: Feature matrix builds (Pulley default, JIT evaluation)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make feature-check
+      # Script and config hygiene (CI_PARITY.md): shell/Python syntax, TOML/YAML parse,
+      # no tracked bytecode, ShellCheck (preinstalled on ubuntu-24.04 runners).
+      - run: make lint-scripts
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: make shellcheck
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # Every gate is seen to reject bad input.
+      - run: make gates-selftest
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # The workflow itself: no mandatory check can be masked by an earlier failure, and every check is a
+      # make target that make check runs too.
+      - run: make workflow-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+  tests:
+    name: ci/tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup show
+      # Debug build: unit, grammar fixtures, malformed input, deterministic compiler,
+      # immutable-generation lifecycle and fault-injection tests.
+      # Setup marker: every check below runs whenever setup succeeded, even if an earlier
+      # check failed, so one failure never hides another (the job still fails).
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - run: make test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # Release build: fuzz smoke with more iterations, two fixed seeds (deterministic).
+      - name: Fuzz smoke
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make fuzz-smoke
+      # Runtime syscall evidence on the release binary (P3, R44): no network, no child process,
+      # writes confined to the portable root and output file, no W+X or executable anonymous
+      # memory, scan root read-only. strace is installed only if the runner image lacks it.
+      - name: Runtime syscall evidence
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends strace; }
+          make runtime-evidence
+      # Gate falsifiability: every header rule must be observed to fail on a mutated fixture.
+      - name: Header gate self-test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make headers-selftest
+  security-policy:
+    name: ci/security-policy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - run: cargo install --locked cargo-deny cargo-audit
+      # Setup marker: every check below runs whenever setup succeeded, even if an earlier
+      # check failed, so one failure never hides another (the job still fails).
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - run: make deny
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: make audit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # Only the licensed bundle is tracked and on by default; everything else stays off.
+      - name: Provider data and provider defaults
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make data-policy
+      - name: Commit attribution and DCO sign-off (ADR-052)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            scripts/ci/check-attribution.sh --require-signoff "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event.before }}" != 0000000000000000000000000000000000000000 ]; then
+            scripts/ci/check-attribution.sh --require-signoff "${{ github.event.before }}..${{ github.sha }}"
+          else scripts/ci/check-attribution.sh --require-signoff; fi
+      - name: Third-party notices are current
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make notices-check
+      # File headers (HEADER_POLICY.md): strict inside [policy].enforce of headers.toml; any file that
+      # carries a header is validated wherever it is; no AI may be named as owner or author.
+      - name: File headers and per-file attribution
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make headers-check
+      - name: Secret patterns (private repository, no hosted secret scanning)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make secrets-check
+      - name: Unsafe-code policy (forbid lint kept, no unsafe blocks or lint overrides)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make unsafe-check
+      # Source-only architecture invariants + gate self-test (ARCHITECTURE_INVENTORY.md §6); no cargo, < 1 s.
+      - name: Architecture invariants (no network/child processes, single authorities, allowlisted writers)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make architecture-check
+      # ADR-047: the compatibility matrix is generated from evidence records only (no hand edits,
+      # no declared or SUPPORTED levels). Source-only, < 1 s.
+      - name: Compatibility matrix matches its evidence records
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make compat-matrix-check

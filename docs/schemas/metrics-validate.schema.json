@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:metrics-validate:2",
+  "title": "imvscan metrics validate output",
+  "description": "JSON written to stdout by `imvscan metrics validate`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "families": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "published": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state_sequence": {
+              "type": "integer"
+            },
+            "state_epoch": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "generated_at": {
+              "type": "string"
+            },
+            "skipped_stale": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "last_skipped": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {},
+                  "required": [],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state_sequence",
+            "state_epoch",
+            "generated_at",
+            "skipped_stale",
+            "last_skipped"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "file",
+    "families",
+    "published",
+    "errors"
+  ],
+  "additionalProperties": false
+}

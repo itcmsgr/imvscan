@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Prove that the gates reject bad input: each gate passes on a copy of the tree and fails after one mutation
+# Implements: ADR-008
+#
+# meta:type="ci-gate"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="tmp"
+#
+# Assisted-by: Claude Code (Anthropic) — gate falsifiability tests
+# =============================================================================
+# Usage: scripts/ci/gates-selftest.sh BIN   (BIN: the imvscan binary built from this tree)
+# Works on a throwaway copy with its own Git repository; the work tree is only read. A case passes only
+# if the gate passed before the mutation, fails after it, and its output names the expected reason, so a
+# gate that merely crashes does not count.
+set -euo pipefail
+BIN=$(realpath -- "${1:?usage: gates-selftest.sh IMVSCAN_BINARY}")
+cd "$(dirname "$0")/../.."
+SRC=$PWD
+W=$(mktemp -d "${TMPDIR:-/tmp}/imvscan-gates.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+C=$W/copy
+mkdir "$C"
+git ls-files -z --cached --others --exclude-standard > "$W/list"
+[ -s "$W/list" ] || { echo "gates-selftest: empty file list" >&2; exit 2; }
+xargs -0 cp --parents -t "$C" -- < "$W/list"
+g() { git -C "$C" -c user.name=t -c user.email=t@example.org -c core.hooksPath=/dev/null "$@"; }
+g init -q
+g add -A
+g commit -qm base
+pass=0
+fail=0
+declare -A control
+
+gate() { (cd "$C" && env -u MAKEFLAGS -u MAKELEVEL "$@") > "$W/out" 2>&1; }
+
+# expect NAME REASON MUTATION GATE...   MUTATION is shell text run in the copy
+expect() {
+    local name=$1 reason=$2 mutation=$3 key a plain=()
+    shift 3
+    # The unchanged tree is tested without make overrides (VAR=), which are themselves a mutation.
+    for a in "$@"; do case $a in *=) ;; *) plain+=("$a") ;; esac; done
+    key="${plain[*]}"
+    if [ -z "${control[$key]:-}" ]; then
+        if gate "${plain[@]}"; then control[$key]=ok; else control[$key]=broken; sed 's/^/    /' "$W/out" | tail -5; fi
+    fi
+    if [ "${control[$key]}" != ok ]; then
+        echo "FAIL $name: the gate does not pass on the unchanged tree: $key"
+        fail=$((fail + 1))
+        return
+    fi
+    (cd "$C" && bash -euc "$mutation")
+    g add -A
+    if gate "$@"; then
+        echo "FAIL $name: accepted"
+        fail=$((fail + 1))
+    elif ! grep -qE -- "$reason" "$W/out"; then
+        echo "FAIL $name: failed for another reason"
+        tail -5 "$W/out" | sed 's/^/    /'
+        fail=$((fail + 1))
+    else
+        echo "PASS $name"
+        pass=$((pass + 1))
+    fi
+    g reset -q --hard
+    g clean -qfdx
+}
+
+# shellcheck disable=SC2016  # fixture text, expanded by nobody
+BAD='printf "%s\n" "#!/bin/sh" "set -eu" "rm -r \$1" > '
+expect "shellcheck: unquoted variable" 'SC2086' "$BAD scripts/ci/zz-bad.sh" make shellcheck
+expect "shellcheck: script without .sh suffix" 'SC2086' "$BAD scripts/ci/zz-bad" make shellcheck
+expect "shellcheck: empty file list" 'no file' ':' make shellcheck SHELL_SCRIPTS=
+expect "shell syntax error" 'syntax error|unexpected' 'printf "#!/bin/sh\nset -eu\nif true; then\n" > scripts/ci/zz-bad.sh' make lint-scripts
+expect "suppression without a reason" 'S3' 'printf "#!/bin/sh\nset -eu\n# shellcheck disable=SC2086\n:\n" > scripts/ci/zz-bad.sh' make lint-scripts
+expect "python syntax error" 'SyntaxError' 'printf "def x(:\n" > scripts/ci/zz.py' make lint-scripts
+expect "broken TOML" 'TOML' 'printf "a = = 1\n" > data/feeds/zz.toml' make lint-scripts
+expect "broken YAML" 'yaml' 'printf "a: [1\n" > .github/workflows/zz.yml' make lint-scripts
+expect "empty Python inventory" 'no file' ':' make lint-scripts PY_FILES=
+expect "source file without a header" 'zz\.rs' 'printf "fn x() {}\n" > src/zz.rs' make headers-check
+expect "synthetic cloud key" 'possible credentials' 'printf "k = AKIA%s\n" ABCDEFGHIJKLMNOP > docs/operations/zz.md' make secrets-check
+expect "unsafe block" 'unsafe code' 'printf "fn x() { unsafe { } }\n" > src/zz.rs' make unsafe-check
+expect "provider database" 'signature data' 'printf "x\n" > data/zz.hdb' make data-policy
+expect "provider switched on" 'enabled' 'sed -i "s/^enabled = false/enabled = true/" data/feeds/sanesecurity.toml' make data-policy
+expect "missing licence texts" 'THIRD_PARTY_LICENSES' 'rm THIRD_PARTY_LICENSES.txt' make notices-check
+expect "stale licence notices" 'THIRD_PARTY_NOTICES' 'echo x >> THIRD_PARTY_NOTICES.md' make notices-check
+# shellcheck disable=SC2016  # expanded by the inner shell
+expect "stale generated document" 'out of date' 'f=$(find docs/man -type f | head -n 1); echo x >> "$f"' scripts/ci/gen-docs.sh check "$BIN"
+expect "check only in the workflow" 'written in the workflow' 'sed -i "s/run: make shellcheck/run: shellcheck x.sh/" .github/workflows/ci.yml' make workflow-check
+
+# Commit messages: the good one passes, each bad one is refused.
+msg() { # msg NAME WANT_RC TEXT
+    local rc=0
+    printf '%b' "$3" > "$W/msg"
+    scripts/ci/check-attribution.sh --message "$W/msg" > "$W/out" 2>&1 || rc=$?
+    if [ "$rc" -eq "$2" ]; then echo "PASS $1"; pass=$((pass + 1)); else echo "FAIL $1: exit $rc"; fail=$((fail + 1)); fi
+}
+msg "attribution: valid" 0 'Subject\n\nAssisted-by: none\n'
+msg "attribution: missing" 1 'Subject\n'
+msg "attribution: AI as co-author" 1 'Subject\n\nAssisted-by: none\nCo-Authored-By: Claude <noreply@anthropic.com>\n'
+
+# Pre-push hook: refused without evidence.
+git init -q --bare "$W/remote.git"
+if (cd "$C" && printf 'refs/heads/x %s refs/heads/x %040d\n' "$(git rev-parse HEAD)" 0 | sh git-hooks/pre-push r "$W/remote.git") > "$W/out" 2>&1; then
+    echo "FAIL pre-push: accepted without evidence"
+    fail=$((fail + 1))
+elif grep -q 'no evidence' "$W/out"; then
+    echo "PASS pre-push: refused without evidence"
+    pass=$((pass + 1))
+else
+    echo "FAIL pre-push: failed for another reason"
+    fail=$((fail + 1))
+fi
+
+[ "$SRC" = "$PWD" ] || exit 2
+echo "gates-selftest: $pass passed, $fail failed"
+[ "$fail" -eq 0 ] && [ "$pass" -eq 22 ]

@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-signatures-compile 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-signatures\-compile \- Compile a new generation from eligible providers and local rules (JSON)
+.SH SYNOPSIS
+\fBimvscan signatures compile\fR [\fB\-\-no\-activate\fR] [\fB\-\-root\fR] [\fB\-\-if\-needed\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Compile a new generation from eligible providers and local rules (JSON)
+.SH OPTIONS
+.TP
+\fB\-\-no\-activate\fR
+Publish the generation without activating it
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-if\-needed\fR
+Do nothing (exit 0) when the active generation already has the current provider snapshots (package scripts)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P1)

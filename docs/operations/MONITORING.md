@@ -1,0 +1,309 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr> -->
+# iMVScan — Monitoring Guide
+
+**Document:** IMVSCAN-OPS-MON-001 | **Revision:** 1.3 (draft, P3) | **Date:** 2026-12-22
+**Status:** Draft for owner review. **Related:** ADR-045 (Single Metrics Authority), ADR-046 (monotonic counters), HLD-AMD-002 §15,
+[metric reference](../reference/metrics.md) (generated from the in-code `REGISTRY`).
+
+iMVScan has **no metrics daemon and no HTTP endpoint**. The process that commits a record (scan
+completion or failure, signature compile/activate/rollback, `db check --record`, `metrics publish`)
+rebuilds one snapshot from the canonical records and writes it atomically:
+
+| File (`/var/lib/imvscan/metrics/`, portable: `<root>/var/lib/imvscan/metrics/`) | Consumer |
+|---|---|
+| `imvscan.prom` | Prometheus text format 0.0.4, for the node_exporter **textfile collector** |
+| `snapshot.json` | Same snapshot as JSON (Zabbix, scripts) |
+| `.publish-state.json` | Published high-water mark and stale-skip record (diagnostics only) |
+| `.lock` | Publication lock (held only around the compare-and-write) |
+
+`imvscan metrics show [--format prometheus|openmetrics|json]` renders the current state on
+demand without writing; `imvscan metrics validate` checks the registry, the published file and
+the strict OpenMetrics rendering.
+
+---
+
+## 1. Textfile collector setup (Prometheus)
+
+> **Superseded ownership (C-13, owner review 2026-12-06):** the metrics directory is owned by the publisher `imvscan` with the exporter's group and setgid (`imvscan:<exporter group> 2750`). The exporter reaches it through a named-group traversal ACL on the parent, never through membership of `imvscan` (ADR-064). The packaging manifest is authoritative. iMVScan never installs node_exporter or Prometheus (ADR-060).
+
+1. **Directory and permissions.** node_exporter runs as its own user and must read
+   `imvscan.prom`. Files are written `0640`, so give the directory the exporter's group and the
+   setgid bit, so every new file inherits that group:
+
+   ```sh
+   install -d -m 2750 -o root -g node_exporter /var/lib/imvscan/metrics
+   ```
+
+   The state database (`/var/lib/imvscan/db`, `0700`) stays private; the exporter never needs it.
+
+2. **Point the collector at it.**
+
+   ```sh
+   node_exporter --collector.textfile.directory=/var/lib/imvscan/metrics
+   ```
+
+   If the collector already serves another directory, either give iMVScan's directory to a
+   collector that accepts several directories (check your node_exporter version), or symlink
+   `imvscan.prom` into the existing directory (the exporter must be able to traverse
+   `/var/lib/imvscan/metrics`). Only `*.prom` files are read: the temporary files
+   (`.imvscan.prom.tmp-<pid>`), `snapshot.json`, `.lock` and `.publish-state.json` are ignored.
+
+3. **Atomicity.** Every file is replaced by write-to-temporary + fsync + rename, so the collector
+   never sees a partial file. Publication never moves backwards: a snapshot built from an older
+   database state than the one already published is skipped and counted in
+   `.publish-state.json` (`skipped_stale`, `last_skipped`).
+
+4. **Check it.** `curl -s localhost:9100/metrics | grep '^imvscan_'`, and
+   `node_textfile_scrape_error` must be `0`.
+
+### Staleness and freshness
+
+The textfile collector re-exposes the file at every scrape, however old it is. Staleness must
+therefore be judged from the **content**:
+
+- `imvscan_metrics_snapshot_timestamp_seconds`: when this snapshot was built. It changes only
+  when a record changes, or when `imvscan metrics publish` runs. It is not a heartbeat.
+- `imvscan_last_scan_timestamp_seconds`: when the last scan completed. This is the main freshness
+  signal. Alert if it is older than your scan interval plus a margin (26 h for daily scans).
+- `node_textfile_mtime_seconds{file=~".*imvscan.prom"}`: the file's modification time (collector side).
+
+A scan that cannot begin, for example because of a configuration error before the job record
+exists, a schema migration that was refused or failed, or no active generation, leaves **no record and publishes
+nothing**. Only "no recent scan" catches it. To keep the snapshot timestamp useful as a liveness
+hint, run `imvscan metrics publish` from the same timer after each scheduled scan
+(`ExecStartPost=` / `ExecStopPost=`). The command is cheap and read-only towards the database.
+
+### Counter resets
+
+Counters (`*_total`) come from the state database's monotonic `counters` table. They survive
+restarts and retention. They reset **only** if the database is re-initialised (deleted and
+recreated). Then `imvscan_state_database_created_timestamp_seconds` changes. Prometheus
+`rate()`/`increase()` already handle the reset. Alert on the change itself if you want to know
+(`ImvscanCountersReset` in the example rules).
+
+## 2. Metric reference
+
+The authoritative list is the in-code registry (`src/metrics/mod.rs`, `REGISTRY`). The
+generated reference is **[docs/reference/metrics.md](../reference/metrics.md)**. Key semantics
+for alerting:
+
+| Question | Metric | Notes |
+|---|---|---|
+| Did the scanner do its job? (operational) | `imvscan_scan_jobs_total{outcome="completed\|interrupted\|failed"}`, `imvscan_last_scan_job_failed`, `imvscan_last_scan_complete` | `failed`: configuration/internal error after the job began (exit 3/4); `interrupted`: the process died without any record (counted when the next job recovers it) |
+| What did it find? (security) | `imvscan_scans_completed_total{result="clean\|detected\|incomplete"}`, `imvscan_last_scan_files_detected`, `imvscan_files_detected_total`, `imvscan_findings_total` | A detection is a **security finding**, never a service failure. `incomplete` is never clean |
+| Is the export fresh? | `imvscan_metrics_snapshot_timestamp_seconds`, `imvscan_last_scan_timestamp_seconds` | See above |
+| Were counters reset? | `imvscan_state_database_created_timestamp_seconds` | Changes only on re-initialisation |
+
+`imvscan_last_scan_complete` is 1 only when the most recent finished job completed with no file
+incomplete. A DETECTED scan with incomplete files is 0: verdict and coverage are independent.
+
+**Rule: file coverage is never derived from the verdict.** Every place that shows or counts a
+recorded scan takes its file coverage from the number of incomplete files and from whether the
+scan was interrupted, never from the result being "not INCOMPLETE". The values are COMPLETE,
+PARTIAL and UNKNOWN (not recorded, never shown as complete). It applies to:
+
+- `imvscan_last_scan_complete` and `imvscan_last_successful_scan_timestamp_seconds` (the latter
+  is the last completed scan, clean or detected, with no file incomplete; it is absent until
+  there is one);
+- `report health` and `doctor` (`last_completed_scan`);
+- `file_coverage` in the JSON of `status`, `stats`, `report latest`, `report detections`,
+  `report coverage` and in the `summary` of the scan report, and the matching human output.
+
+**Rules that were not executed.** Received rules that are unsupported or invalid do not change
+the exit code. The `Result` line of the human report always names their number and formats, and
+the line says "complete coverage" only when every received rule is active or suppressed on
+purpose. In JSON: `rule_coverage` and `summary.rules_not_executed`.
+
+**Signatures of a scan.** The report lists each provider in the generation it used with the
+imported snapshot (`revision`), the import time and the number of rules active of received
+(`signatures`, since report schema 0.5). A value that is not recorded is `null` in JSON and
+`unknown` in the human report. Administrator rules have no revision. The version number that a
+provider gives its own files is not recorded today.
+
+**Incomplete versus not unpacked.** A file is *incomplete* (coverage PARTIAL, scan result
+INCOMPLETE, exit 2) only when a failure or truncation stopped its inspection, for example
+unreadable, changed during the scan, size limit, work budget or an unfinished hash. A
+recognised container whose members were not unpacked (gzip, zip, xz, bzip2, zstd, 7z, rar or
+tar) is a separate category. Its coverage is NOT_UNPACKED and the reason
+`container_not_unpacked` names the format. Its outer bytes were fully scanned, and it does not
+change the result or the exit code. Every Linux system has thousands of these, such as
+compressed man pages, documentation, kernel modules and firmware. On one measured Ubuntu host
+about one in six files under /usr was in this category. So:
+
+- **do not alert on the presence** of not-unpacked containers;
+- **alert on a change in the count** between comparable scans of the same scope, for example
+  a jump in `detection_coverage.containers_not_unpacked` in the scan report, or in the
+  `containers_not_unpacked` line of `imvscan report health`. A sudden rise in one
+  directory is what deserves a look.
+
+The count and the formats are in the report's `detection_coverage` block, with up to 100
+paths. With `--all`, `files` also lists each container with coverage NOT_UNPACKED. The
+metrics carry the count as `imvscan_last_scan_files_not_unpacked` and
+`imvscan_files_not_unpacked_total`.
+
+### Incomplete reasons: alert on change, not on exit 2
+
+Exit code 2 (INCOMPLETE) is the truth: some bytes were not scanned. On a real system it can be
+routine and stable, for example a scan of /usr where a few dozen files exceed the body-size
+limit (`size_limit`) and one file is unreadable (`permission_denied`): every such scan exits 2
+although nothing changed. Exit codes stay as they are (0 clean, 1 detected, 2 incomplete,
+3 configuration/usage, 4 operational). Monitoring should instead look at **which reasons** left
+files incomplete and **whether that changed**.
+
+The reasons are a fixed set: `size_limit`, `changed_during_scan`, `permission_denied`
+(unreadable), `io_error`, `yara_timeout`, `match_budget`, `hash_incomplete`,
+`sparse_hole_budget`, `yara_error`. A file with several reasons counts under each. Not-unpacked
+containers and policy exclusions are not incomplete and are not in this set. An interrupted
+scan is a job outcome (`imvscan_scan_jobs_total{outcome="interrupted"}`), not a file reason.
+
+- Scan report: `counts.incomplete_by_reason` (every reason, zeros included; since report schema 0.4)
+  and the `Incomplete :` line of the human summary.
+- Metrics: `imvscan_last_scan_files_incomplete_by_reason{reason}`,
+  `imvscan_files_incomplete_by_reason_total{reason}` and
+  `imvscan_last_scan_incomplete_increase{reason}` (see below).
+- `imvscan report health`: the `incomplete_reasons` check and, with `--json`, the
+  `incomplete` object (`by_reason`, `baseline`: `PREVIOUS_SCAN` or `NO_BASELINE`,
+  `previous_scan_id`, `previous_by_reason`, `increases`). The check level `info` is never a
+  problem and does not change the overall health status.
+
+**Previous comparable scan.** The latest completed scan is compared with the most recent earlier
+*completed* scan that has the **same roots** (as a set, after resolution) and the **same scan
+policy**. The scan policy is recorded with each completed scan and holds every option that
+decides what can be left incomplete: body-size limit, YARA timeout, mount crossing, sparse-hole
+budget and the analysis profile. The worker count, cache use and the signature generation are
+not part of it, so a daily signature update does not reset the baseline. Interrupted and failed
+jobs are never a baseline. Records written before state schema v4 carry no per-reason counts
+and are never a baseline.
+
+Health and the `imvscan_last_scan_incomplete_increase` gauge apply the same rule:
+
+| Situation | `report health` | `..._incomplete_increase{reason}` |
+|---|---|---|
+| A reason's count is the same or lower than in the previous comparable scan | `ok`, with the counts | 0 |
+| A reason appears that the previous comparable scan did not have | `warn` (new reason) | its count |
+| A reason's count increased | `warn` (old -> new) | the increase |
+| No previous comparable scan (first scan of these roots, or the scan policy changed) | `info`, reason `NO_BASELINE` (JSON `incomplete.baseline`); the counts become the baseline | 0; `imvscan_last_scan_incomplete_baseline` is 0 |
+
+Alert examples (also in the example rules file):
+
+```yaml
+# A reason is new or grew against the previous scan of the same roots and policy.
+- alert: ImvscanIncompleteReasonIncreased
+  expr: imvscan_last_scan_incomplete_increase > 0
+  labels: { severity: warning, category: operational }
+
+# Unreadable or I/O-failing files grew (more urgent than a size-limit increase).
+- alert: ImvscanUnreadableFilesIncreased
+  expr: imvscan_last_scan_incomplete_increase{reason=~"permission_denied|io_error"} > 0
+  labels: { severity: critical, category: operational }
+
+# Optional, informational: the latest scan has no comparable baseline yet (first scan of these
+# roots, or the scan policy changed), so increases cannot be judged.
+- alert: ImvscanIncompleteNoBaseline
+  expr: imvscan_last_scan_incomplete_baseline == 0 and imvscan_last_scan_files_incomplete > 0
+  labels: { severity: info, category: operational }
+
+# Cumulative view: files left incomplete per reason over a day, from the monotonic counters.
+- record: imvscan:files_incomplete_by_reason:increase1d
+  expr: increase(imvscan_files_incomplete_by_reason_total[1d])
+```
+
+When several scan targets share one state database (different roots or policies scanned in
+turn), the `imvscan_last_scan_*` gauges describe whichever completed last; the increase gauge
+still compares like with like.
+
+Labels are bounded: `result` (3 values), `outcome` (3 values), `reason` (the 9 incomplete
+reasons above), `provider` (feed-registry ids). They never contain paths, hashes, scan ids or
+rule names.
+
+### `report health`: bounded by default
+
+`imvscan report health` (and `doctor`) is cheap and read-only by default, so it can run from a
+monitoring agent every few minutes. Its cost does not grow with the rule set or the database:
+it checks configuration and application-path trust, opens the state database read-only, reads
+the last scan records (including the incomplete-reason comparison), checks the active
+generation from its manifest and one `lstat` per source file (presence, regular file, recorded
+size, not modified after the manifest, not group/world-writable), reads the compile-lock state
+passively from `/proc/locks`, and the age of the metrics snapshot. It does **not** re-hash the
+generation's source files or run an integrity scan of the database, and says so: the
+`verification` object (`mode: "bounded"`, `generation_digests_verified: false`,
+`database_integrity_checked: false`) and the `Verify :` line. A same-size change that keeps the
+modification time is only found by a full verification.
+
+`imvscan report health --full-verify` adds the full verification (every generation source
+re-hashed against its manifest, as `imvscan signatures verify`, and SQLite `quick_check`). Its
+cost grows with the rule set and the database: run it on a slow schedule (for example daily, or
+after a signature update), not from a frequent monitoring probe.
+
+## 3. Example alert rules
+
+[`prometheus-alerts.example.yml`](prometheus-alerts.example.yml) is an example, not shipped.
+Validate it with `promtool check rules`. It contains two separate groups:
+
+- **imvscan-operational** (`category="operational"`, severity warning/critical/info): no scan in
+  26 h, never scanned, last job failed, failed jobs increase, interrupted increase, incomplete
+  reason new or increased, unreadable files increased, incomplete coverage (info), database integrity, snapshot stale, export missing, signature generation older than
+  7 days, counters reset.
+- **imvscan-security** (`category="security"`, `severity="security"`): detections increase.
+  Route it to the security team with its own receiver. It is not an outage page.
+
+## 4. Grafana
+
+[`grafana-dashboard.example.json`](grafana-dashboard.example.json) is an **example dashboard
+skeleton, not shipped** and not maintained as a product artefact. It has two rows: operational
+health (last scan age, last job failed, coverage, database integrity, jobs by outcome,
+duration/memory, cache reuse, signature generation) and security findings (files detected,
+scans by result). Import it and select the Prometheus data source.
+
+## 5. Zabbix integration (design only, nothing shipped)
+
+There is no Zabbix template in the repository yet. The design:
+
+**Option A (recommended): read the published file with Zabbix agent 2.**
+
+- Master item `vfs.file.contents[/var/lib/imvscan/metrics/snapshot.json]`, type Zabbix agent
+  (active), interval 5m, text. The agent user needs read access through the same group/setgid
+  setup as §1.
+- Dependent items with JSONPath preprocessing, for example:
+  - `imvscan.last_job_failed`: `$.families[?(@.name=='imvscan_last_scan_job_failed')].samples[0].value.first()`
+  - `imvscan.last_scan_ts`: `$.families[?(@.name=='imvscan_last_scan_timestamp_seconds')].samples[0].value.first()`
+  - `imvscan.detected_total`: `$.families[?(@.name=='imvscan_scans_completed_total')].samples[?(@.labels.result=='detected')].value.first()`
+  - `imvscan.snapshot_ts`, `imvscan.integrity_ok`, `imvscan.jobs_failed_total`, `imvscan.jobs_interrupted_total`, `imvscan.generation_ts`.
+- Alternative master item: `vfs.file.contents[.../imvscan.prom]` with the **Prometheus pattern**
+  preprocessing step per metric (same data, text format).
+- Triggers mirror the Prometheus rules. For example `now() - last(/host/imvscan.last_scan_ts) > 26h`
+  (operational, Warning), `last(/host/imvscan.last_job_failed)=1` (operational, High), and
+  `change(/host/imvscan.detected_total)>0` (**security**, with its own severity and tag
+  `category:security` so actions route it to the security team).
+- Low-level discovery over `provider` labels (`imvscan_signatures_active`) is possible, but the
+  values are few and bounded.
+
+**Option B: `UserParameter` running the CLI.**
+`UserParameter=imvscan.metrics,/usr/bin/imvscan metrics show --format json`. The command is
+read-only, opens the database read-only and never creates state. It needs read access to the
+state database (`0700`, owned by the scanning user). The Zabbix agent user normally lacks that
+access, and granting it widens access to scan records. Use B only where the agent runs as the
+scanning user. Otherwise prefer A, which reads only the exported snapshot.
+
+Both options follow the iMVScan rules: no daemon, no listening socket and no additional
+writer.
+
+## 6. State database schema upgrades
+
+The state database is migrated **automatically** (ADR-059, revised): the first writing command
+after an upgrade (normally the next scan) migrates an older schema, after a consistent backup
+next to the database (`state.sqlite.v<OLD>-<UTC>Z.bak`, mode 0600; the newest 5 are kept). The
+package scripts run `imvscan db migrate --if-needed` for the system database. Until it is
+migrated, read-only commands do not migrate it: `report health` shows `state_database` as WARN
+("migration pending") and skips the database checks; other read-only commands refuse with the
+same message (exit 3). A refused or failed migration publishes nothing: alert on "no recent
+scan" as above. The scan's stderr names the backup after an automatic migration.
+
+Rollback after an upgrade is a **package downgrade and** a restore of the backup whose name
+carries the older schema version. Restoring the database alone does not bring back the older
+binary. See [DATABASE_MIGRATION.md](DATABASE_MIGRATION.md) for the backup names, the status
+file `state.sqlite.migration.json`, the `db migrate --if-needed` exit codes and the recovery
+procedure. `report health` shows a failed migration as FAIL `MIGRATION_FAILED` (exit 3) with its reason
+and backup, and a pending one as WARN `MIGRATION_PENDING`; alert on `imvscan_state_migration_failed == 1` (critical) and on
+`imvscan_state_migration_pending == 1` for longer than a scan interval (warning).

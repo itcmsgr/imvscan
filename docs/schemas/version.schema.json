@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:version:2",
+  "title": "imvscan version --json output",
+  "description": "JSON written to stdout by `imvscan version --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "name": {
+      "const": "imvscan"
+    },
+    "version": {
+      "type": "string"
+    },
+    "arch": {
+      "type": "string"
+    },
+    "libc": {
+      "type": "string",
+      "enum": [
+        "gnu",
+        "musl"
+      ]
+    },
+    "yara_mode": {
+      "type": "string",
+      "enum": [
+        "pulley",
+        "jit",
+        "disabled"
+      ]
+    },
+    "report_schema_version": {
+      "const": "0.5"
+    },
+    "config_schema_version": {
+      "const": 1
+    },
+    "db_schema_version": {
+      "type": "integer"
+    },
+    "metrics_schema_version": {
+      "const": 2
+    },
+    "license": {
+      "const": "MPL-2.0"
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "arch",
+    "libc",
+    "yara_mode",
+    "report_schema_version",
+    "config_schema_version",
+    "db_schema_version",
+    "metrics_schema_version",
+    "license"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:help:1",
+  "title": "imvscan help --json output",
+  "description": "JSON written to stdout by `imvscan help --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tree": {
+      "$ref": "#/$defs/command"
+    },
+    "planned": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "const": "planned"
+          },
+          "phase": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "phase"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "undeclared": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "tree",
+    "planned",
+    "undeclared"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "command": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "about": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/option"
+          }
+        },
+        "subcommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/command"
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "implemented",
+            "partial",
+            "planned",
+            "undeclared"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "about",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "option": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "long": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "positional": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "global": {
+          "type": "boolean"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "long",
+        "positional",
+        "required",
+        "global",
+        "help",
+        "values"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

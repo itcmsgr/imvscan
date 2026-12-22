@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-compile:2",
+  "title": "imvscan signatures compile output",
+  "description": "JSON written to stdout by `imvscan signatures compile`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "generation": {
+      "type": "string"
+    },
+    "activated": {
+      "type": "boolean"
+    },
+    "compile_duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "compiled_size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "load_peak_rss_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "excluded_providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/excluded_provider"
+      }
+    },
+    "by_provider": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/group_totals"
+      }
+    },
+    "by_format": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/group_totals"
+      }
+    },
+    "exclusions": {
+      "$ref": "#/$defs/exclusion_summary"
+    },
+    "reconciled": {
+      "type": "boolean"
+    },
+    "load_timings": {
+      "$ref": "#/$defs/load_timings"
+    },
+    "peak_rss_bytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "generation",
+    "activated",
+    "compile_duration_ms",
+    "compiled_size_bytes",
+    "load_peak_rss_bytes",
+    "excluded_providers",
+    "by_provider",
+    "by_format",
+    "exclusions",
+    "reconciled",
+    "load_timings",
+    "peak_rss_bytes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "excluded_provider": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "exclusion_summary": {
+      "type": "object",
+      "properties": {
+        "global_scope_providers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_cross_provider": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cross_provider_not_applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched_entries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "global_scope_providers",
+        "entries",
+        "applied",
+        "applied_cross_provider",
+        "cross_provider_not_applied",
+        "unmatched_entries"
+      ],
+      "additionalProperties": false
+    },
+    "group_totals": {
+      "type": "object",
+      "properties": {
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_supported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_duplicate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusion_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "feed_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "format_support_pct": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "rules_received",
+        "rules_supported",
+        "rules_unsupported",
+        "rules_invalid",
+        "rules_duplicate",
+        "rules_suppressed",
+        "exclusion_entries",
+        "rules_active",
+        "feed_size_bytes",
+        "parse_ms",
+        "format_support_pct"
+      ],
+      "additionalProperties": false
+    },
+    "load_timings": {
+      "type": "object",
+      "properties": {
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ac_build_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_compile_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "parse_ms",
+        "ac_build_ms",
+        "yara_compile_ms"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

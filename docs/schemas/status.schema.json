@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:status:2",
+  "title": "imvscan status --json output",
+  "description": "JSON written to stdout by `imvscan status --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "$ref": "#/$defs/mode"
+    },
+    "version": {
+      "type": "string"
+    },
+    "active_generation": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state_database": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "migration": {
+      "$ref": "#/$defs/migration_state"
+    },
+    "last_scan": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/result"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "started_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "status",
+            "result",
+            "started_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_completed_scan": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/result"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verdict": {
+              "$ref": "#/$defs/verdict_text"
+            },
+            "file_coverage": {
+              "$ref": "#/$defs/file_coverage"
+            },
+            "completed_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "result",
+            "verdict",
+            "file_coverage",
+            "completed_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "metrics_dir": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "version",
+    "active_generation",
+    "state_database",
+    "migration",
+    "last_scan",
+    "last_completed_scan",
+    "metrics_dir"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "migration_state": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "CURRENT",
+            "MIGRATION_PENDING",
+            "MIGRATION_FAILED",
+            "UNSUPPORTED_NEWER",
+            "NO_DATABASE",
+            "UNREADABLE"
+          ]
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supported_schema_version": {
+          "type": "integer"
+        },
+        "status_file": {
+          "type": "string"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "MIGRATED",
+                    "MIGRATION_FAILED"
+                  ]
+                },
+                "from": {
+                  "type": "integer"
+                },
+                "to": {
+                  "type": "integer"
+                },
+                "at": {
+                  "type": "string"
+                },
+                "engine_version": {
+                  "type": "string"
+                },
+                "backup": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "from",
+                "to",
+                "at",
+                "engine_version",
+                "backup",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "schema_version",
+        "supported_schema_version",
+        "status_file",
+        "last",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable"
+      ]
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "verdict_text": {
+      "type": "string"
+    }
+  }
+}

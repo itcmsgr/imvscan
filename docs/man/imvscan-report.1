@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-report 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-report \- Persisted scan reports (all derived from the canonical scan report)
+.SH SYNOPSIS
+\fBimvscan report\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Persisted scan reports (all derived from the canonical scan report)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-report\-latest(1)
+Most recent scan report (summary)
+.TP
+imvscan\-report\-list(1)
+Recorded scans, newest first
+.TP
+imvscan\-report\-show(1)
+Full canonical report of one scan (JSON)
+.TP
+imvscan\-report\-detections(1)
+Detections of a scan (default: latest)
+.TP
+imvscan\-report\-coverage(1)
+Coverage of a scan: complete / partial / not scanned, with reasons (default: latest)
+.TP
+imvscan\-report\-performance(1)
+Performance of a scan: time, throughput, memory, cache (default: latest)
+.TP
+imvscan\-report\-feeds(1)
+Signature feeds of the active generation: providers, rules, exclusions
+.TP
+imvscan\-report\-health(1)
+Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)

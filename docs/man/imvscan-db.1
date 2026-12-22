@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-db 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-db \- Operational state database
+.SH SYNOPSIS
+\fBimvscan db\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Operational state database
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-db\-info(1)
+Schema version, size and record counts (JSON)
+.TP
+imvscan\-db\-check(1)
+Integrity check of the state database (JSON; exit 0: ok; 3: problems found)
+.TP
+imvscan\-db\-migrate(1)
+Migrate an older database schema to the current version (JSON)

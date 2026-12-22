@@ -1,0 +1,34 @@
+{
+  "schema": "imvscan-compat-evidence/1",
+  "id": "aarch64-musl",
+  "kind": "artifact",
+  "target": "aarch64-unknown-linux-musl",
+  "arch": "aarch64",
+  "libc_floor": "musl (static)",
+  "build": {
+    "result": "pass",
+    "zig_target": "aarch64-unknown-linux-musl",
+    "tree_id": "2e63822fb7d7046c",
+    "host": "build-host (Ubuntu 24.04.4)",
+    "command": "scripts/p3/compat-build.sh aarch64-unknown-linux-musl",
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "zig": "0.17.1",
+      "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+    },
+    "date": "2026-12-06"
+  },
+  "artifact": {
+    "size": 56481112,
+    "sha256": "eed54641419c10cbae72fbc1bb3d60b6f25e520e873b06d9a80fb39a3a473989",
+    "file": "ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, with debug_info, not stripped",
+    "linkage": "static",
+    "needed": [],
+    "interpreter": null,
+    "max_glibc": null
+  },
+  "runtime": [],
+  "notes": [
+    "Exploratory: no aarch64 runtime host; qemu-user not installed (must not be installed system-wide)."
+  ]
+}

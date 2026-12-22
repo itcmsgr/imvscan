@@ -1,0 +1,45 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: cargo-deny policy for the fuzz crate: the product policy plus a scoped NCSA exception for libfuzzer-sys
+# Implements: SEC-009
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — fuzz dependency policy
+# =============================================================================
+# cargo-deny policy for the fuzz crate only (never shipped; nightly, manual/scheduled).
+# Same policy as the product deny.toml, plus one scoped licence exception: libfuzzer-sys
+# bundles LLVM libFuzzer (NCSA, OSI-approved permissive). Keep in sync with ../deny.toml.
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "Unlicense", "MPL-2.0",
+  "BSL-1.0", "CDLA-Permissive-2.0",
+]
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

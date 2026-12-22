@@ -1,0 +1,100 @@
+{
+  "__comment": "EXAMPLE, NOT SHIPPED. iMVScan Grafana dashboard skeleton (SPDX-License-Identifier: MPL-2.0; Copyright (c) 2026 Antonios Voulvoulis / ITCMS). Import via Dashboards > New > Import and pick your Prometheus data source. Panels use only metrics from the iMVScan registry (docs/reference/metrics.md). Security findings and operational health are deliberately separate rows.",
+  "title": "iMVScan (example, not shipped)",
+  "uid": "imvscan-example",
+  "tags": ["imvscan", "example"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-7d", "to": "now" },
+  "templating": {
+    "list": [
+      { "name": "datasource", "type": "datasource", "query": "prometheus", "label": "Data source" },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": "label_values(imvscan_metrics_snapshot_timestamp_seconds, instance)",
+        "includeAll": true,
+        "multi": true
+      }
+    ]
+  },
+  "panels": [
+    { "type": "row", "title": "Operational health (did the scanner do its job?)", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }, "id": 1 },
+    {
+      "type": "stat", "title": "Last completed scan (age)", "id": 2,
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 93600 } ] } } },
+      "targets": [ { "refId": "A", "expr": "time() - imvscan_last_scan_timestamp_seconds{instance=~\"$instance\"}" } ]
+    },
+    {
+      "type": "stat", "title": "Last job failed", "id": 3,
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "no" }, "1": { "text": "FAILED", "color": "red" } } } ] } },
+      "targets": [ { "refId": "A", "expr": "imvscan_last_scan_job_failed{instance=~\"$instance\"}" } ]
+    },
+    {
+      "type": "stat", "title": "Last scan coverage complete", "id": 4,
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "NO", "color": "orange" }, "1": { "text": "yes", "color": "green" } } } ] } },
+      "targets": [ { "refId": "A", "expr": "imvscan_last_scan_complete{instance=~\"$instance\"}" } ]
+    },
+    {
+      "type": "stat", "title": "Database integrity", "id": 5,
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "FAILED", "color": "red" }, "1": { "text": "ok", "color": "green" } } } ] } },
+      "targets": [ { "refId": "A", "expr": "imvscan_database_integrity_ok{instance=~\"$instance\"}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Scan jobs by operational outcome (per day)", "id": 6,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [ { "refId": "A", "expr": "sum by (outcome) (increase(imvscan_scan_jobs_total{instance=~\"$instance\"}[1d]))", "legendFormat": "{{outcome}}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Last scan duration and peak memory", "id": 7,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "imvscan_last_scan_duration_seconds{instance=~\"$instance\"}", "legendFormat": "duration (s)" },
+        { "refId": "B", "expr": "imvscan_last_scan_peak_memory_bytes{instance=~\"$instance\"}", "legendFormat": "peak RSS (bytes)" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Cache reuse ratio (files)", "id": 8,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "targets": [ { "refId": "A", "expr": "increase(imvscan_files_cache_hit_total{instance=~\"$instance\"}[1d]) / clamp_min(increase(imvscan_files_scanned_total{instance=~\"$instance\"}[1d]), 1)" } ]
+    },
+    {
+      "type": "table", "title": "Signature generation", "id": 9,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "imvscan_signatures_active{instance=~\"$instance\"}", "format": "table", "instant": true },
+        { "refId": "B", "expr": "time() - imvscan_signatures_generation_timestamp_seconds{instance=~\"$instance\"}", "format": "table", "instant": true }
+      ]
+    },
+    { "type": "row", "title": "Security findings (what did the scanner find?)", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 21 }, "id": 10 },
+    {
+      "type": "stat", "title": "Files with detections in the latest scan", "id": 11,
+      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 22 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "purple", "value": 1 } ] } } },
+      "targets": [ { "refId": "A", "expr": "imvscan_last_scan_files_detected{instance=~\"$instance\"}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Completed scans by security result (per day)", "id": 12,
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 22 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [ { "refId": "A", "expr": "sum by (result) (increase(imvscan_scans_completed_total{instance=~\"$instance\"}[1d]))", "legendFormat": "{{result}}" } ]
+    }
+  ]
+}

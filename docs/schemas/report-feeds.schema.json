@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-feeds:0.5",
+  "title": "imvscan report feeds --json output",
+  "description": "JSON written to stdout by `imvscan report feeds --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "generation": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "engine_version": {
+      "type": "string"
+    },
+    "by_provider": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/group_totals"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exclusions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/exclusion_report"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "excluded_providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/excluded_provider"
+      }
+    },
+    "global_exclusion_providers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "format",
+          "path",
+          "size",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "load_peak_rss_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "registry": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider_status"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "generation",
+    "created_at",
+    "engine_version",
+    "by_provider",
+    "exclusions",
+    "excluded_providers",
+    "global_exclusion_providers",
+    "sources",
+    "load_peak_rss_bytes",
+    "registry"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "excluded_provider": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "exclusion_report": {
+      "type": "object",
+      "properties": {
+        "global_scope_providers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_cross_provider": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cross_provider_not_applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suppression"
+          }
+        },
+        "cross_provider_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suppression"
+          }
+        }
+      },
+      "required": [
+        "global_scope_providers",
+        "entries",
+        "applied",
+        "applied_cross_provider",
+        "cross_provider_not_applied",
+        "unmatched_entries",
+        "suppressions"
+      ],
+      "additionalProperties": false
+    },
+    "group_totals": {
+      "type": "object",
+      "properties": {
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_supported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_duplicate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusion_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "feed_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "format_support_pct": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "rules_received",
+        "rules_supported",
+        "rules_unsupported",
+        "rules_invalid",
+        "rules_duplicate",
+        "rules_suppressed",
+        "exclusion_entries",
+        "rules_active",
+        "feed_size_bytes",
+        "parse_ms",
+        "format_support_pct"
+      ],
+      "additionalProperties": false
+    },
+    "provider_status": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "license_model": {
+          "type": "string"
+        },
+        "acquisition_method": {
+          "type": "string"
+        },
+        "provider_tool": {
+          "type": "string"
+        },
+        "formats_supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats_deferred": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats_unknown": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "authorization_status": {
+          "type": "string"
+        },
+        "authorization_reference": {
+          "type": "string"
+        },
+        "local_compilation_permitted": {
+          "type": "boolean"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "exclusion_scope": {
+          "type": "string",
+          "enum": [
+            "provider",
+            "global"
+          ]
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "license_model",
+        "acquisition_method",
+        "formats_supported",
+        "formats_deferred",
+        "formats_unknown",
+        "enabled",
+        "authorization_status",
+        "authorization_reference",
+        "local_compilation_permitted",
+        "credential",
+        "exclusion_scope",
+        "eligible",
+        "blocked_by"
+      ],
+      "additionalProperties": false
+    },
+    "suppression": {
+      "type": "object",
+      "properties": {
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_provider": {
+          "type": "string"
+        },
+        "excluded_by": {
+          "type": "string"
+        },
+        "cross_provider": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rule_id",
+        "rule_provider",
+        "excluded_by",
+        "cross_provider"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

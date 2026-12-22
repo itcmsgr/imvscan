@@ -1,0 +1,77 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-scan 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-scan \- Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted)
+.SH SYNOPSIS
+\fBimvscan scan\fR [\fB\-\-root\fR] [\fB\-\-rules\fR] [\fB\-\-generation\fR] [\fB\-\-user\fR] [\fB\-\-full\fR] [\fB\-\-no\-cache\fR] [\fB\-\-workers\fR] [\fB\-\-max\-body\-size\fR] [\fB\-\-yara\-timeout\fR] [\fB\-\-cross\-mounts\fR] [\fB\-\-sparse\-hole\-base\fR] [\fB\-\-sparse\-hole\-factor\fR] [\fB\-\-all\fR] [\fB\-\-format\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATHS\fR] 
+.SH DESCRIPTION
+Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted).
+.PP
+SIGINT or SIGTERM interrupts the scan cleanly: files in progress finish, no new file is started, and the partial result is reported (`complete: false`, `interrupted`) with exit 1 if anything was detected, otherwise 2 (never a clean 0). A stateful scan also keeps the partial report (`reports/<scan_id>.partial.json`) and records the job as interrupted. Further signals are absorbed while it stops; SIGKILL leaves a stale record that the next scan recovers as interrupted.
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-rules\fR \fI<DIR>\fR
+Development: load signature files from this directory (provider `local`) instead of the active generation. Stateless: no record, no cache, no persisted report
+.TP
+\fB\-\-generation\fR \fI<ID>\fR
+Pin the scan to this generation id instead of `current`
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-\-full\fR
+Ignore cached results (every file is read; fresh results are cached)
+.TP
+\fB\-\-no\-cache\fR
+Do not use the incremental cache at all
+.TP
+\fB\-\-workers\fR \fI<N>\fR
+Worker threads (config: scan.workers)
+.TP
+\fB\-\-max\-body\-size\fR \fI<BYTES>\fR
+Bounded body buffer in bytes (config: scan.max_body_size). Larger files: hashes only, partial coverage
+.TP
+\fB\-\-yara\-timeout\fR \fI<SECONDS>\fR
+Per\-file YARA\-X timeout in seconds (config: scan.yara_timeout_s)
+.TP
+\fB\-\-cross\-mounts\fR
+Descend into other mounted filesystems (config: scan.cross_mounts)
+.TP
+\fB\-\-sparse\-hole\-base\fR \fI<BYTES|unlimited>\fR
+Sparse\-file hole budget base in bytes, or `unlimited` to disable the budget (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data
+.TP
+\fB\-\-sparse\-hole\-factor\fR \fI<N>\fR
+Sparse\-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor)
+.TP
+\fB\-\-all\fR
+Include NO_MATCH and SKIPPED files and not\-unpacked containers in the report (otherwise counted only)
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR [default: json]
+Report format on stdout (and in \-\-output)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+json
+.IP \(bu 2
+human
+.RE
+.TP
+\fB\-\-output\fR \fI<FILE>\fR
+Also write the report to this file atomically
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIPATHS\fR]
+Paths to scan (default: config scan.roots).
+
+Symlinks in a given path are resolved once, with or without a trailing slash, and the report keeps both forms; symlinks below it are never followed. A dangling or looping symlink is an error for that path.
+.SH "IMPLEMENTATION STATUS"
+implemented (P0/P2)

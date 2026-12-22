@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: MPL-2.0
+// =============================================================================
+// iMVScan — Intelligent Malware & Virus Scanner
+// =============================================================================
+// SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+//
+// Purpose: Bounded single-pass file reader: type-checked descriptor-relative open, identity re-check, size-gated, sparse-aware and deadline-bounded hashing
+// Implements: ADR-012, D-04, SEC-006
+//
+// meta:type="module"
+// meta:owner="Antonios Voulvoulis / ITCMS"
+// meta:stability="EXPERIMENTAL"
+// meta:privilege="unprivileged"
+// meta:mutates="none"
+//
+// Assisted-by: Claude Code (Anthropic) — reader implementation and file-mutation regression tests
+// =============================================================================
+//! Bounded, single-pass file reader (D-04 / ADR-012).
+//!
+//! * Opened relative to the parent directory descriptor, never by path, in two steps
+//!   (see [Open sequence](#open-sequence)): no file is opened for reading before it is
+//!   known to be a regular file.
+//! * Identity is checked after open and after read (SEC-006).
+//! * Up to `max_body` bytes are kept in one buffer that feeds every body engine.
+//!   Larger files are streamed only if a hash signature can match a file of
+//!   that size (size gating); body engines are then reported as not run.
+//! * One pass: the hashers and the body buffer are fed from the same reads.
+//! * Scanned files are never memory-mapped.
+//!
+//! # Open sequence
+//!
+//! Opening a FIFO, a device or a socket for reading can have side effects (a FIFO
+//! open interacts with its writers, a tape device rewinds), and a candidate can be
+//! replaced by such a node between discovery and open. The reader therefore:
+//!
+//! 1. opens the name with `O_PATH | O_NOFOLLOW` relative to the parent directory
+//!    descriptor: no read access, and no driver or FIFO open, whatever the type;
+//! 2. checks with `statx` on that descriptor that it is a regular file; anything else
+//!    is reported as [`Reason::ChangedDuringScan`] and never opened;
+//! 3. reopens that same inode for reading (`O_RDONLY | O_NONBLOCK | O_NOCTTY`, plus
+//!    `O_NOATIME` when permitted) through `/proc/self/fd/<n>` of the `O_PATH`
+//!    descriptor, and checks that the new descriptor is the same inode.
+//!
+//! The kernel resolves `/proc/self/fd/<n>` to the inode the descriptor holds, not to a
+//! name, so a rename or replacement after step 2 cannot substitute another file. Linux
+//! has no other way to upgrade an `O_PATH` descriptor (`openat` rejects an empty path,
+//! and `openat2` has no such mode). `/proc` is trusted to be the kernel's procfs:
+//! replacing it needs the privileges of the scanner itself. Without `/proc` the file is
+//! not opened at all and is reported with an explicit I/O reason. A file whose identity
+//! differs from the one seen during discovery (same type, content changed) is read and
+//! flagged [`Reason::ChangedDuringScan`], as before.
+//!
+//! # Whole-file digests: exactness and cost
+//!
+//! A digest is always computed over every byte of the file, holes included, so
+//! it equals `md5sum` / `sha1sum` / `sha256sum` of the file. Holes are found with
+//! `SEEK_DATA` / `SEEK_HOLE` and are **not read**: the reader feeds the hashers
+//! (and the body buffer) the exact number of zero bytes the hole contains. A hole
+//! therefore costs hashing CPU but no I/O. The probe runs only for files whose
+//! allocated blocks are fewer than their size; a filesystem without `SEEK_DATA`
+//! is read sequentially, with the same result.
+//!
+//! Hashing, including the zero-feeding of holes, stops cooperatively when the
+//! caller's cancellation flag is set or its deadline passes ([`ReadControl`]).
+//! A stopped read returns no digest at all and the explicit reason
+//! [`Reason::HashIncomplete`]: a hash rule that could not be evaluated is never
+//! reported as evaluated.
+//!
+//! # Sparse files: the hole budget
+//!
+//! A file's declared size costs an attacker nothing (`truncate -s 1T`), but
+//! feeding its holes to the hashers costs CPU in proportion to that size. While
+//! hashing, the zeros fed for holes are therefore bounded by the data actually
+//! read from the file so far ([`HoleBudget`]):
+//!
+//! ```text
+//! hole zeros fed  <=  base + factor x data bytes read
+//! ```
+//!
+//! The bound is checked when a hole is reached, before any of its zeros are fed,
+//! so a file that is mostly holes stops at once instead of after hashing them.
+//! Because only the data read so far counts, a long hole is judged against the
+//! data that precedes it, never against data the file may claim to hold later.
+//! A file over the budget is stopped like a cancelled hash: no digest,
+//! [`Reason::HashIncomplete`] plus [`Reason::SparseHoleBudget`], and no body
+//! engine runs on it. Reads that hash nothing are not bounded (their body
+//! buffer is already bounded by `max_body`).
+//!
+//! On a filesystem without `SEEK_DATA` holes cannot be told apart from data:
+//! they are read from disk like any other bytes, so their cost is I/O-bound
+//! like a dense file of the same size and no hole budget applies.
+//!
+//! A digest the caller already holds for the identical file identity (see
+//! [`ReadControl::known`]) is reused instead of recomputed.
+
+use std::os::fd::{AsFd, OwnedFd};
+use std::time::Instant;
+
+use md5::Md5;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, SeekFrom, StatxFlags, openat, seek, statx};
+use rustix::io::{Errno, pread};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+
+use super::Identity;
+use super::walker::{Candidate, errno_reason};
+use crate::model::Reason;
+use crate::platform::CancelToken;
+
+const CHUNK: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HashWant {
+    pub md5: bool,
+    pub sha1: bool,
+    pub sha256: bool,
+}
+
+impl HashWant {
+    pub fn any(&self) -> bool {
+        self.md5 || self.sha1 || self.sha256
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Digests {
+    pub md5: Option<[u8; 16]>,
+    pub sha1: Option<[u8; 20]>,
+    pub sha256: Option<[u8; 32]>,
+}
+
+/// Bytes fed to each hasher for one file: data read plus the zeros of holes.
+/// This is the hashing CPU cost; a reused digest counts zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HashedBytes {
+    pub md5: u64,
+    pub sha1: u64,
+    pub sha256: u64,
+}
+
+/// Bound on the zeros fed to the hashers for the holes of one sparse file:
+/// at most `base + factor × data bytes read so far`. Both may be 0 (no hole
+/// byte is hashed). The default is 1 GiB + 4 × data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoleBudget {
+    pub base: u64,
+    pub factor: u64,
+}
+
+impl HoleBudget {
+    pub const DEFAULT_BASE: u64 = 1 << 30;
+    pub const DEFAULT_FACTOR: u64 = 4;
+
+    /// Hole zeros allowed in total once `data_bytes` bytes of data have been read.
+    pub fn allowance(&self, data_bytes: u64) -> u64 {
+        self.base.saturating_add(self.factor.saturating_mul(data_bytes))
+    }
+}
+
+impl Default for HoleBudget {
+    fn default() -> Self {
+        HoleBudget { base: Self::DEFAULT_BASE, factor: Self::DEFAULT_FACTOR }
+    }
+}
+
+/// Caller controls for one read. The default is unbounded, with nothing reused.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadControl<'a> {
+    /// Cooperative cancellation (the scan's token): checked between chunks while hashing.
+    pub cancel: Option<&'a CancelToken>,
+    /// Hashing stops once this instant has passed.
+    pub deadline: Option<Instant>,
+    /// Digests already known for a file identity (for example from the incremental
+    /// cache). Used only if the identity equals the one seen at open.
+    pub known: Option<(&'a Identity, &'a Digests)>,
+    /// Bound on the hole zeros fed to the hashers (None = no bound).
+    pub hole_budget: Option<HoleBudget>,
+}
+
+impl ReadControl<'_> {
+    fn stop_requested(&self) -> bool {
+        self.cancel.is_some_and(|c| c.requested().is_some()) || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
+#[derive(Debug)]
+pub struct ReadOutcome {
+    /// True when the whole file is in the body buffer (body engines may run).
+    pub body_complete: bool,
+    pub size: u64,
+    /// Bytes actually read from the file (holes are not read).
+    pub bytes_read: u64,
+    /// Bytes of holes covered without reading.
+    pub hole_bytes: u64,
+    pub hashed: HashedBytes,
+    pub digests: Digests,
+    pub reasons: Vec<Reason>,
+}
+
+/// Open and read `c`. `body` is a reusable per-worker buffer; on success it
+/// holds `min(size, max_body)` bytes. `want` is decided from the size seen at open.
+pub fn read_candidate(
+    c: &Candidate,
+    max_body: usize,
+    want_for_size: impl Fn(u64) -> HashWant,
+    body: &mut Vec<u8>,
+) -> Result<ReadOutcome, (Reason, u64)> {
+    read_candidate_with(c, max_body, want_for_size, body, &ReadControl::default())
+}
+
+/// Where the hashers and the body buffer receive their bytes.
+struct Sink<'b> {
+    md5: Option<Md5>,
+    sha1: Option<Sha1>,
+    sha256: Option<Sha256>,
+    hashed: HashedBytes,
+    body: &'b mut Vec<u8>,
+    keep_limit: usize,
+}
+
+impl Sink<'_> {
+    fn hashing(&self) -> bool {
+        self.md5.is_some() || self.sha1.is_some() || self.sha256.is_some()
+    }
+
+    fn feed(&mut self, data: &[u8]) {
+        let n = data.len() as u64;
+        if let Some(h) = self.md5.as_mut() {
+            h.update(data);
+            self.hashed.md5 += n;
+        }
+        if let Some(h) = self.sha1.as_mut() {
+            h.update(data);
+            self.hashed.sha1 += n;
+        }
+        if let Some(h) = self.sha256.as_mut() {
+            h.update(data);
+            self.hashed.sha256 += n;
+        }
+        if self.body.len() < self.keep_limit {
+            let take = (self.keep_limit - self.body.len()).min(data.len());
+            self.body.extend_from_slice(&data[..take]);
+        }
+    }
+}
+
+/// How the stream ended.
+enum End {
+    Eof,
+    /// The file grew past its size at open while being read.
+    Grew,
+    /// Cancellation or deadline while hashing.
+    Stopped,
+    /// The next hole would exceed the hole budget while hashing.
+    HoleBudget,
+}
+
+#[derive(Default)]
+struct Progress {
+    /// Logical offset covered so far (read bytes + hole bytes).
+    pos: u64,
+    bytes_read: u64,
+    holes: u64,
+}
+
+struct Stream<'s, 'b, 'c> {
+    fd: &'s OwnedFd,
+    /// Growth guard: covering more than this means the file is growing.
+    limit: u64,
+    ctl: &'s ReadControl<'c>,
+    sink: &'s mut Sink<'b>,
+    p: Progress,
+}
+
+impl Stream<'_, '_, '_> {
+    fn should_stop(&self) -> bool {
+        self.sink.hashing() && self.ctl.stop_requested()
+    }
+
+    /// Feed the zeros of the hole `[pos, to)` without reading it (`buf` is scratch space).
+    fn hole(&mut self, to: u64, buf: &mut [u8; CHUNK]) -> Option<End> {
+        // Checked before any zero of this hole is fed. Beyond the growth guard the
+        // file is growing, which the guard below reports.
+        if self.sink.hashing()
+            && let Some(b) = self.ctl.hole_budget
+        {
+            let len = to.min(self.limit.saturating_add(1)).saturating_sub(self.p.pos);
+            if self.p.holes.saturating_add(len) > b.allowance(self.p.bytes_read) {
+                return Some(End::HoleBudget);
+            }
+        }
+        buf.fill(0);
+        while self.p.pos < to {
+            if self.should_stop() {
+                return Some(End::Stopped);
+            }
+            let k = (to - self.p.pos).min(CHUNK as u64) as usize;
+            self.sink.feed(&buf[..k]);
+            self.p.pos += k as u64;
+            self.p.holes += k as u64;
+            if self.p.pos > self.limit {
+                return Some(End::Grew);
+            }
+        }
+        None
+    }
+
+    fn run(&mut self, maybe_sparse: bool) -> Result<End, Errno> {
+        let mut chunk = [0u8; CHUNK];
+        let mut probe = maybe_sparse;
+        // End of the data extent at `pos` (valid while `probe` and `pos < data_end`).
+        let mut data_end = 0u64;
+        loop {
+            if self.should_stop() {
+                return Ok(End::Stopped);
+            }
+            if probe && self.p.pos >= data_end {
+                let pos = self.p.pos;
+                match seek(self.fd, SeekFrom::Data(pos)) {
+                    Ok(d) if d > pos => {
+                        if let Some(end) = self.hole(d, &mut chunk) {
+                            return Ok(end);
+                        }
+                        continue;
+                    }
+                    Ok(_) => match seek(self.fd, SeekFrom::Hole(pos)) {
+                        Ok(h) if h > pos => data_end = h,
+                        _ => probe = false,
+                    },
+                    // No data at or after `pos`: the rest of the file up to EOF is a hole.
+                    Err(Errno::NXIO) => {
+                        probe = false;
+                        if let Ok(eof) = seek(self.fd, SeekFrom::End(0))
+                            && eof > pos
+                            && let Some(end) = self.hole(eof, &mut chunk)
+                        {
+                            return Ok(end);
+                        }
+                        continue;
+                    }
+                    // Filesystem without SEEK_DATA support: plain sequential reads.
+                    Err(_) => probe = false,
+                }
+            }
+            let want_n = if probe { (data_end - self.p.pos).min(CHUNK as u64) as usize } else { CHUNK };
+            let n = match pread(self.fd, &mut chunk[..want_n], self.p.pos) {
+                Ok(0) => return Ok(End::Eof),
+                Ok(n) => n,
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(e),
+            };
+            self.sink.feed(&chunk[..n]);
+            self.p.pos += n as u64;
+            self.p.bytes_read += n as u64;
+            if self.p.pos > self.limit {
+                return Ok(End::Grew);
+            }
+        }
+    }
+}
+
+/// Open `c` for reading only once it is known to be a regular file (see the
+/// [open sequence](self#open-sequence)): `O_PATH | O_NOFOLLOW`, type check, then a
+/// reopen of that very inode.
+fn open_regular(c: &Candidate) -> Result<OwnedFd, (Reason, u64)> {
+    let opath = openat(c.dir.as_ref(), c.name.as_c_str(), OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| (errno_reason(e), 0))?;
+    crate::platform::failure::fault_point("reader_after_opath");
+    let st = statx(&opath, c"", AtFlags::EMPTY_PATH, StatxFlags::TYPE).map_err(|e| (errno_reason(e), 0))?;
+    if FileType::from_raw_mode(st.stx_mode.into()) != FileType::RegularFile {
+        return Err((Reason::ChangedDuringScan, 0));
+    }
+    reopen(&opath, PROC_SELF_FD)
+}
+
+const PROC_SELF_FD: &str = "/proc/self/fd";
+
+/// Reopen the checked `O_PATH` descriptor for reading through `proc_fd` (the
+/// `/proc/self/fd` directory; a parameter so that its absence can be tested).
+fn reopen(opath: &OwnedFd, proc_fd: &str) -> Result<OwnedFd, (Reason, u64)> {
+    use crate::platform::ReopenError;
+    let first = crate::platform::reopen_regular_via(opath, proc_fd, OFlags::NOATIME);
+    // O_NOATIME is only allowed for the file owner (or CAP_FOWNER).
+    let r = match first {
+        Err(ReopenError::Open(Errno::PERM)) => crate::platform::reopen_regular_via(opath, proc_fd, OFlags::empty()),
+        r => r,
+    };
+    r.map_err(|e| match e {
+        ReopenError::NoProc(e) => {
+            (Reason::IoError(format!("not opened: {proc_fd} is unavailable ({e}), so the file cannot be opened safely")), 0)
+        }
+        ReopenError::Open(e) => (errno_reason(e), 0),
+        // Not the inode that was checked: never read.
+        ReopenError::Mismatch => (Reason::ChangedDuringScan, 0),
+    })
+}
+
+/// [`read_candidate`] with caller controls (cancellation, deadline, hole budget, known digests).
+pub fn read_candidate_with(
+    c: &Candidate,
+    max_body: usize,
+    want_for_size: impl Fn(u64) -> HashWant,
+    body: &mut Vec<u8>,
+    ctl: &ReadControl<'_>,
+) -> Result<ReadOutcome, (Reason, u64)> {
+    body.clear();
+    let fd = open_regular(c)?;
+    let st = statx(&fd, c"", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS).map_err(|e| (errno_reason(e), 0))?;
+    let at_open = Identity::from_statx(&st);
+    let mut reasons = Vec::new();
+    if at_open != c.ident {
+        reasons.push(Reason::ChangedDuringScan);
+    }
+    let size = at_open.size;
+    let want = want_for_size(size);
+    let oversized = size > max_body as u64;
+
+    // Reuse a known digest only for the identical identity; compute the others.
+    let known = ctl.known.filter(|(id, _)| **id == at_open).map(|(_, d)| d);
+    let reused = Digests {
+        md5: known.and_then(|d| d.md5).filter(|_| want.md5),
+        sha1: known.and_then(|d| d.sha1).filter(|_| want.sha1),
+        sha256: known.and_then(|d| d.sha256).filter(|_| want.sha256),
+    };
+    let mut sink = Sink {
+        md5: (want.md5 && reused.md5.is_none()).then(Md5::new),
+        sha1: (want.sha1 && reused.sha1.is_none()).then(Sha1::new),
+        sha256: (want.sha256 && reused.sha256.is_none()).then(Sha256::new),
+        hashed: HashedBytes::default(),
+        body,
+        keep_limit: if oversized { 0 } else { max_body },
+    };
+
+    // An oversized file with nothing left to hash is not read at all.
+    let skip = oversized && !sink.hashing();
+    let (end, p) = if skip {
+        (End::Eof, Progress::default())
+    } else {
+        // Fewer allocated 512-byte blocks than bytes: the file may have holes.
+        let maybe_sparse = st.stx_blocks.saturating_mul(512) < size;
+        let mut s = Stream { fd: &fd, limit: size.max(max_body as u64) + 1, ctl, sink: &mut sink, p: Progress::default() };
+        match s.run(maybe_sparse) {
+            Ok(end) => (end, s.p),
+            Err(e) => return Err((errno_reason(e), s.p.bytes_read)),
+        }
+    };
+    match end {
+        End::Eof => {}
+        // File is growing while we read: stop, it is unstable.
+        End::Grew => reasons.push(Reason::ChangedDuringScan),
+        End::Stopped => reasons.push(Reason::HashIncomplete),
+        End::HoleBudget => reasons.extend([Reason::HashIncomplete, Reason::SparseHoleBudget]),
+    }
+    // Post-read identity check.
+    match statx(fd.as_fd(), c"", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS) {
+        Ok(st2) if Identity::from_statx(&st2) == at_open => {}
+        _ => reasons.push(Reason::ChangedDuringScan),
+    }
+    let stopped = matches!(end, End::Stopped | End::HoleBudget);
+    if !skip && !stopped && p.pos != size {
+        reasons.push(Reason::ChangedDuringScan);
+    }
+    if oversized {
+        reasons.push(Reason::SizeLimit);
+    }
+    let Sink { md5, sha1, sha256, hashed, body, .. } = sink;
+    if oversized || stopped {
+        body.clear();
+    }
+    // A stopped read has no complete digest: none is returned, so no hash rule is evaluated.
+    let digests = if stopped {
+        Digests::default()
+    } else {
+        Digests {
+            md5: reused.md5.or_else(|| md5.map(|h| h.finalize().into())),
+            sha1: reused.sha1.or_else(|| sha1.map(|h| h.finalize().into())),
+            sha256: reused.sha256.or_else(|| sha256.map(|h| h.finalize().into())),
+        }
+    };
+    Ok(ReadOutcome { body_complete: !oversized && !stopped, size, bytes_read: p.bytes_read, hole_bytes: p.holes, hashed, digests, reasons })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without `/proc/self/fd` the file is not opened at all and the reason says why.
+    #[test]
+    fn without_proc_the_file_is_skipped_with_an_explicit_reason() {
+        let f = std::env::temp_dir().join(format!("imvscan-reader-noproc-{}", std::process::id()));
+        std::fs::write(&f, b"data").unwrap();
+        let opath = rustix::fs::open(&f, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let r = reopen(&opath, "/nonexistent-imvscan-proc/fd");
+        let _ = std::fs::remove_file(&f);
+        match r {
+            Err((Reason::IoError(m), 0)) => assert!(m.contains("unavailable") && m.contains("not opened"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        // With /proc the same descriptor reopens for reading.
+        let f2 = std::env::temp_dir().join(format!("imvscan-reader-proc-{}", std::process::id()));
+        std::fs::write(&f2, b"data").unwrap();
+        let opath = rustix::fs::open(&f2, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let fd = reopen(&opath, PROC_SELF_FD).unwrap();
+        let _ = std::fs::remove_file(&f2);
+        let mut b = [0u8; 8];
+        assert_eq!(pread(&fd, &mut b, 0).unwrap(), 4);
+    }
+}

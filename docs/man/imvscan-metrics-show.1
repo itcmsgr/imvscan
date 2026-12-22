@@ -1,0 +1,36 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-metrics-show 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-metrics\-show \- Render the snapshot from the authoritative records
+.SH SYNOPSIS
+\fBimvscan metrics show\fR [\fB\-\-format\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Render the snapshot from the authoritative records
+.SH OPTIONS
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR [default: prometheus]
+Output format
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+prometheus
+.IP \(bu 2
+openmetrics
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

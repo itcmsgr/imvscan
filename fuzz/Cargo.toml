@@ -1,0 +1,97 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Fuzz crate manifest: cargo-fuzz targets, separate from the product build (nightly, manual/scheduled only)
+# Implements: SEC-009
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — fuzz crate configuration
+# =============================================================================
+[package]
+name = "imvscan-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+imvscan = { path = "..", version = "0.0.1" }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+# Separate crate, never a member of the product build (nightly-only, scheduled/manual).
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "hashdb_line"
+path = "fuzz_targets/hashdb_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ndb_parse"
+path = "fuzz_targets/ndb_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lmd_formats"
+path = "fuzz_targets/lmd_formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exclusions"
+path = "fuzz_targets/exclusions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed_def_toml"
+path = "fuzz_targets/feed_def_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yara_load"
+path = "fuzz_targets/yara_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "matcher_diff"
+path = "fuzz_targets/matcher_diff.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-coverage:0.5",
+  "title": "imvscan report coverage --json output",
+  "description": "JSON written to stdout by `imvscan report coverage --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "scan_id": {
+      "type": "string"
+    },
+    "result": {
+      "$ref": "#/$defs/result"
+    },
+    "verdict": {
+      "$ref": "#/$defs/verdict_text"
+    },
+    "file_coverage": {
+      "$ref": "#/$defs/file_coverage"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "files_discovered": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files_incomplete": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files_error": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files_skipped": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "by_coverage": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "by_reason": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "rules": {
+      "type": "object",
+      "properties": {
+        "reconciled": {
+          "type": "boolean"
+        },
+        "hash_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_quality": {
+          "$ref": "#/$defs/anchor_quality"
+        }
+      },
+      "required": [
+        "reconciled",
+        "hash_rules",
+        "pattern_rules",
+        "yara_rules",
+        "unsupported",
+        "invalid",
+        "suppressed"
+      ],
+      "additionalProperties": false
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "coverage": {
+            "$ref": "#/$defs/coverage"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "SCANNED",
+              "SKIPPED",
+              "ERROR"
+            ]
+          },
+          "reasons": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/reason"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "coverage",
+          "disposition",
+          "reasons"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "scan_id",
+    "result",
+    "verdict",
+    "file_coverage",
+    "complete",
+    "files_discovered",
+    "files_incomplete",
+    "files_error",
+    "files_skipped",
+    "by_coverage",
+    "by_reason",
+    "rules",
+    "files"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "anchor_quality": {
+      "type": "object",
+      "properties": {
+        "signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "multi_part": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_2": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_3": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_4_8": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_9_plus": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reanchored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_offset_bounded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_unbounded": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "signatures",
+        "multi_part",
+        "anchor_2",
+        "anchor_3",
+        "anchor_4_8",
+        "anchor_9_plus",
+        "reanchored",
+        "weak_offset_bounded",
+        "weak_unbounded"
+      ],
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "NOT_SCANNED",
+        "NOT_UNPACKED"
+      ]
+    },
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "size_limit",
+            "changed_during_scan",
+            "permission_denied",
+            "yara_timeout",
+            "match_budget",
+            "hash_incomplete",
+            "sparse_hole_budget",
+            "symlink",
+            "other_mount",
+            "own_rule_file"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "io_error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "io_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "yara_error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "yara_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "not_regular_file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "not_regular_file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "container_not_unpacked": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "container_not_unpacked"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "verdict_text": {
+      "type": "string"
+    }
+  }
+}

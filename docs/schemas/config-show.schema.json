@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:config-show:1",
+  "title": "imvscan config show output",
+  "description": "JSON written to stdout by `imvscan config show`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "$ref": "#/$defs/mode"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode",
+    "files",
+    "config",
+    "origin"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable"
+      ]
+    }
+  }
+}

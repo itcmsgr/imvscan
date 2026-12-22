@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-rollback:2",
+  "title": "imvscan signatures rollback output",
+  "description": "JSON written to stdout by `imvscan signatures rollback`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "rolled_back_from": {
+      "type": "string"
+    },
+    "activated": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "rolled_back_from",
+    "activated"
+  ],
+  "additionalProperties": false
+}

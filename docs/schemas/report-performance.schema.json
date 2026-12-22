@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-performance:0.5",
+  "title": "imvscan report performance --json output",
+  "description": "JSON written to stdout by `imvscan report performance --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "scan_id": {
+      "type": "string"
+    },
+    "workers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "incremental": {
+      "type": "boolean"
+    },
+    "files_discovered": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files_cache_hit": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files_hash_reevaluated": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metrics": {
+      "$ref": "#/$defs/scan_metrics"
+    },
+    "rules": {
+      "type": "object",
+      "properties": {
+        "unique_body_signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_anchors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_hashes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "load": {
+          "$ref": "#/$defs/load_timings"
+        }
+      },
+      "required": [
+        "unique_body_signatures",
+        "unique_anchors",
+        "unique_hashes",
+        "load"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "scan_id",
+    "workers",
+    "incremental",
+    "files_discovered",
+    "files_cache_hit",
+    "files_hash_reevaluated",
+    "metrics",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "load_timings": {
+      "type": "object",
+      "properties": {
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ac_build_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_compile_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "parse_ms",
+        "ac_build_ms",
+        "yara_compile_ms"
+      ],
+      "additionalProperties": false
+    },
+    "scan_metrics": {
+      "type": "object",
+      "properties": {
+        "corpus_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_not_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_hash": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_pattern": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_yara": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_hole_zeros": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "load_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scan_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu_time_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peak_rss_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_scanned_per_sec": {
+          "type": "number"
+        },
+        "effective_mib_per_sec": {
+          "type": "number"
+        },
+        "read_mib_per_sec": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "corpus_bytes",
+        "bytes_read",
+        "bytes_not_read",
+        "bytes_inspected_hash",
+        "bytes_inspected_pattern",
+        "bytes_inspected_yara",
+        "bytes_hole_zeros",
+        "load_ms",
+        "scan_ms",
+        "wall_ms",
+        "cpu_time_ms",
+        "peak_rss_bytes",
+        "files_scanned_per_sec",
+        "effective_mib_per_sec",
+        "read_mib_per_sec"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

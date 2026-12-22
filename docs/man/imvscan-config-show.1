@@ -1,0 +1,21 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-config-show 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-config\-show \- Effective configuration with the origin of every key (JSON)
+.SH SYNOPSIS
+\fBimvscan config show\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Effective configuration with the origin of every key (JSON)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

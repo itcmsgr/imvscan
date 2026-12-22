@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:db-check:2",
+  "title": "imvscan db check output",
+  "description": "JSON written to stdout by `imvscan db check`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "damaged": {
+      "type": "boolean"
+    },
+    "integrity_check": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "path",
+    "ok",
+    "damaged",
+    "integrity_check"
+  ],
+  "additionalProperties": false
+}

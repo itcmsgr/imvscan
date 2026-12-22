@@ -1,0 +1,1303 @@
+// SPDX-License-Identifier: MPL-2.0
+// =============================================================================
+// iMVScan — Intelligent Malware & Virus Scanner
+// =============================================================================
+// SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+//
+// Purpose: imvscan CLI: the single clap command tree, command dispatch and exit-code mapping
+// Implements: ADR-043, ADR-036, ADR-036a, ADR-011, ADR-021
+//
+// meta:type="cli"
+// meta:owner="Antonios Voulvoulis / ITCMS"
+// meta:stability="EXPERIMENTAL"
+// meta:privilege="unprivileged"
+// meta:mutates="output,app-state"
+//
+// Assisted-by: Claude Code (Anthropic) — CLI implementation, command-status table and regression tests
+// Assisted-by: Claude Code (Anthropic) — read-only db check with opt-in recording
+// Assisted-by: Claude Code (Anthropic) — SIGINT/SIGTERM cancellation handlers
+// Assisted-by: Claude Code (Anthropic) — escaped human output and closed-pipe exit mapping
+// Assisted-by: Claude Code (Anthropic) — db migrate --if-needed command and migration-tolerant metrics command
+// Assisted-by: Claude Code (Anthropic) — summary, providers and rules not executed in the human report
+// =============================================================================
+//! `imvscan` CLI — the single command authority (ADR-043).
+//!
+//! The clap tree below is the only definition of commands and options. Help text,
+//! `help --all`, `help --json`, shell completion and man pages derive from it, and
+//! `COMMAND_STATUS` declares the implementation status of every command path
+//! (checked against the tree by `help --json` and by tests).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::SystemTime;
+
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+
+use imvscan::config::{self, CliOverrides, Loaded};
+use imvscan::feeds::{self, Registry};
+use imvscan::generation;
+use imvscan::platform::failure;
+use imvscan::platform::paths::Paths;
+use imvscan::platform::{peak_rss_bytes, rfc3339_utc};
+use imvscan::reporting::{self, EXIT_CONFIG, EXIT_INTERNAL, REPORT_SCHEMA_VERSION, ScanReport, build_info, rule_summary};
+use imvscan::scanjob;
+use imvscan::signatures::load_dir;
+use imvscan::state::Db;
+
+mod cli_docs;
+mod cli_schemas;
+mod output;
+mod report_cmd;
+
+use output::{errln, outln};
+
+#[derive(Parser)]
+#[command(
+    name = "imvscan",
+    version,
+    about = "iMVScan — Intelligent Malware & Virus Scanner (prototype, read-only, report-only)",
+    disable_help_subcommand = true
+)]
+struct Cli {
+    /// Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT).
+    #[arg(long, global = true, value_name = "DIR")]
+    root: Option<PathBuf>,
+    /// User mode: XDG directories.
+    #[arg(long, global = true)]
+    user: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum Format {
+    Json,
+    Human,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MetricsFormat {
+    Prometheus,
+    Openmetrics,
+    Json,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+    Powershell,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Version and build information.
+    Version {
+        /// Output JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Help for one command, all commands (--all), or the machine-readable command tree (--json).
+    Help {
+        /// Print the full help of every command.
+        #[arg(long)]
+        all: bool,
+        /// Command tree with options and implementation status (JSON).
+        #[arg(long)]
+        json: bool,
+        /// Command path, e.g. `report show`.
+        command: Vec<String>,
+    },
+    /// Print a shell completion script (generated from the command tree).
+    Completion {
+        /// Target shell.
+        shell: Shell,
+    },
+    /// Scan files and directories (read-only, report-only: nothing is modified, moved or deleted).
+    ///
+    /// SIGINT or SIGTERM interrupts the scan cleanly: files in progress finish, no new file is
+    /// started, and the partial result is reported (`complete: false`, `interrupted`) with exit 1
+    /// if anything was detected, otherwise 2 (never a clean 0). A stateful scan also keeps the
+    /// partial report (`reports/<scan_id>.partial.json`) and records the job as interrupted.
+    /// Further signals are absorbed while it stops; SIGKILL leaves a stale record that the next
+    /// scan recovers as interrupted.
+    Scan {
+        /// Development: load signature files from this directory (provider `local`) instead of
+        /// the active generation. Stateless: no record, no cache, no persisted report.
+        #[arg(long, value_name = "DIR", conflicts_with = "generation")]
+        rules: Option<PathBuf>,
+        /// Pin the scan to this generation id instead of `current`.
+        #[arg(long, value_name = "ID")]
+        generation: Option<String>,
+        /// Ignore cached results (every file is read; fresh results are cached).
+        #[arg(long)]
+        full: bool,
+        /// Do not use the incremental cache at all.
+        #[arg(long, conflicts_with = "full")]
+        no_cache: bool,
+        /// Worker threads (config: scan.workers).
+        #[arg(long, value_name = "N")]
+        workers: Option<usize>,
+        /// Bounded body buffer in bytes (config: scan.max_body_size). Larger files: hashes only, partial coverage.
+        #[arg(long, value_name = "BYTES")]
+        max_body_size: Option<usize>,
+        /// Per-file YARA-X timeout in seconds (config: scan.yara_timeout_s).
+        #[arg(long, value_name = "SECONDS")]
+        yara_timeout: Option<u64>,
+        /// Descend into other mounted filesystems (config: scan.cross_mounts).
+        #[arg(long)]
+        cross_mounts: bool,
+        /// Sparse-file hole budget base in bytes, or `unlimited` to disable the budget
+        /// (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by
+        /// base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only
+        /// where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data.
+        #[arg(long, value_name = "BYTES|unlimited")]
+        sparse_hole_base: Option<config::ByteLimit>,
+        /// Sparse-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor).
+        #[arg(long, value_name = "N")]
+        sparse_hole_factor: Option<u64>,
+        /// Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only).
+        #[arg(long)]
+        all: bool,
+        /// Report format on stdout (and in --output).
+        #[arg(long, value_enum, default_value_t = Format::Json)]
+        format: Format,
+        /// Also write the report to this file atomically.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Paths to scan (default: config scan.roots).
+        ///
+        /// Symlinks in a given path are resolved once, with or without a trailing slash, and the
+        /// report keeps both forms; symlinks below it are never followed. A dangling or looping
+        /// symlink is an error for that path.
+        paths: Vec<PathBuf>,
+    },
+    /// Persisted scan reports (all derived from the canonical scan report).
+    Report {
+        #[command(subcommand)]
+        cmd: report_cmd::ReportCmd,
+    },
+    /// Statistics over recorded scans and cumulative counters.
+    Stats {
+        /// Only scans started in the last N days.
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        days: u32,
+        /// Output JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Operational summary: mode, paths, generation, last scans, database, metrics.
+    Status {
+        /// Output JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the installation and environment (exit 0: no check failed; 3: a check failed).
+    ///
+    /// Strictly read-only: nothing is created or written. Directory writability is checked
+    /// from metadata and access rights (no write probe); a missing directory is reported.
+    Doctor {
+        /// Output JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show resolved application paths (JSON).
+    Paths,
+    /// Configuration (layered, strict, versioned).
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+    /// Operational state database.
+    Db {
+        #[command(subcommand)]
+        cmd: DbCmd,
+    },
+    /// Metrics snapshot (Single Metrics Authority).
+    Metrics {
+        #[command(subcommand)]
+        cmd: MetricsCmd,
+    },
+    /// Feed registry (provider definitions, authorization, local import).
+    Feeds {
+        #[command(subcommand)]
+        cmd: FeedsCmd,
+    },
+    /// Signature generations.
+    Signatures {
+        #[command(subcommand)]
+        cmd: SigCmd,
+    },
+    /// Signature import diagnostics.
+    Rules {
+        #[command(subcommand)]
+        cmd: RulesCmd,
+    },
+    /// Licence and entitlement information.
+    License {
+        #[command(subcommand)]
+        cmd: LicenseCmd,
+    },
+    /// Build tooling: print one generated documentation artifact (man page, completion, reference, schema).
+    #[command(name = "__generate", hide = true)]
+    Generate {
+        /// List the artifact paths (relative to docs/), one per line.
+        #[arg(long, conflicts_with = "artifact")]
+        list: bool,
+        /// Artifact path as printed by --list, e.g. `man/imvscan.1`.
+        artifact: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Validate the configuration layers (JSON; exit 0: valid; 3: invalid).
+    Validate,
+    /// Effective configuration with the origin of every key (JSON).
+    Show,
+    /// Configuration schema reference (JSON).
+    Schema,
+}
+
+#[derive(Subcommand)]
+enum DbCmd {
+    /// Schema version, size and record counts (JSON).
+    Info,
+    /// Integrity check of the state database (JSON; exit 0: ok; 3: problems found).
+    ///
+    /// Read-only: the database, its write-ahead log and shared-memory index are not modified.
+    Check {
+        /// Also record the result in the state database (audit) and publish the metrics
+        /// snapshot (`imvscan_database_integrity_ok`). Writes; never done for a damaged file.
+        #[arg(long)]
+        record: bool,
+    },
+    /// Migrate an older database schema to the current version (JSON).
+    ///
+    /// Migration is automatic: the first writing command (e.g. `scan`) that opens an older
+    /// database migrates it. This command is the explicit maintenance and recovery path, and
+    /// the entry point for package scripts (`--if-needed`). It waits for running scan jobs
+    /// (up to --lock-timeout), checks free space, writes a consistent backup next to the
+    /// database (`state.sqlite.v<OLD>-<UTC>Z.bak`, mode 0600; the newest 5 are kept),
+    /// migrates in one transaction and validates the result (schema version, quick_check,
+    /// row counts) before committing. Exit 0: migrated, or nothing to do (with --if-needed
+    /// also when no database exists); 3: refused, database unchanged (newer schema than this
+    /// build, damaged or foreign file, or still in use after --lock-timeout); 4: the
+    /// migration failed and was rolled back, database unchanged, the message names the kept
+    /// backup. Rollback after an upgrade = package downgrade AND restoring the matching
+    /// backup (the database alone does not bring back the older binary).
+    Migrate {
+        /// Non-interactive and idempotent (package scripts): exit 0 without any change when no
+        /// state database exists or it is already current.
+        #[arg(long)]
+        if_needed: bool,
+        /// Seconds to wait for running scan jobs before refusing (exit 3).
+        #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+        lock_timeout: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum MetricsCmd {
+    /// Render the snapshot from the authoritative records.
+    Show {
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = MetricsFormat::Prometheus)]
+        format: MetricsFormat,
+    },
+    /// Rebuild and publish the snapshot files atomically (JSON).
+    Publish,
+    /// Validate the metric registry and the published Prometheus file (JSON; exit 3 on errors).
+    Validate {
+        /// Prometheus text file to validate (default: the published imvscan.prom).
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FeedsCmd {
+    /// List providers: technical compatibility and authorization status (JSON).
+    List,
+    /// Import signature files placed by the administrator as an immutable snapshot (JSON).
+    Import {
+        /// Provider id (see `feeds list`); the provider must be eligible.
+        provider: String,
+        /// Directory holding the signature files to import.
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum SigCmd {
+    /// Compile a new generation from eligible providers and local rules (JSON).
+    Compile {
+        /// Publish the generation without activating it.
+        #[arg(long)]
+        no_activate: bool,
+        /// Do nothing (exit 0) when the active generation already has the current provider snapshots (package scripts).
+        #[arg(long, conflicts_with = "no_activate")]
+        if_needed: bool,
+    },
+    /// Activate (pin) an existing generation after verification and the memory-budget check (JSON).
+    Activate {
+        /// Generation id (see `signatures status`).
+        id: String,
+    },
+    /// Roll back to the newest earlier generation that verifies (JSON).
+    Rollback,
+    /// Verify a generation's digests (JSON).
+    Verify {
+        /// Generation id (default: the active generation).
+        id: Option<String>,
+    },
+    /// Current generation and list of generations (JSON).
+    Status,
+    /// Generation history with coverage summary (JSON).
+    History,
+}
+
+#[derive(Subcommand)]
+enum RulesCmd {
+    /// Parse and compile a rules directory and print the coverage report (JSON; exit 2 if not reconciled).
+    Coverage {
+        /// Directory of signature files.
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum LicenseCmd {
+    /// Product licence, signature-provider licence status and entitlements (JSON).
+    Show,
+}
+
+/// Implementation status of every command path (ADR-043; HLD-AMD-002 §2.2).
+/// `planned` commands are not in the tree; they are listed so help --json is complete.
+const COMMAND_STATUS: &[(&str, &str, &str)] = &[
+    ("version", "implemented", "P2"),
+    ("help", "implemented", "P2"),
+    ("completion", "implemented", "P2"),
+    ("scan", "implemented", "P0/P2"),
+    ("report latest", "implemented", "P2"),
+    ("report list", "implemented", "P2"),
+    ("report show", "implemented", "P2"),
+    ("report detections", "implemented", "P2"),
+    ("report coverage", "implemented", "P2"),
+    ("report performance", "implemented", "P2"),
+    ("report feeds", "implemented", "P2"),
+    ("report health", "implemented", "P2"),
+    ("stats", "implemented", "P2"),
+    ("status", "implemented", "P2"),
+    ("doctor", "partial", "P2 (environment and state checks; install checks P4)"),
+    ("paths", "implemented", "P1"),
+    ("config validate", "implemented", "P2"),
+    ("config show", "implemented", "P2"),
+    ("config schema", "implemented", "P2"),
+    ("db info", "implemented", "P2"),
+    ("db check", "implemented", "P2"),
+    ("db migrate", "implemented", "P2"),
+    ("metrics show", "implemented", "P2"),
+    ("metrics publish", "implemented", "P2"),
+    ("metrics validate", "implemented", "P2"),
+    ("feeds list", "implemented", "P1"),
+    ("feeds import", "implemented", "P1"),
+    ("signatures compile", "implemented", "P1"),
+    ("signatures activate", "implemented", "P1/P2"),
+    ("signatures rollback", "implemented", "P2"),
+    ("signatures verify", "implemented", "P1"),
+    ("signatures status", "implemented", "P1"),
+    ("signatures history", "implemented", "P2"),
+    ("rules coverage", "implemented", "P0"),
+    ("license show", "partial", "P2 (community licence and provider status; BYOL entitlements planned)"),
+    ("feeds update", "planned", "P4 (update authority, separate gate)"),
+    ("update", "planned", "P4"),
+    ("maintenance", "planned", "P3"),
+    ("service", "planned", "P4"),
+    ("schedule", "planned", "P4"),
+    ("jobs", "planned", "P4"),
+    ("notify", "planned", "P4"),
+    ("quarantine", "planned", "not scheduled (separate threat model and approval)"),
+];
+
+fn main() -> ExitCode {
+    failure::install_hook();
+    // Usage errors exit 3 (configuration/usage), never clap's default 2, which means INCOMPLETE.
+    // Help and version text are ours (exact on stdout); a usage error echoes operator input
+    // and goes to stderr through the escaping sink.
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            let text = e.render().to_string();
+            if e.exit_code() == 0 {
+                output::raw(&text);
+            } else {
+                output::err_text(&text);
+            }
+            return ExitCode::from(if e.exit_code() == 0 { 0 } else { EXIT_CONFIG as u8 });
+        }
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(cli))) {
+        Ok(code) => ExitCode::from(delivered(code) as u8),
+        Err(_) => {
+            // ADR-036: a defect. No report has been written; nothing is recorded as complete.
+            errln!(
+                "imvscan: INTERNAL FAILURE — this is a defect, not a configuration problem: {}. No scan result was produced.",
+                failure::last_panic()
+            );
+            ExitCode::from(EXIT_INTERNAL as u8)
+        }
+    }
+}
+
+/// The exit code after stdout delivery. A closed stdout pipe (the reader exited, as in
+/// `imvscan scan ... | head`) keeps the command's own code: everything durable (state record,
+/// persisted report, metrics) was done before output, so the result stands and the process
+/// ends quietly, like other CLI tools. Any other stdout write failure means the result was
+/// not delivered: an operational failure, with detection keeping precedence (D2).
+fn delivered(code: i32) -> i32 {
+    match output::stdout_loss() {
+        Some(output::StdoutLoss::Failed(e)) => output_failure(code, format!("cannot write to stdout: {e}")),
+        Some(output::StdoutLoss::Closed) | None => code,
+    }
+}
+
+pub(crate) fn config_error(e: impl std::fmt::Display) -> i32 {
+    errln!("imvscan: {e}");
+    EXIT_CONFIG
+}
+
+/// D2: internal or operational I/O failure (exit 4), on stderr (the service journal).
+pub(crate) fn operational_failure(e: impl std::fmt::Display) -> i32 {
+    errln!("imvscan: OPERATIONAL FAILURE: {e}");
+    EXIT_INTERNAL
+}
+
+/// The result could not be delivered. Detections keep exit 1 (precedence, D2); the failure
+/// is reported separately. Any other result becomes an operational failure (exit 4).
+fn output_failure(code: i32, e: impl std::fmt::Display) -> i32 {
+    let c = operational_failure(e);
+    if code == reporting::EXIT_DETECTED { code } else { c }
+}
+
+/// Cooperative cancellation of a scan on SIGINT and SIGTERM (signal-hook's safe flag API:
+/// the handler only stores the signal number in the shared atomic). A repeated signal stores
+/// it again and is otherwise absorbed: the job is already stopping.
+fn install_scan_cancellation() -> std::io::Result<imvscan::platform::CancelToken> {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register_usize(sig, std::sync::Arc::clone(&flag), sig as usize)?;
+    }
+    Ok(imvscan::platform::CancelToken::from_shared(flag))
+}
+
+fn signal_name(code: usize) -> String {
+    match code as i32 {
+        signal_hook::consts::SIGINT => "SIGINT".into(),
+        signal_hook::consts::SIGTERM => "SIGTERM".into(),
+        _ => format!("cancellation code {code}"),
+    }
+}
+
+pub(crate) fn print_json(v: &serde_json::Value) {
+    output::json(v);
+}
+
+fn now() -> String {
+    rfc3339_utc(SystemTime::now())
+}
+
+macro_rules! tryc {
+    ($e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => return config_error(e),
+        }
+    };
+}
+pub(crate) use tryc;
+
+fn load_config(p: &Paths, cli: &CliOverrides) -> Result<Loaded, config::ConfigError> {
+    let l = Loaded::load(p, cli)?;
+    for n in &l.notices {
+        errln!("imvscan: notice: {n}");
+    }
+    Ok(l)
+}
+
+fn run(cli: Cli) -> i32 {
+    let (root, user) = (cli.root.clone(), cli.user);
+    let paths = move || Paths::resolve(root.as_deref(), user);
+    match cli.cmd {
+        Cmd::Version { json } => {
+            let b = build_info();
+            if json {
+                print_json(&serde_json::json!({
+                    "name": "imvscan", "version": b.engine_version, "arch": b.arch, "libc": b.libc, "yara_mode": b.yara_mode,
+                    "report_schema_version": REPORT_SCHEMA_VERSION, "config_schema_version": config::CONFIG_SCHEMA_VERSION,
+                    "db_schema_version": imvscan::state::DB_SCHEMA_VERSION, "metrics_schema_version": imvscan::metrics::METRICS_SCHEMA_VERSION,
+                    "license": "MPL-2.0",
+                }));
+            } else {
+                outln!("imvscan {} ({}, {}, yara={})", b.engine_version, b.arch, b.libc, b.yara_mode);
+            }
+            0
+        }
+        Cmd::Help { all, json, ref command } => help(all, json, command),
+        Cmd::Completion { shell } => {
+            let sh = match shell {
+                Shell::Bash => clap_complete::Shell::Bash,
+                Shell::Zsh => clap_complete::Shell::Zsh,
+                Shell::Fish => clap_complete::Shell::Fish,
+                Shell::Elvish => clap_complete::Shell::Elvish,
+                Shell::Powershell => clap_complete::Shell::PowerShell,
+            };
+            output::raw(&cli_docs::completion(sh));
+            0
+        }
+        Cmd::Generate { list, ref artifact } => cli_docs::run(list, artifact.as_deref()),
+        Cmd::Rules { cmd: RulesCmd::Coverage { ref dir } } => match load_dir(dir) {
+            Ok(rs) => {
+                print_json(&serde_json::json!({
+                    "schema_version": REPORT_SCHEMA_VERSION,
+                    "build": build_info(),
+                    "summary": rule_summary(&rs),
+                    "coverage": rs.coverage,
+                    "peak_rss_bytes": peak_rss_bytes(),
+                }));
+                if rs.coverage.reconciled { 0 } else { reporting::EXIT_INCOMPLETE }
+            }
+            Err(e) => config_error(e),
+        },
+        Cmd::Paths => {
+            let p = tryc!(paths());
+            print_json(&serde_json::to_value(&p).unwrap());
+            0
+        }
+        Cmd::Config { ref cmd } => {
+            let p = tryc!(paths());
+            match cmd {
+                ConfigCmd::Schema => {
+                    print_json(&config::schema());
+                    0
+                }
+                ConfigCmd::Validate => match Loaded::load(&p, &CliOverrides::default()) {
+                    Ok(l) => {
+                        print_json(
+                            &serde_json::json!({ "valid": true, "schema_version": l.schema_version, "files": l.files, "notices": l.notices }),
+                        );
+                        0
+                    }
+                    Err(e) => {
+                        print_json(&serde_json::json!({ "valid": false, "error": e.to_string() }));
+                        EXIT_CONFIG
+                    }
+                },
+                ConfigCmd::Show => {
+                    let l = tryc!(load_config(&p, &CliOverrides::default()));
+                    print_json(
+                        &serde_json::json!({ "schema_version": l.schema_version, "mode": p.mode, "files": l.files, "config": l.config, "origin": l.origin }),
+                    );
+                    0
+                }
+            }
+        }
+        Cmd::Db { ref cmd } => {
+            let p = tryc!(paths());
+            let f = p.db_file();
+            match cmd {
+                DbCmd::Info => {
+                    if !f.exists() {
+                        print_json(
+                            &serde_json::json!({ "path": f, "exists": false, "supported_schema_version": imvscan::state::DB_SCHEMA_VERSION }),
+                        );
+                        return 0;
+                    }
+                    let db = tryc!(Db::open_read(&f));
+                    print_json(&serde_json::to_value(tryc!(db.info(&f))).unwrap());
+                    0
+                }
+                DbCmd::Migrate { if_needed, lock_timeout } => {
+                    let absent = match imvscan::state::inspect(&f) {
+                        Ok(st) => st == imvscan::state::DbFile::Absent,
+                        Err(e) => return operational_failure(e),
+                    };
+                    if absent {
+                        if *if_needed {
+                            print_json(&serde_json::json!({ "migrated": false, "reason": "no state database", "path": f }));
+                            return 0;
+                        }
+                        // Without --if-needed: create a new database at the current schema.
+                        let db = tryc!(Db::open(&f));
+                        print_json(
+                            &serde_json::json!({ "migrated": false, "reason": "created at the current schema", "info": tryc!(db.info(&f)) }),
+                        );
+                        return 0;
+                    }
+                    let opts = imvscan::state::migrate::MigrateOptions { lock_wait: std::time::Duration::from_secs(*lock_timeout) };
+                    let m = match imvscan::state::migrate::migrate_file(&f, &opts) {
+                        Ok(m) => m,
+                        Err(e) if e.prerequisite || e.damaged => return config_error(e),
+                        Err(e) => return operational_failure(e),
+                    };
+                    let info = match Db::open_read(&f).and_then(|db| db.info(&f)) {
+                        Ok(i) => i,
+                        Err(e) => return operational_failure(e),
+                    };
+                    match m {
+                        Some(m) => print_json(&serde_json::json!({ "migrated": true, "from": m.from, "to": m.to, "backup": m.backup,
+                                                                   "retired_backups": m.retired_backups, "info": info })),
+                        None => print_json(&serde_json::json!({ "migrated": false, "reason": "already current", "info": info })),
+                    }
+                    0
+                }
+                DbCmd::Check { record } => {
+                    if tryc!(imvscan::state::inspect(&f)) == imvscan::state::DbFile::Absent {
+                        return config_error(format!("{}: no state database", f.display()));
+                    }
+                    // Read-only: a damaged file is reported, never opened for writing (which
+                    // would silently re-initialise it), and a healthy one is not modified either.
+                    let mut chk = tryc!(imvscan::state::integrity_check(&f));
+                    // Opt-in: record the result (feeds imvscan_database_integrity_ok).
+                    if *record && chk.damaged.is_none() {
+                        match Db::open(&f) {
+                            Ok(db) => {
+                                if let Err(e) = db.audit("db_check", &serde_json::json!({ "ok": chk.ok() })) {
+                                    errln!("imvscan: notice: check result not recorded: {e}");
+                                }
+                                match Loaded::load(&p, &CliOverrides::default()) {
+                                    Ok(l) => {
+                                        if let Err(e) = imvscan::metrics::publish(
+                                            &p,
+                                            &l.config.metrics,
+                                            &imvscan::metrics::build(&p, Some(&db), &now()),
+                                        ) {
+                                            errln!("imvscan: notice: metrics snapshot not published: {e}");
+                                        }
+                                    }
+                                    Err(e) => errln!("imvscan: notice: metrics snapshot not published: {e}"),
+                                }
+                            }
+                            Err(e) if e.damaged => {
+                                if chk.problems == ["ok"] {
+                                    chk.problems = vec![e.message.clone()];
+                                }
+                                chk.damaged = Some(e);
+                            }
+                            Err(e) => errln!("imvscan: notice: check result not recorded: {e}"),
+                        }
+                    }
+                    let ok = chk.ok();
+                    print_json(
+                        &serde_json::json!({ "path": f, "ok": ok, "damaged": chk.damaged.is_some(), "integrity_check": chk.problems }),
+                    );
+                    if let Some(e) = chk.damaged {
+                        errln!("imvscan: {e}");
+                    }
+                    if ok { 0 } else { EXIT_CONFIG }
+                }
+            }
+        }
+        Cmd::Metrics { ref cmd } => {
+            let p = tryc!(paths());
+            let l = tryc!(load_config(&p, &CliOverrides::default()));
+            let f = p.db_file();
+            // An older schema (migration pending or failed) is not read; the snapshot then
+            // carries imvscan_state_migration_pending / _failed and no database families.
+            let old = imvscan::state::migrate::schema_version(&f).is_ok_and(|v| v > 0 && v < imvscan::state::DB_SCHEMA_VERSION);
+            let db = if f.exists() && !old { Some(tryc!(Db::open_read(&f))) } else { None };
+            let snap = imvscan::metrics::build(&p, db.as_ref(), &now());
+            match cmd {
+                MetricsCmd::Show { format } => {
+                    let s = match format {
+                        MetricsFormat::Prometheus => imvscan::metrics::to_prometheus(&snap),
+                        MetricsFormat::Openmetrics => imvscan::metrics::to_openmetrics(&snap),
+                        MetricsFormat::Json => imvscan::metrics::to_json(&snap),
+                    };
+                    output::raw(&s);
+                    0
+                }
+                MetricsCmd::Publish => {
+                    // A stale snapshot (a newer one was published meanwhile) is skipped, not an error.
+                    failure::fault_point("metrics_before_publish");
+                    let r = tryc!(imvscan::metrics::publish(&p, &l.config.metrics, &snap));
+                    print_json(&serde_json::json!({
+                        "published": matches!(r, imvscan::metrics::Published::Written { .. }),
+                        "outcome": r, "state_sequence": snap.state_sequence, "dir": p.metrics,
+                    }));
+                    0
+                }
+                MetricsCmd::Validate { file } => {
+                    let mut errs = imvscan::metrics::validate_registry();
+                    let f = file.clone().unwrap_or_else(|| p.metrics.join("imvscan.prom"));
+                    let text = if f.exists() { tryc!(std::fs::read_to_string(&f)) } else { imvscan::metrics::to_prometheus(&snap) };
+                    errs.extend(imvscan::metrics::validate_prometheus(&text));
+                    // Strict OpenMetrics check of the same snapshot's OpenMetrics serialization.
+                    errs.extend(
+                        imvscan::metrics::validate_openmetrics(&imvscan::metrics::to_openmetrics(&snap))
+                            .into_iter()
+                            .map(|e| format!("openmetrics: {e}")),
+                    );
+                    print_json(&serde_json::json!({
+                        "file": if f.exists() { Some(&f) } else { None }, "families": imvscan::metrics::REGISTRY.len(),
+                        "published": imvscan::metrics::read_publish_state(&p), "errors": errs,
+                    }));
+                    if errs.is_empty() { 0 } else { EXIT_CONFIG }
+                }
+            }
+        }
+        Cmd::Feeds { ref cmd } => {
+            let p = tryc!(paths());
+            let reg = tryc!(Registry::load(&p));
+            let now = now();
+            match cmd {
+                FeedsCmd::List => {
+                    print_json(&serde_json::json!({ "mode": p.mode, "providers": reg.status(&p, &now[..10]) }));
+                    0
+                }
+                FeedsCmd::Import { provider, dir } => {
+                    let Some(st) = reg.get(provider, &p, &now[..10]) else {
+                        return config_error(format!("unknown provider '{provider}'"));
+                    };
+                    if !st.eligible {
+                        return config_error(format!("provider '{provider}' is not eligible for import: {}", st.blocked_by.join("; ")));
+                    }
+                    if st.acquisition_method == feeds::BUNDLED {
+                        return config_error(format!(
+                            "provider '{provider}' is part of the package and is updated with it; put additional rules in {}",
+                            p.rules_d.display()
+                        ));
+                    }
+                    let m = tryc!(feeds::import(&p, provider, dir, &now));
+                    print_json(&serde_json::to_value(&m).unwrap());
+                    0
+                }
+            }
+        }
+        Cmd::Signatures { ref cmd } => {
+            let p = tryc!(paths());
+            let budget = tryc!(load_config(&p, &CliOverrides::default())).config.limits.memory_budget_mib;
+            let mut done = None;
+            if matches!(cmd, SigCmd::Compile { if_needed: true, .. }) {
+                let (activated, needed) = match tryc!(generation::provision(&p, &tryc!(Registry::load(&p)), &now(), budget)) {
+                    generation::Provision::NotNeeded => (false, false),
+                    generation::Provision::Activated(_) | generation::Provision::Compiled(_) => (true, true),
+                };
+                let cur = tryc!(generation::current(&p));
+                print_json(&serde_json::json!({ "generation": cur, "activated": activated, "needed": needed }));
+                if !needed {
+                    // A run that changes nothing leaves no trace.
+                    return 0;
+                }
+                done = Some(0);
+            }
+            let r = done.unwrap_or_else(|| signatures(&p, cmd, budget));
+            // Generation changes are reflected in the metrics snapshot immediately.
+            if r == 0
+                && matches!(cmd, SigCmd::Compile { .. } | SigCmd::Activate { .. } | SigCmd::Rollback)
+                && let Ok(l) = Loaded::load(&p, &CliOverrides::default())
+            {
+                let f = p.db_file();
+                // A database with an older schema is left to `db migrate`: it is not migrated on the side here.
+                let db = if f.exists() && Db::open_read(&f).is_ok() { Db::open(&f).ok() } else { None };
+                if let Some(db) = &db {
+                    let _ = db.audit(
+                        "signatures",
+                        &serde_json::json!({ "action": sig_action(cmd), "current": generation::current(&p).ok().flatten() }),
+                    );
+                }
+                let _ = imvscan::metrics::publish(&p, &l.config.metrics, &imvscan::metrics::build(&p, db.as_ref(), &now()));
+            }
+            r
+        }
+        Cmd::Report { ref cmd } => {
+            let p = tryc!(paths());
+            report_cmd::run(&p, cmd)
+        }
+        Cmd::Stats { days, json } => {
+            let p = tryc!(paths());
+            report_cmd::stats(&p, days, json)
+        }
+        Cmd::Status { json } => {
+            let p = tryc!(paths());
+            report_cmd::status(&p, json)
+        }
+        Cmd::Doctor { json } => {
+            let p = tryc!(paths());
+            report_cmd::doctor(&p, json)
+        }
+        Cmd::License { cmd: LicenseCmd::Show } => {
+            let p = paths().ok();
+            let providers = p.as_ref().and_then(|p| Registry::load(p).ok().map(|r| r.status(p, &now()[..10])));
+            print_json(&serde_json::json!({
+                "product": { "name": "iMVScan", "edition": "Community", "license": "MPL-2.0",
+                             "copyright": "Antonios Voulvoulis / ITCMS", "source": "https://www.mozilla.org/MPL/2.0/" },
+                "entitlements": { "status": "none", "note": "BYOL commercial entitlements are planned (ADR-048); the community edition has no licence key" },
+                "signature_providers": providers.map(|v| serde_json::to_value(v).unwrap()).unwrap_or(serde_json::Value::Null),
+                "third_party_notices": "THIRD_PARTY_NOTICES.md",
+            }));
+            0
+        }
+        Cmd::Scan {
+            ref rules,
+            ref generation,
+            full,
+            no_cache,
+            workers,
+            max_body_size,
+            yara_timeout,
+            cross_mounts,
+            sparse_hole_base,
+            sparse_hole_factor,
+            all,
+            format,
+            ref output,
+            paths: ref scan_paths,
+        } => {
+            let overrides = CliOverrides {
+                workers,
+                max_body_size,
+                yara_timeout_s: yara_timeout,
+                cross_mounts: cross_mounts.then_some(true),
+                incremental: no_cache.then_some(false),
+                sparse_hole_base,
+                sparse_hole_factor,
+            };
+            // Development (--rules) scans do not require resolvable application paths.
+            let p = match (rules, paths()) {
+                (_, Ok(p)) => Some(p),
+                (Some(_), Err(_)) => None,
+                (None, Err(e)) => return config_error(e),
+            };
+            let cfg = match &p {
+                Some(p) => tryc!(load_config(p, &overrides)).config,
+                None => tryc!(Loaded::defaults_with(&overrides)).config,
+            };
+            let roots: Vec<PathBuf> =
+                if scan_paths.is_empty() { cfg.scan.roots.iter().map(PathBuf::from).collect() } else { scan_paths.clone() };
+            let cancel = match install_scan_cancellation() {
+                Ok(c) => c,
+                Err(e) => return operational_failure(format!("cannot install the SIGINT/SIGTERM handlers: {e}")),
+            };
+            if rules.is_none()
+                && generation.is_none()
+                && let Some(p) = &p
+            {
+                match generation::first_use(p, &now(), cfg.limits.memory_budget_mib) {
+                    Ok(generation::Provision::Compiled(o)) => errln!(
+                        "imvscan: notice: first use: compiled and activated the bundled rules (generation {}, {} rules active)",
+                        o.manifest.id,
+                        o.coverage.by_provider.values().map(|g| g.rules_active).sum::<u64>()
+                    ),
+                    Ok(generation::Provision::Activated(id)) => errln!("imvscan: notice: first use: activated generation {id}"),
+                    Ok(generation::Provision::NotNeeded) => {}
+                    // The scan below then refuses with exit 3: no active generation.
+                    Err(e) => errln!("imvscan: notice: the bundled rules could not be prepared: {e}"),
+                }
+            }
+            let req = scanjob::Request {
+                paths: p.as_ref(),
+                config: &cfg,
+                rules: match rules {
+                    Some(d) => scanjob::Rules::Dir(d),
+                    None => scanjob::Rules::Generation(generation.as_deref()),
+                },
+                roots,
+                full,
+                all_files: all,
+                cancel,
+            };
+            let out = match scanjob::run(req) {
+                Ok(o) => o,
+                // D2: operational I/O or internal failure → 4; configuration/prerequisite → 3.
+                Err(e) if e.operational => return operational_failure(e),
+                Err(e) => return config_error(e),
+            };
+            for n in &out.notices {
+                errln!("imvscan: notice: {n}");
+            }
+            if let Some(i) = &out.report.interrupted {
+                errln!(
+                    "imvscan: scan INTERRUPTED by {}: {} file(s) scanned before it stopped; partial result {} (NOT a complete scan){}",
+                    signal_name(i.code),
+                    out.report.counts.files_scanned,
+                    out.report.result,
+                    match &out.report_path {
+                        Some(rp) => format!("; partial report {}, recorded as interrupted", rp.display()),
+                        None => String::new(),
+                    }
+                );
+            }
+            // D2: a separate channel for operational failures that did not change the result.
+            for f in &out.operational_failures {
+                errln!("imvscan: OPERATIONAL FAILURE: {f}");
+            }
+            // A damaged state database never prevents detection: the scan ran without state.
+            // Detection keeps precedence (1); any other result is an operational failure (4).
+            let mut exit_code = out.exit_code;
+            if let Some(su) = &out.report.state_unavailable {
+                errln!(
+                    "imvscan: OPERATIONAL FAILURE: state database unavailable; scanned without state \
+                     (no incremental cache, no scan record, no persisted report): {}",
+                    su.reason
+                );
+                if exit_code != reporting::EXIT_DETECTED {
+                    exit_code = EXIT_INTERNAL;
+                }
+            }
+            let text = match format {
+                Format::Json => match serde_json::to_string_pretty(&out.report) {
+                    Ok(j) => j + "\n",
+                    Err(e) => return output_failure(exit_code, format!("cannot serialize the report: {e}")),
+                },
+                // Untrusted fields are escaped in human(); the assembled text is escaped again
+                // (defence in depth), for stdout and --output alike.
+                Format::Human => imvscan::reporting::escape::escape_text(&human(&out.report, exit_code)).into_owned(),
+            };
+            failure::fault_point("before_output");
+            if let Some(o) = output
+                && let Err(e) = imvscan::platform::write_atomic(o, text.as_bytes())
+            {
+                return output_failure(exit_code, format!("cannot write report {}: {e}", o.display()));
+            }
+            // Stdout last: the state record and the persisted report are already final. A closed
+            // pipe or a write failure is mapped once, in main (delivered()).
+            if output.is_none() {
+                output::raw(&text);
+            }
+            exit_code
+        }
+    }
+}
+
+fn sig_action(c: &SigCmd) -> &'static str {
+    match c {
+        SigCmd::Compile { .. } => "compile",
+        SigCmd::Activate { .. } => "activate",
+        SigCmd::Rollback => "rollback",
+        _ => "read",
+    }
+}
+
+fn signatures(p: &Paths, cmd: &SigCmd, budget: u64) -> i32 {
+    match cmd {
+        SigCmd::Compile { no_activate, .. } => {
+            let reg = tryc!(Registry::load(p));
+            let o = tryc!(generation::compile(p, &reg, &now(), !no_activate, budget));
+            print_json(&serde_json::json!({
+                "generation": o.manifest.id,
+                "activated": o.activated,
+                "compile_duration_ms": o.manifest.compile_duration_ms,
+                "compiled_size_bytes": o.manifest.compiled_size_bytes,
+                "load_peak_rss_bytes": o.manifest.load_peak_rss_bytes,
+                "excluded_providers": o.manifest.excluded_providers,
+                "by_provider": o.coverage.by_provider,
+                "by_format": o.coverage.by_format,
+                "exclusions": {
+                    "global_scope_providers": o.coverage.exclusions.global_scope_providers,
+                    "entries": o.coverage.exclusions.entries,
+                    "applied": o.coverage.exclusions.applied,
+                    "applied_cross_provider": o.coverage.exclusions.applied_cross_provider,
+                    "cross_provider_not_applied": o.coverage.exclusions.cross_provider_not_applied,
+                    "unmatched_entries": o.coverage.exclusions.unmatched_entries,
+                },
+                "reconciled": o.coverage.reconciled,
+                "load_timings": o.timings,
+                "peak_rss_bytes": peak_rss_bytes(),
+            }));
+            0
+        }
+        SigCmd::Activate { id } => {
+            tryc!(generation::activate(p, id, budget));
+            print_json(&serde_json::json!({ "activated": id }));
+            0
+        }
+        SigCmd::Rollback => {
+            let (from, to) = tryc!(generation::rollback(p, budget));
+            print_json(&serde_json::json!({ "rolled_back_from": from, "activated": to }));
+            0
+        }
+        SigCmd::Verify { id } => {
+            let id = tryc!(id.clone().map(Ok).unwrap_or_else(|| generation::current(p).map(|c| c.unwrap_or_default())));
+            let (_, m) = tryc!(generation::verify(p, &id));
+            print_json(&serde_json::json!({ "generation": id, "verified": true, "sources": m.sources.len() }));
+            0
+        }
+        SigCmd::Status => {
+            let (c, l) = (tryc!(generation::current(p)), tryc!(generation::list(p)));
+            print_json(&serde_json::json!({ "mode": p.mode, "current": c, "generations": l }));
+            0
+        }
+        SigCmd::History => {
+            print_json(&serde_json::json!({ "generations": tryc!(generation::history(p)) }));
+            0
+        }
+    }
+}
+
+fn status_of(path: &str) -> (&'static str, &'static str) {
+    COMMAND_STATUS.iter().find(|(p, _, _)| *p == path).map(|(_, s, ph)| (*s, *ph)).unwrap_or(("undeclared", ""))
+}
+
+fn tree_json(cmd: &clap::Command, prefix: &str) -> serde_json::Value {
+    let path = if prefix.is_empty() { String::new() } else { prefix.to_string() };
+    let subs: Vec<serde_json::Value> = cmd
+        .get_subcommands()
+        .filter(|s| !s.is_hide_set())
+        .map(|s| tree_json(s, &if path.is_empty() { s.get_name().to_string() } else { format!("{path} {}", s.get_name()) }))
+        .collect();
+    let opts: Vec<serde_json::Value> = cmd
+        .get_arguments()
+        .filter(|a| a.get_id() != "help" && a.get_id() != "version")
+        .map(|a| {
+            serde_json::json!({
+                "name": a.get_id().as_str(),
+                "long": a.get_long(),
+                "positional": a.is_positional(),
+                "required": a.is_required_set(),
+                "global": a.is_global_set(),
+                "help": a.get_help().map(|h| h.to_string()),
+                "values": a.get_possible_values().iter().map(|v| v.get_name().to_string()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let mut v = serde_json::json!({
+        "name": cmd.get_name(),
+        "path": path,
+        "about": cmd.get_about().map(|a| a.to_string()),
+        "options": opts,
+    });
+    if subs.is_empty() && !path.is_empty() {
+        let (s, ph) = status_of(&path);
+        v["status"] = s.into();
+        v["phase"] = ph.into();
+    } else {
+        v["subcommands"] = subs.into();
+    }
+    v
+}
+
+fn leaf_paths(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+    for s in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+        let p = if prefix.is_empty() { s.get_name().to_string() } else { format!("{prefix} {}", s.get_name()) };
+        if s.get_subcommands().next().is_none() { out.push(p) } else { leaf_paths(s, &p, out) }
+    }
+}
+
+fn help(all: bool, json: bool, command: &[String]) -> i32 {
+    let mut root = Cli::command();
+    root.build();
+    if json {
+        let mut leaves = Vec::new();
+        leaf_paths(&root, "", &mut leaves);
+        let undeclared: Vec<&String> = leaves.iter().filter(|l| status_of(l).0 == "undeclared").collect();
+        let planned: Vec<serde_json::Value> = COMMAND_STATUS
+            .iter()
+            .filter(|(_, s, _)| *s == "planned")
+            .map(|(p, s, ph)| serde_json::json!({ "path": p, "status": s, "phase": ph }))
+            .collect();
+        print_json(&serde_json::json!({
+            "schema_version": cli_schemas::HELP_SCHEMA_VERSION,
+            "tree": tree_json(&root, ""),
+            "planned": planned,
+            "undeclared": undeclared,
+        }));
+        return if undeclared.is_empty() { 0 } else { EXIT_INTERNAL };
+    }
+    if all {
+        let mut leaves = Vec::new();
+        leaf_paths(&root, "", &mut leaves);
+        output::raw(&format!("{}\n", root.render_long_help()));
+        for l in leaves {
+            let mut c = &mut root;
+            for part in l.split(' ') {
+                c = c.find_subcommand_mut(part).expect("leaf exists");
+            }
+            let (s, ph) = status_of(&l);
+            output::raw(&format!(
+                "\n==== imvscan {l}  [{s}{}] ====\n{}\n",
+                if ph.is_empty() { String::new() } else { format!(", {ph}") },
+                c.render_long_help()
+            ));
+        }
+        return 0;
+    }
+    let mut c = &mut root;
+    for part in command {
+        match c.find_subcommand_mut(part) {
+            Some(s) => c = s,
+            None => return config_error(format!("unknown command '{}'", command.join(" "))),
+        }
+    }
+    output::raw(&format!("{}\n", c.render_long_help()));
+    0
+}
+
+/// Human-readable scan report. Every string that comes from outside the program (paths,
+/// rule ids, generation, format and reason names) is wrapped in `field()`. `exit_code` is the
+/// code this process ends with: it differs from the report's own when the result could not be
+/// recorded.
+fn human(r: &ScanReport, exit_code: i32) -> String {
+    use std::fmt::Write as _;
+
+    use imvscan::reporting::escape::field;
+    let (c, m) = (&r.counts, &r.metrics);
+    let opt = |v: Option<u64>, div: f64| v.map(|x| format!("{:.1}", x as f64 / div)).unwrap_or_else(|| "n/a".into());
+    let mut s = String::new();
+    let _ =
+        writeln!(s, "iMVScan {} ({}, {}, yara={})  — REPORT ONLY", r.build.engine_version, r.build.arch, r.build.libc, r.build.yara_mode);
+    let sm = &r.summary;
+    let _ = writeln!(s, "Summary    : {}  (exit {exit_code})  file coverage {}", sm.result, sm.file_coverage);
+    let _ = writeln!(s, "  Detections : {} in {} file(s)", sm.findings, sm.files_detected);
+    let _ = writeln!(
+        s,
+        "  Files      : scanned {}  incomplete {}  skipped by policy {}  containers not unpacked {}",
+        sm.files_scanned, sm.files_incomplete, sm.files_skipped, sm.containers_not_unpacked
+    );
+    let _ =
+        writeln!(s, "  Rules      : active {} of {} received  not executed {}", sm.rules_active, sm.rules_received, sm.rules_not_executed);
+    let _ =
+        writeln!(s, "Scan       : {}  generation {}", field(&r.scan_id), field(r.options["generation"].as_str().unwrap_or("(rules dir)")));
+    let sg = &r.signatures;
+    let known = |v: &Option<String>| field(v.as_deref().unwrap_or("unknown")).to_string();
+    let _ = writeln!(
+        s,
+        "Signatures : generation {}  created {}",
+        field(sg.generation.as_deref().unwrap_or("(rules dir)")),
+        known(&sg.created_at)
+    );
+    for p in &sg.providers {
+        let _ = writeln!(
+            s,
+            "  Provider   : {}  revision {}  imported {}  rules active {} of {} received",
+            field(&p.provider),
+            known(&p.revision),
+            if p.revision.as_deref().is_some_and(|r| r.starts_with("bundled-")) {
+                "with the package".into()
+            } else {
+                known(&p.imported_at)
+            },
+            p.rules_active,
+            p.rules_received
+        );
+    }
+    let _ = writeln!(
+        s,
+        "Rules      : hash {}  pattern {}  yara {}  unsupported {}  invalid {}  reconciled {}",
+        r.rules.totals.hash_rules,
+        r.rules.totals.pattern_rules,
+        r.rules.totals.yara_rules,
+        r.rules.totals.unsupported,
+        r.rules.totals.invalid,
+        r.rules.reconciled
+    );
+    let rc = &r.rule_coverage;
+    let mut line = format!("active {} of {} received ({:.1}%)", rc.rules_active, rc.rules_received, rc.active_pct);
+    if rc.rules_suppressed > 0 {
+        let _ = write!(line, ", {} suppressed", rc.rules_suppressed);
+    }
+    if !rc.formats_not_executed.is_empty() {
+        let _ = write!(line, "; formats not executed: {}", field(&rc.formats_not_executed.join(", ")));
+    }
+    if !rc.formats_partially_executed.is_empty() {
+        let _ = write!(line, "; partially executed: {}", field(&rc.formats_partially_executed.join(", ")));
+    }
+    let _ = writeln!(s, "Rule cov.  : {line}");
+    if let Some(given) = &r.roots_given {
+        for (root, g) in r.roots.iter().zip(given) {
+            if root != g {
+                let _ = writeln!(s, "Root       : {} (given as {}; resolved once, nothing below it is followed)", field(root), field(g));
+            }
+        }
+    }
+    let _ = writeln!(
+        s,
+        "Files      : discovered {}  scanned {}  skipped {}  incomplete {}  error {}  detected {}",
+        c.files_discovered, c.files_scanned, c.files_skipped, c.files_incomplete, c.files_error, c.files_detected
+    );
+    let _ = writeln!(s, "Cache      : reused {}  hash re-evaluated {}", c.files_cache_hit, c.files_hash_reevaluated);
+    let _ = writeln!(
+        s,
+        "Bytes      : corpus {}  read {}  not read {}  inspected hash {} / pattern {} / yara {}",
+        m.corpus_bytes, m.bytes_read, m.bytes_not_read, m.bytes_inspected_hash, m.bytes_inspected_pattern, m.bytes_inspected_yara
+    );
+    let _ = writeln!(
+        s,
+        "Time       : load {} ms  scan {} ms  wall {} ms  cpu {} s  peak RSS {} MiB",
+        m.load_ms,
+        m.scan_ms,
+        m.wall_ms,
+        opt(m.cpu_time_ms, 1000.0),
+        opt(m.peak_rss_bytes, 1_048_576.0)
+    );
+    let _ = writeln!(
+        s,
+        "Throughput : effective {:.1} MiB/s (corpus/scan)  read {:.1} MiB/s (read/scan)  {:.0} files/s",
+        m.effective_mib_per_sec, m.read_mib_per_sec, m.files_scanned_per_sec
+    );
+    for f in r.files.iter().filter(|f| !f.findings.is_empty()) {
+        for x in &f.findings {
+            let lossy = if f.path_lossy { "  (path not valid UTF-8; \\u{fffd} marks undecodable bytes)" } else { "" };
+            let author = x.author.as_deref().map(|a| format!("  (rule author: {})", field(a))).unwrap_or_default();
+            let _ = writeln!(s, "DETECTED   : {}  [{:?}] {}{author}{lossy}", field(&f.path), x.engine, field(&x.rule_id));
+        }
+    }
+    if let Some(i) = &r.interrupted {
+        let _ = writeln!(s, "INTERRUPTED: {}; files not reached were not scanned (partial result)", signal_name(i.code));
+    }
+    let sc = &r.scope_coverage;
+    let excluded = format!("{} policy-excluded{}", sc.policy_excluded, by_reason(&sc.policy_excluded_by_reason));
+    let _ = writeln!(s, "Scope      : {}  {excluded}  failed {}", sc.coverage, sc.failed);
+    let dc = &r.detection_coverage;
+    let _ = writeln!(s, "Detection  : {}  {} file(s) not fully inspected{}", dc.coverage, dc.files_partial, by_reason(&dc.by_reason));
+    let inc: std::collections::BTreeMap<String, u64> =
+        r.counts.incomplete_by_reason.iter().filter(|(_, n)| **n > 0).map(|(k, n)| (k.clone(), *n)).collect();
+    let _ = writeln!(s, "Incomplete : {} file(s){}", r.counts.files_incomplete, by_reason(&inc));
+    if dc.containers_not_unpacked > 0 {
+        let _ = writeln!(
+            s,
+            "Containers : {} not unpacked{} (outer bytes scanned, members not inspected; does not change the exit code)",
+            dc.containers_not_unpacked,
+            by_reason(&dc.containers_by_format)
+        );
+    }
+    let mut note = match r.result {
+        "INCOMPLETE" => "  — some files were not fully scanned; NOT a clean result".to_string(),
+        "COMPLETE_NO_MATCH" if sc.policy_excluded > 0 => {
+            format!("  — no rule matched; complete within policy: {} excluded", sc.policy_excluded)
+        }
+        "COMPLETE_NO_MATCH" if dc.containers_not_unpacked > 0 => "  — no rule matched; scope complete".to_string(),
+        "COMPLETE_NO_MATCH" if !rc.complete => "  — no rule matched; every file fully scanned".to_string(),
+        "COMPLETE_NO_MATCH" => "  — complete coverage, no rule matched".to_string(),
+        "DETECTED" if r.counts.files_incomplete > 0 => format!("  — coverage PARTIAL: {} file(s) incomplete", r.counts.files_incomplete),
+        "DETECTED" if r.interrupted.is_some() => "  — coverage PARTIAL: interrupted before every file was reached".to_string(),
+        "DETECTED" if sc.policy_excluded > 0 => format!("  — complete within policy: {} excluded", sc.policy_excluded),
+        _ => String::new(),
+    };
+    if dc.containers_not_unpacked > 0 && r.result != "INCOMPLETE" {
+        let _ = write!(note, "; {} container(s) not unpacked (counted separately, not incomplete)", dc.containers_not_unpacked);
+    }
+    // Signatures that could not be executed belong to the result, not only to the coverage lines.
+    if !rc.complete {
+        let sep = if note.is_empty() { "  —" } else { ";" };
+        let _ = write!(note, "{sep} {} of {} received rules NOT executed", rc.not_executed(), rc.rules_received);
+        let formats: Vec<&str> = rc.formats_not_executed.iter().chain(&rc.formats_partially_executed).map(String::as_str).collect();
+        if !formats.is_empty() {
+            let _ = write!(note, " (formats: {})", field(&formats.join(", ")));
+        }
+    }
+    if exit_code != r.exit_code {
+        note += "; OPERATIONAL FAILURE: the result was not recorded, see stderr";
+    }
+    let _ = writeln!(s, "Result     : {}  (exit {exit_code}){note}", r.result);
+    s
+}
+
+/// ` (a 1, b 2)` for a non-empty count map, else nothing.
+fn by_reason(m: &std::collections::BTreeMap<String, u64>) -> String {
+    if m.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", m.iter().map(|(k, v)| format!("{} {v}", imvscan::reporting::escape::field(k))).collect::<Vec<_>>().join(", "))
+}

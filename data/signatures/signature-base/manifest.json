@@ -1,0 +1,223 @@
+{
+  "provider": "signature-base",
+  "id": "bundled-20261210-a64d7083c604-1fb764ec",
+  "imported_at": "2026-12-10T06:06:23Z",
+  "files": [
+    {
+      "name": "apt_laudanum_webshells.yar",
+      "format": "yara",
+      "size": 15783,
+      "sha256": "ab895af093afec02cb46582fc06fab320427759dbc43aeefea60499ed28d62cc"
+    },
+    {
+      "name": "apt_lnx_kobalos.yar",
+      "format": "yara",
+      "size": 3357,
+      "sha256": "35402caeeca7e3d772387d01f2673e51f8f1ad18ab17cc351ba797ad277b2563"
+    },
+    {
+      "name": "apt_lnx_linadoor_rootkit.yar",
+      "format": "yara",
+      "size": 1643,
+      "sha256": "67b7f8a00211018a51e663bc770e3832d98cc3e1f9067d725caaba955e426ba0"
+    },
+    {
+      "name": "apt_triton_mal_sshdoor.yar",
+      "format": "yara",
+      "size": 8102,
+      "sha256": "7a52d71545928055c4e4f9faf0020c7d5128fd1439fddfe791ce36215cba70dc"
+    },
+    {
+      "name": "apt_unc2891_mal_jan23.yar",
+      "format": "yara",
+      "size": 3309,
+      "sha256": "2474a3e9acb3cb74bb9a7e0bcf659cc84a5e1a69a0030be4d96b0a537c9f4f37"
+    },
+    {
+      "name": "apt_unc2891_tinyshell_slapstick.yar",
+      "format": "yara",
+      "size": 2809,
+      "sha256": "a016c36674e015a2cd3fd2b7773f19689ef2031ba7a8253758c7929f7caf59eb"
+    },
+    {
+      "name": "apt_venom_linux_rootkit.yar",
+      "format": "yara",
+      "size": 1181,
+      "sha256": "75649e7170ace01986ee1f6d8f1bdcf8f8af194bd71530ef94cf42a77c8706c0"
+    },
+    {
+      "name": "apt_webshell_chinachopper.yar",
+      "format": "yara",
+      "size": 672,
+      "sha256": "22da4bfc1eeb2728a7826643ebaa86cd082af6c950752c4c962a3b9f479f909e"
+    },
+    {
+      "name": "apt_winnti_linux.yar",
+      "format": "yara",
+      "size": 1778,
+      "sha256": "d73609e9a51afa0a1afd482b24a65ac51c438ef5ddf827ac5058c0408ded3c59"
+    },
+    {
+      "name": "bkdr_xz_util_cve_2024_3094.yar",
+      "format": "yara",
+      "size": 3256,
+      "sha256": "cfdb96beeac02bf203ab1d3392b432bccab3d3c42b23ff18ba75085441f28671"
+    },
+    {
+      "name": "cn_pentestset_webshells.yar",
+      "format": "yara",
+      "size": 52220,
+      "sha256": "974176491d76de1eb58d23b7cd85c28e5e140c6c1f4143a6ae3e52da07927692"
+    },
+    {
+      "name": "crime_academic_data_centers_camp_may20.yar",
+      "format": "yara",
+      "size": 1464,
+      "sha256": "c33f8985b7d591460e1f832a96e83a88341f7e13c498daf09c83149c7209556e"
+    },
+    {
+      "name": "crime_crypto_miner.yar",
+      "format": "yara",
+      "size": 1324,
+      "sha256": "a9bc0e768fadacf17116ebd2e5c5bd267a651dad03433b0effa733f8920e54ff"
+    },
+    {
+      "name": "crime_h2miner_kinsing.yar",
+      "format": "yara",
+      "size": 610,
+      "sha256": "fc580f3fdb553cb41a94ca29ad15c059a25644b00f2dabbe7f5faf135c5ad42f"
+    },
+    {
+      "name": "crime_mirai.yar",
+      "format": "yara",
+      "size": 7204,
+      "sha256": "d33bc05b7c620c6ccbdba36d4aa70c247c456e8deb67590cf9ea4104e7f285b9"
+    },
+    {
+      "name": "gen_cn_webshells.yar",
+      "format": "yara",
+      "size": 31923,
+      "sha256": "3660d9463a2b386acce79b8363e3b9c55e7f9d16e9a48299fc9ee4884aa4ee82"
+    },
+    {
+      "name": "gen_lnx_malware_indicators.yar",
+      "format": "yara",
+      "size": 1034,
+      "sha256": "09b915860e82e373b501cb874699d74e42f04eb4c72a73edf85fdb01b02d3eb1"
+    },
+    {
+      "name": "gen_python_pty_shell.yar",
+      "format": "yara",
+      "size": 704,
+      "sha256": "089d34f2cec574a86a886947eb6f2682e0a09565612ccaab5e366be06c9116b4"
+    },
+    {
+      "name": "gen_python_reverse_shell.yara",
+      "format": "yara",
+      "size": 1559,
+      "sha256": "e31e100bbcf061575f416331e956fc574713ac1414a0e6b44740e705053b1f46"
+    },
+    {
+      "name": "gen_webshell_csharp.yar",
+      "format": "yara",
+      "size": 1005,
+      "sha256": "caa53f6a4d6174d118912b36f6cbf6abecf2fa4f6d376899ab46a00454487e9d"
+    },
+    {
+      "name": "gen_webshells.yar",
+      "format": "yara",
+      "size": 300227,
+      "sha256": "15acbfe78864aba2b5026268f767d0c9247fc2519eea83542028dfb6bfbef7ff"
+    },
+    {
+      "name": "imvscan.ign2",
+      "format": "ign2",
+      "size": 248,
+      "sha256": "6f0027799120438d35f1444800751591f1127b699eaa04c68743047ccd7bb5d0"
+    },
+    {
+      "name": "mal_lnx_barracuda_cve_2023_2868.yar",
+      "format": "yara",
+      "size": 1533,
+      "sha256": "e047e0064c0363f4e85a8cb340b9026ab4d6c9613c91ff6ed27e003a247e0d16"
+    },
+    {
+      "name": "mal_lnx_implant_may22.yar",
+      "format": "yara",
+      "size": 10648,
+      "sha256": "a012f2405bf620a7fe279848c7ff34b1da01fa163b403c6a6d2e01ec0669f1e4"
+    },
+    {
+      "name": "mal_lnx_plague.yar",
+      "format": "yara",
+      "size": 956,
+      "sha256": "fd157d0ab4c231659188874b6db0724bee2e2226ad4d82c6392a7aa6a92c8e56"
+    },
+    {
+      "name": "mal_lockbit_lnx_macos_apr23.yar",
+      "format": "yara",
+      "size": 3930,
+      "sha256": "b7b1f9aca344cd120329762dda90ec7e9dc48cec6f396754b2e3ca25904191c5"
+    },
+    {
+      "name": "mal_perfctl_oct24.yar",
+      "format": "yara",
+      "size": 1702,
+      "sha256": "6f4f836e16c698fb338a443a73dbaae564908cbf7837a20b4a89f749c342d9ba"
+    },
+    {
+      "name": "mal_ransom_esxi_attacks_feb23.yar",
+      "format": "yara",
+      "size": 4911,
+      "sha256": "7d2f5fb2d835b51dcfc2048b359559dc91f70220a548ddff153b908a611f11a9"
+    },
+    {
+      "name": "mal_react2shell_campaigns_dec25.yar",
+      "format": "yara",
+      "size": 2087,
+      "sha256": "9c938ef92945923253ccc44098740c2ede8eea38d666ca902f4e37a8935eca84"
+    },
+    {
+      "name": "mal_xlogin_nov24.yar",
+      "format": "yara",
+      "size": 940,
+      "sha256": "9a3bb20198a43bf26c89e91bf1a6a3467af7330f72095cc65cb4d9dbf512d76f"
+    },
+    {
+      "name": "pua_xmrig_monero_miner.yar",
+      "format": "yara",
+      "size": 3822,
+      "sha256": "6c00da6d2f1b2fb21c816e50b4748f9c455cf976d6c3aff51a12ff0cfbf2e851"
+    },
+    {
+      "name": "seaspy_backdoor_jan25.yar",
+      "format": "yara",
+      "size": 2766,
+      "sha256": "2f13ccf37c59076df645598c93eda7d8f034fed68180125d672130df162833ae"
+    },
+    {
+      "name": "thor-webshells.yar",
+      "format": "yara",
+      "size": 423374,
+      "sha256": "33f0980182dd21a51d7cb255b7a93d81bdbe6cc186fbff9959822ae13fc92fad"
+    },
+    {
+      "name": "vul_php_zlib_backdoor.yar",
+      "format": "yara",
+      "size": 561,
+      "sha256": "b3da6044dddb604c6eb1b6d516ed7c292606039f8c88f3e456aa23fa777cfe8c"
+    },
+    {
+      "name": "webshell_regeorg.yar",
+      "format": "yara",
+      "size": 677,
+      "sha256": "c138b217948712c379dd0bd7e8fb7c781daaecea0edad5f6f005d39ab7ea2241"
+    },
+    {
+      "name": "webshell_xsl_transform.yar",
+      "format": "yara",
+      "size": 704,
+      "sha256": "2443298ee304f2433ae0a7a30a7237f0bd3987489a6087adce027d9f2f65c31c"
+    }
+  ]
+}

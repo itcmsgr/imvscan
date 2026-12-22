@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: MPL-2.0
+// =============================================================================
+// iMVScan — Intelligent Malware & Virus Scanner
+// =============================================================================
+// SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+//
+// Purpose: Canonical per-file result model: independent verdict, coverage and disposition fields
+// Implements: ADR-014, ADR-039, D-04
+//
+// meta:type="module"
+// meta:owner="Antonios Voulvoulis / ITCMS"
+// meta:stability="EXPERIMENTAL"
+// meta:privilege="unprivileged"
+// meta:mutates="none"
+//
+// Assisted-by: Claude Code (Anthropic) — result-model implementation and combination-matrix tests
+// Assisted-by: Claude Code (Anthropic) — fixed incomplete-reason set
+// =============================================================================
+//! Canonical per-file result model (HLD §5.2, PREFLIGHT Annex A / ADR-014).
+//!
+//! Detection (`Verdict`), completeness (`Coverage`) and what happened to the
+//! file (`Disposition`) are independent fields. `NO_MATCH` is only ever paired
+//! with `COMPLETE`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::filesystem::Identity;
+use crate::filesystem::reader::Digests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Verdict {
+    Detected,
+    NoMatch,
+    NotEvaluated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Coverage {
+    Complete,
+    Partial,
+    NotScanned,
+    /// A recognised container (compressed stream or archive) whose members were not
+    /// unpacked: its outer bytes were fully scanned. Not a failure and not PARTIAL; a
+    /// separate, counted category (reason `container_not_unpacked` names the format).
+    NotUnpacked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Disposition {
+    Scanned,
+    Skipped,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Hash,
+    Pattern,
+    Yara,
+}
+
+/// Why coverage is not complete, or why a file was skipped / failed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// File larger than the bounded body buffer (D-04): body engines not run.
+    SizeLimit,
+    /// File identity/metadata changed between discovery, open and end of read.
+    ChangedDuringScan,
+    PermissionDenied,
+    IoError(String),
+    YaraTimeout,
+    /// Body-signature verification exceeded the per-file work budget.
+    MatchBudget,
+    /// A whole-file digest that a hash rule needs was not finished (cancellation or
+    /// deadline): hash rules were not evaluated for this file.
+    HashIncomplete,
+    /// Accompanies `HashIncomplete`: the zeros of the file's holes would have exceeded the
+    /// sparse-file hole budget (based on the data actually read, never the declared size).
+    SparseHoleBudget,
+    YaraError(String),
+    /// A container format (compressed stream or archive, named by its magic bytes) whose
+    /// members were not unpacked; only the outer bytes were inspected. Alone it gives
+    /// coverage NOT_UNPACKED, never PARTIAL, and never makes the scan INCOMPLETE.
+    ContainerNotUnpacked(String),
+    /// Policy skips (explicit, not incomplete coverage).
+    Symlink,
+    NotRegularFile(String),
+    OtherMount,
+    /// A rule file of this installation, recognised by its exact content (SHA-256), that its own
+    /// rules match. A changed copy is an ordinary file.
+    OwnRuleFile,
+}
+
+impl Reason {
+    /// A policy exclusion: the object lies outside what the scan policy examines (symlinks
+    /// are never followed below a root, only regular files are read, other mounts are not
+    /// crossed unless requested). Counted and listed, never a failure.
+    pub fn is_policy_exclusion(&self) -> bool {
+        matches!(self, Reason::Symlink | Reason::NotRegularFile(_) | Reason::OtherMount | Reason::OwnRuleFile)
+    }
+
+    /// Whether this reason makes a scanned file PARTIAL (and the scan result INCOMPLETE when
+    /// nothing is detected). Policy exclusions and not-unpacked containers do not: both are
+    /// reported in their own category.
+    pub fn counts_as_incomplete(&self) -> bool {
+        !self.is_policy_exclusion() && self.container_format().is_none()
+    }
+
+    /// The format of a not-unpacked container, if this is `container_not_unpacked`.
+    pub fn container_format(&self) -> Option<&str> {
+        match self {
+            Reason::ContainerNotUnpacked(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Key of this reason in the per-reason incomplete counts (one of [`INCOMPLETE_REASONS`],
+    /// the same name as in `counts.by_reason`), or `None` for a reason that does not make a
+    /// file incomplete (policy exclusions, not-unpacked containers).
+    pub fn incomplete_key(&self) -> Option<&'static str> {
+        match self {
+            Reason::SizeLimit => Some("size_limit"),
+            Reason::ChangedDuringScan => Some("changed_during_scan"),
+            Reason::PermissionDenied => Some("permission_denied"),
+            Reason::IoError(_) => Some("io_error"),
+            Reason::YaraTimeout => Some("yara_timeout"),
+            Reason::MatchBudget => Some("match_budget"),
+            Reason::HashIncomplete => Some("hash_incomplete"),
+            Reason::SparseHoleBudget => Some("sparse_hole_budget"),
+            Reason::YaraError(_) => Some("yara_error"),
+            Reason::ContainerNotUnpacked(_) | Reason::Symlink | Reason::NotRegularFile(_) | Reason::OtherMount | Reason::OwnRuleFile => {
+                None
+            }
+        }
+    }
+}
+
+/// The fixed set of incomplete reasons (report `counts.incomplete_by_reason`, scan records,
+/// health comparison, metric label `reason`). Bounded: adding a reason is a code change.
+pub const INCOMPLETE_REASONS: &[&str] = &[
+    "size_limit",
+    "changed_during_scan",
+    "permission_denied",
+    "io_error",
+    "yara_timeout",
+    "match_budget",
+    "hash_incomplete",
+    "sparse_hole_budget",
+    "yara_error",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Finding {
+    pub engine: Engine,
+    /// Stable provenance: `<source-file>:<line>:<name>` (or YARA `namespace:rule`).
+    pub rule_id: String,
+    pub rule_name: String,
+    pub source: String,
+    pub provider: String,
+    /// Author named by the rule itself (YARA metadata); some rule licences require it in every match message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileResult {
+    pub path: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub path_lossy: bool,
+    pub size: u64,
+    pub disposition: Disposition,
+    pub verdict: Verdict,
+    pub coverage: Coverage,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<Reason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    #[serde(skip)]
+    pub bytes_read: u64,
+    /// Bytes each engine actually inspected (metrics only, ADR-039).
+    #[serde(skip)]
+    pub inspected: Inspected,
+    /// Whether this result was produced from the incremental cache.
+    #[serde(skip_serializing_if = "CacheUse::is_none")]
+    pub cache: CacheUse,
+    /// New cache record to store (COMPLETE results of a fresh scan only).
+    #[serde(skip)]
+    pub cache_put: Option<Box<CacheRecord>>,
+    /// Raw path bytes (cache key; also correct for non-UTF-8 names).
+    #[serde(skip)]
+    pub path_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheUse {
+    /// Scanned (no cached result used).
+    #[default]
+    None,
+    /// Unchanged file and unchanged rule components: cached result reused, file not read.
+    Hit,
+    /// Unchanged file, only hash rules changed: hash rules re-evaluated from stored digests,
+    /// body/YARA results reused, file not read.
+    HashReevaluated,
+}
+
+impl CacheUse {
+    pub fn is_none(&self) -> bool {
+        *self == CacheUse::None
+    }
+}
+
+/// Incremental-cache record (see `engine::cache`).
+#[derive(Debug, Clone)]
+pub struct CacheRecord {
+    pub ident: Identity,
+    pub digests: Digests,
+    pub findings: Vec<Finding>,
+    /// Container format of a NOT_UNPACKED result (deterministic for the same identity and
+    /// fingerprints, so it is cached with the result).
+    pub not_unpacked: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Inspected {
+    /// Bytes fed to the hashers (data read plus hole zeros), counted once per byte.
+    pub hash: u64,
+    /// Bytes fed to each hash algorithm; a digest reused from the cache counts zero.
+    pub hash_by_algorithm: crate::filesystem::reader::HashedBytes,
+    pub pattern: u64,
+    pub yara: u64,
+    /// Zero bytes fed for holes of sparse files (not read from disk).
+    pub hole_zeros: u64,
+}
+
+impl FileResult {
+    /// Build a result and enforce the Annex A combination rules.
+    /// (Single constructor on purpose: every result goes through the same invariant check.)
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        path: String,
+        path_lossy: bool,
+        size: u64,
+        disposition: Disposition,
+        mut reasons: Vec<Reason>,
+        mut findings: Vec<Finding>,
+        incomplete: bool,
+        bytes_read: u64,
+    ) -> Self {
+        findings.sort();
+        findings.dedup();
+        reasons.sort();
+        reasons.dedup();
+        let detected = !findings.is_empty();
+        // Only reasons that count as incomplete make a scanned file PARTIAL; an unpacked
+        // container alone is NOT_UNPACKED (its outer bytes were fully scanned).
+        let incomplete = incomplete && (reasons.is_empty() || reasons.iter().any(Reason::counts_as_incomplete));
+        let not_unpacked = reasons.iter().any(|r| r.container_format().is_some());
+        let (verdict, coverage) = match disposition {
+            Disposition::Skipped => (Verdict::NotEvaluated, Coverage::NotScanned),
+            Disposition::Error if detected => (Verdict::Detected, Coverage::Partial),
+            Disposition::Error if bytes_read > 0 => (Verdict::NotEvaluated, Coverage::Partial),
+            Disposition::Error => (Verdict::NotEvaluated, Coverage::NotScanned),
+            Disposition::Scanned => match (detected, incomplete) {
+                (true, false) if not_unpacked => (Verdict::Detected, Coverage::NotUnpacked),
+                (true, false) => (Verdict::Detected, Coverage::Complete),
+                (true, true) => (Verdict::Detected, Coverage::Partial),
+                // NO_MATCH is only ever paired with COMPLETE: the members were not inspected.
+                (false, false) if not_unpacked => (Verdict::NotEvaluated, Coverage::NotUnpacked),
+                (false, false) => (Verdict::NoMatch, Coverage::Complete),
+                // NO_MATCH + PARTIAL is forbidden (Annex A).
+                (false, true) => (Verdict::NotEvaluated, Coverage::Partial),
+            },
+        };
+        FileResult {
+            path,
+            path_lossy,
+            size,
+            disposition,
+            verdict,
+            coverage,
+            reasons,
+            findings,
+            bytes_read,
+            inspected: Inspected::default(),
+            cache: CacheUse::None,
+            cache_put: None,
+            path_bytes: Vec::new(),
+        }
+    }
+
+    /// True if this file counts against completeness (exit code 2 when nothing detected).
+    /// NOT_UNPACKED (a container that was not unpacked) is a separate category, not incompleteness.
+    pub fn is_incomplete(&self) -> bool {
+        self.disposition == Disposition::Error || (self.disposition == Disposition::Scanned && self.coverage == Coverage::Partial)
+    }
+
+    /// Format of the not-unpacked container, for a NOT_UNPACKED result (or a PARTIAL one that is
+    /// also a not-unpacked container).
+    pub fn container_format(&self) -> Option<&str> {
+        self.reasons.iter().find_map(Reason::container_format)
+    }
+}

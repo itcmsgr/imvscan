@@ -1,0 +1,79 @@
+{
+  "schema": "imvscan-compat-evidence/1",
+  "id": "x86_64-gnu",
+  "kind": "artifact",
+  "target": "x86_64-unknown-linux-gnu",
+  "arch": "x86_64",
+  "libc_floor": "glibc 2.17",
+  "build": {
+    "result": "pass",
+    "zig_target": "x86_64-unknown-linux-gnu.2.17",
+    "tree_id": "2e63822fb7d7046c",
+    "host": "build-host (Ubuntu 24.04.4)",
+    "command": "scripts/p3/compat-build.sh x86_64-unknown-linux-gnu.2.17",
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "zig": "0.17.1",
+      "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+    },
+    "date": "2026-12-06"
+  },
+  "artifact": {
+    "size": 57360008,
+    "sha256": "e282ad9df4572a6fd63a06bba0f8b7111aafeb0c2c6bd674d58840d922640733",
+    "file": "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 2.0.0, with debug_info, not stripped",
+    "linkage": "dynamic: libm.so.6, libc.so.6, ld-linux-x86-64.so.2, libpthread.so.0, libdl.so.2",
+    "needed": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2",
+      "libpthread.so.0",
+      "libdl.so.2"
+    ],
+    "interpreter": "/lib64/ld-linux-x86-64.so.2",
+    "max_glibc": "GLIBC_2.17"
+  },
+  "runtime": [
+    {
+      "host": "build-host (build host)",
+      "os": "Ubuntu 24.04.4 LTS",
+      "kernel": "6.8.0-106-generic",
+      "libc": "glibc 2.39",
+      "tests": [
+        {
+          "kind": "suite",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "cargo-zigbuild test --locked --target x86_64-unknown-linux-gnu.2.17 (debug profile): 61 passed, 0 failed, 1 ignored. With --release the 2 fault-injection tests in tests/p2_state.rs fail because IMVSCAN_FAULT is compiled only with debug_assertions (same on any target)"
+        },
+        {
+          "kind": "smoke",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "version=0, help-json=0, signatures-compile=0, scan=1, doctor=0; detections 3/3 (hash, NDB, YARA)"
+        }
+      ]
+    },
+    {
+      "host": "test host, ordinary user",
+      "os": "Ubuntu 24.04.3 LTS",
+      "kernel": "6.8.0-151-generic",
+      "libc": "glibc 2.39",
+      "tests": [
+        {
+          "kind": "smoke",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "version=0, help-json=0, signatures-compile=0, scan=1, doctor=0; detections 3/3 (hash, NDB, YARA)"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "glibc floor 2.17 is the lowest zigbuild floor tried and it links (max symbol GLIBC_2.17); 2.28 also builds. Runtime evidence exists only on glibc 2.39 hosts, so older-glibc distributions remain unproven.",
+    "The suite ran via `cargo-zigbuild test --locked --target x86_64-unknown-linux-gnu.2.17` (same target and glibc floor, debug profile because the fault-injection tests need debug_assertions; the binary under test is built by that command, not the byte-identical artifact). The smoke ran the release artifact itself (sha256 in the record)."
+  ]
+}

@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-metrics-validate 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-metrics\-validate \- Validate the metric registry and the published Prometheus file (JSON; exit 3 on errors)
+.SH SYNOPSIS
+\fBimvscan metrics validate\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIFILE\fR] 
+.SH DESCRIPTION
+Validate the metric registry and the published Prometheus file (JSON; exit 3 on errors)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIFILE\fR]
+Prometheus text file to validate (default: the published imvscan.prom)
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

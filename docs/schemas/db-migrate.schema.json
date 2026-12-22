@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:db-migrate:2",
+  "title": "imvscan db migrate output",
+  "description": "JSON written to stdout by `imvscan db migrate`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "migrated": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "to": {
+      "type": "integer"
+    },
+    "backup": {
+      "type": "string"
+    },
+    "retired_backups": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "info": {
+      "$ref": "#/$defs/db_info"
+    }
+  },
+  "required": [
+    "migrated"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "db_info": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer"
+        },
+        "supported_schema_version": {
+          "type": "integer"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scans": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit_events": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "schema_version",
+        "supported_schema_version",
+        "size_bytes",
+        "scans",
+        "cache_entries",
+        "audit_events"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

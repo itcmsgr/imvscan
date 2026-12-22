@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MPL-2.0
+// =============================================================================
+// iMVScan — Intelligent Malware & Virus Scanner
+// =============================================================================
+// SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+//
+// Purpose: Filesystem safety tests: application path trust, symlink-free directory creation and the type-checked open sequence
+// Implements: ADR-018, ADR-019, ADR-012, SEC-006
+//
+// meta:type="test"
+// meta:owner="Antonios Voulvoulis / ITCMS"
+// meta:stability="EXPERIMENTAL"
+// meta:privilege="unprivileged"
+// meta:mutates="tmp"
+//
+// Assisted-by: Claude Code (Anthropic) — path-trust, directory-creation and open-sequence race tests
+// =============================================================================
+//! Filesystem safety.
+//!
+//! * Path trust: the rules are tested on injected metadata (every case) and on real
+//!   directories with an enforced policy whose trusted owners are chosen by the test
+//!   (`[0, me]` stands for "root running as root", `[0]` makes the test user a foreign
+//!   owner). The same checks with the real effective uid 0 run only as root: those tests
+//!   are `#[ignore]`d and fail if run without root (never a silent pass).
+//! * Open sequence: a candidate replaced by a FIFO is never opened for reading. A FIFO
+//!   open is observable: a writer blocked in `open(O_WRONLY)` returns as soon as any
+//!   reader opens the FIFO.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+use imvscan::filesystem::reader::{HashWant, read_candidate};
+use imvscan::filesystem::walker::{Candidate, WalkEvent, WalkOptions, walk};
+use imvscan::model::Reason;
+use imvscan::platform::paths::{ComponentMeta, PathError, Paths, TrustPolicy, Violation};
+use imvscan::platform::{DirError, ensure_dir, verify_dir_chain};
+use rustix::fs::FileType;
+use serde_json::Value;
+
+static N: AtomicU32 = AtomicU32::new(0);
+
+struct Tmp(PathBuf);
+impl Tmp {
+    /// A fresh 0755 directory below the temporary directory.
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("imvscan-fs-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        Tmp(p)
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+    /// A 0755 directory (umask-independent).
+    fn dir(&self, rel: &str) -> PathBuf {
+        let p = self.p(rel);
+        fs::create_dir_all(&p).unwrap();
+        let mut d = p.as_path();
+        while d != self.0 {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+            d = d.parent().unwrap();
+        }
+        p
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn me() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// The policy root would apply, with the test user standing in for root.
+fn as_root() -> TrustPolicy {
+    TrustPolicy::enforced(&[0, me()])
+}
+
+fn untrusted(r: Result<(), DirError>) -> (PathBuf, Violation) {
+    match r {
+        Err(DirError::Untrusted(u)) => (u.component, u.violation),
+        other => panic!("expected an untrusted-path refusal, got {other:?}"),
+    }
+}
+
+fn paths_of(root: &Path) -> Paths {
+    // Resolved as the (non-root) test user: no check yet; the tests apply a policy explicitly.
+    Paths::resolve(Some(root), false).unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1. Path trust: the rules on injected metadata
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn trust_rules_on_injected_metadata() {
+    let dir = |uid, mode| ComponentMeta { file_type: FileType::Directory, uid, mode };
+    let root = TrustPolicy::enforced(&[0]);
+    // root-owned, not writable by others: accepted as ancestor and as target.
+    assert_eq!(root.check(&dir(0, 0o755), false), Ok(()));
+    assert_eq!(root.check(&dir(0, 0o700), true), Ok(()));
+    // a symlink is refused, whoever owns it and whatever the policy.
+    let link = ComponentMeta { file_type: FileType::Symlink, uid: 0, mode: 0o777 };
+    assert_eq!(root.check(&link, false), Err(Violation::Symlink));
+    assert_eq!(TrustPolicy::unenforced().check(&link, true), Err(Violation::Symlink));
+    let file = ComponentMeta { file_type: FileType::RegularFile, uid: 0, mode: 0o644 };
+    assert_eq!(root.check(&file, false), Err(Violation::NotDirectory));
+    // world- or group-writable without the sticky bit: refused anywhere on the chain.
+    assert_eq!(root.check(&dir(0, 0o777), false), Err(Violation::WritableByOthers { mode: 0o777, sticky: false }));
+    assert_eq!(root.check(&dir(0, 0o775), false), Err(Violation::WritableByOthers { mode: 0o775, sticky: false }));
+    // sticky (/tmp): accepted as an ancestor, never as the application directory itself.
+    assert_eq!(root.check(&dir(0, 0o1777), false), Ok(()));
+    assert_eq!(root.check(&dir(0, 0o1777), true), Err(Violation::WritableByOthers { mode: 0o1777, sticky: true }));
+    // owned by an unprivileged user: refused.
+    assert_eq!(root.check(&dir(1000, 0o755), false), Err(Violation::ForeignOwner { uid: 1000 }));
+    assert_eq!(root.check(&dir(1000, 0o700), true), Err(Violation::ForeignOwner { uid: 1000 }));
+    // not enforced (a non-root user's own tree): only symlinks and non-directories.
+    let user = TrustPolicy::unenforced();
+    assert_eq!(user.check(&dir(1000, 0o777), true), Ok(()));
+    assert_eq!(user.check(&file, true), Err(Violation::NotDirectory));
+    // the process policy: enforced exactly when the effective uid is 0.
+    assert_eq!(TrustPolicy::for_process().enforce, me() == 0);
+    // the refusal names the component, escaped (quotes, control characters, invalid UTF-8).
+    let u = imvscan::platform::paths::UntrustedPath { component: PathBuf::from("/tmp/x\n\u{1b}[31m"), violation: Violation::Symlink };
+    let msg = PathError::Untrusted(u).to_string();
+    assert!(msg.contains(r#""/tmp/x\n\u{1b}[31m""#), "{msg}");
+    assert!(!msg.contains('\n') && !msg.contains('\u{1b}'), "{msg}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. Path trust on real directories (enforced policy, test user as "root")
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn normal_root_is_accepted_and_created_without_symlinks() {
+    let t = Tmp::new("normal");
+    let root = t.dir("root");
+    let p = paths_of(&root);
+    // The chain from / to the temporary directory must itself be trustworthy for this test.
+    verify_dir_chain(&t.0, &as_root()).unwrap_or_else(|e| panic!("test environment: temporary directory chain is not trusted: {e}"));
+    p.verify(&as_root()).unwrap();
+    for d in [&p.db_dir, &p.reports, &p.metrics, &p.signatures, &p.locks, &p.feeds_state] {
+        ensure_dir(d, 0o750, &as_root()).unwrap();
+        let m = fs::symlink_metadata(d).unwrap();
+        assert!(m.is_dir());
+        assert_eq!(m.uid(), me());
+        assert_eq!(m.mode() & 0o022, 0, "{} created writable by others", d.display());
+    }
+    // A new intermediate directory gets 0755, the target its own mode (both under the umask).
+    let m = fs::metadata(root.join("var")).unwrap().mode() & 0o777;
+    assert_eq!(m & !0o755, 0, "{m:o}");
+    p.verify(&as_root()).unwrap();
+}
+
+/// Non-root use keeps working: a user's own portable root reached through the user's own
+/// symlink is used (the ownership and mode rules apply only to root), and what is created
+/// below it is created without following symlinks.
+#[test]
+fn non_root_portable_root_keeps_working() {
+    let t = Tmp::new("user");
+    let real = t.dir("real");
+    let link = t.p("link");
+    symlink(&real, &link).unwrap();
+    for root in [&real, &link] {
+        let o = Command::new(env!("CARGO_BIN_EXE_imvscan")).arg("--root").arg(root).args(["metrics", "publish"]).output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    assert!(real.join("var/lib/imvscan/metrics/imvscan.prom").is_file());
+    let p = paths_of(&link);
+    imvscan::state::Db::open(&p.db_file()).unwrap();
+    let m = fs::symlink_metadata(real.join("var/lib/imvscan/db")).unwrap();
+    assert!(m.is_dir());
+    assert_eq!(m.mode() & 0o777, 0o700);
+}
+
+#[test]
+fn symlinked_state_dir_is_refused_before_any_write() {
+    let t = Tmp::new("symlink");
+    let root = t.dir("root");
+    let outside = t.dir("outside");
+    t.dir("root/var/lib/imvscan");
+    symlink(&outside, root.join("var/lib/imvscan/db")).unwrap();
+    let p = paths_of(&root);
+    let (c, v) = match p.verify(&as_root()) {
+        Err(PathError::Untrusted(u)) => (u.component, u.violation),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((c.as_path(), v), (root.join("var/lib/imvscan/db").as_path(), Violation::Symlink));
+    // Creation refuses it too, and creates nothing through it.
+    let (c, v) = untrusted(ensure_dir(&p.db_dir, 0o700, &as_root()).map(drop));
+    assert_eq!((c, v), (root.join("var/lib/imvscan/db"), Violation::Symlink));
+    let (c, _) = untrusted(ensure_dir(&p.db_dir.join("sub"), 0o700, &as_root()).map(drop));
+    assert_eq!(c, root.join("var/lib/imvscan/db"));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing may be created through the symlink");
+    // A symlink as the portable root itself, or above it, is refused as well.
+    let link_root = t.p("link-root");
+    symlink(&root, &link_root).unwrap();
+    let (c, v) = untrusted(verify_dir_chain(&link_root.join("var/lib/imvscan/reports"), &as_root()));
+    assert_eq!((c, v), (link_root, Violation::Symlink));
+    // `..` is refused, never resolved.
+    let (_, v) = untrusted(verify_dir_chain(&root.join("var/../etc"), &as_root()));
+    assert_eq!(v, Violation::ParentComponent);
+}
+
+#[test]
+fn world_writable_root_is_refused() {
+    let t = Tmp::new("ww");
+    let root = t.dir("root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+    let (c, v) = match paths_of(&root).verify(&as_root()) {
+        Err(PathError::Untrusted(u)) => (u.component, u.violation),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((c, v), (root.clone(), Violation::WritableByOthers { mode: 0o777, sticky: false }));
+    // Group-writable is refused too.
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(matches!(paths_of(&root).verify(&as_root()), Err(PathError::Untrusted(_))));
+    // A sticky world-writable root (like /tmp) is accepted as an ancestor; the application
+    // directories created in it are not writable by others.
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o1777)).unwrap();
+    let p = paths_of(&root);
+    p.verify(&as_root()).unwrap();
+    ensure_dir(&p.db_dir, 0o700, &as_root()).unwrap();
+    // ... but not as the application directory itself.
+    fs::set_permissions(&p.db_dir, fs::Permissions::from_mode(0o1777)).unwrap();
+    let (c, v) = untrusted(verify_dir_chain(&p.db_dir, &as_root()));
+    assert_eq!((c, v), (p.db_dir.clone(), Violation::WritableByOthers { mode: 0o1777, sticky: true }));
+}
+
+#[test]
+fn user_owned_root_is_refused_for_root() {
+    // With root as the only trusted owner, the test user is an unprivileged foreign owner:
+    // exactly the situation of root pointed at a root that a user controls.
+    let t = Tmp::new("foreign");
+    let root = t.dir("root");
+    let (c, v) = match paths_of(&root).verify(&TrustPolicy::enforced(&[0])) {
+        Err(PathError::Untrusted(u)) => (u.component, u.violation),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(v, Violation::ForeignOwner { uid: me() });
+    assert!(root.starts_with(&c), "the refused component {} must lie on the root chain {}", c.display(), root.display());
+    assert_ne!(me(), 0, "this test needs a non-root user");
+}
+
+/// The race: the chain is validated, then a component is replaced by a symlink to a
+/// directory outside the tree before the missing directories are created. Creation is
+/// descriptor-relative and never follows: it is refused, and nothing appears outside.
+#[test]
+fn component_swapped_for_symlink_after_validation_is_not_followed() {
+    let t = Tmp::new("race");
+    let root = t.dir("root");
+    let outside = t.dir("outside");
+    t.dir("root/var/lib");
+    let p = paths_of(&root);
+    p.verify(&as_root()).unwrap();
+    // Swap after validation.
+    fs::rename(root.join("var/lib"), t.p("old-lib")).unwrap();
+    symlink(&outside, root.join("var/lib")).unwrap();
+    for d in [&p.db_dir, &p.reports, &p.metrics] {
+        let (c, v) = untrusted(ensure_dir(d, 0o700, &as_root()).map(drop));
+        assert_eq!((c, v), (root.join("var/lib"), Violation::Symlink));
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "a directory was created outside the tree");
+}
+
+/// Real root: the CLI refuses untrusted roots with exit 3 and names the component. Runs
+/// only with effective uid 0 (`cargo test -- --ignored` as root); fails otherwise.
+#[test]
+#[ignore = "needs effective uid 0 (real root); NOT_EXECUTED as an unprivileged user"]
+fn real_root_cli_refuses_untrusted_roots() {
+    assert_eq!(me(), 0, "NOT_EXECUTED: this test needs effective uid 0");
+    let t = Tmp::new("realroot");
+    let run = |root: &Path| {
+        let o = Command::new(env!("CARGO_BIN_EXE_imvscan")).arg("--root").arg(root).args(["db", "info"]).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    // symlinked state directory
+    let a = t.dir("a");
+    let out = t.dir("a-out");
+    t.dir("a/var/lib/imvscan");
+    symlink(&out, a.join("var/lib/imvscan/db")).unwrap();
+    let (c, e) = run(&a);
+    assert_eq!(c, Some(3), "{e}");
+    assert!(e.contains("symbolic link") && e.contains("/var/lib/imvscan/db"), "{e}");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    // world-writable root
+    let b = t.dir("b");
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o777)).unwrap();
+    let (c, e) = run(&b);
+    assert_eq!(c, Some(3), "{e}");
+    assert!(e.contains("writable"), "{e}");
+    // user-owned root (nobody)
+    let u = t.dir("u");
+    std::os::unix::fs::chown(&u, Some(65534), None).unwrap();
+    let (c, e) = run(&u);
+    assert_eq!(c, Some(3), "{e}");
+    assert!(e.contains("owned by uid 65534"), "{e}");
+    // a normal root
+    let n = t.dir("n");
+    let (c, e) = run(&n);
+    assert_eq!(c, Some(0), "{e}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. Open sequence: never open a non-regular file for reading
+// ---------------------------------------------------------------------------------------------
+
+/// A writer blocked in `open(O_WRONLY)` on `fifo`; `opened` is set once any reader opened it.
+struct BlockedWriter {
+    fifo: PathBuf,
+    opened: Arc<AtomicBool>,
+    h: Option<std::thread::JoinHandle<()>>,
+}
+impl BlockedWriter {
+    fn new(fifo: &Path) -> Self {
+        let opened = Arc::new(AtomicBool::new(false));
+        let (f, o) = (fifo.to_path_buf(), Arc::clone(&opened));
+        let h = std::thread::spawn(move || {
+            if fs::OpenOptions::new().write(true).open(&f).is_ok() {
+                o.store(true, Ordering::SeqCst);
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        BlockedWriter { fifo: fifo.to_path_buf(), opened, h: Some(h) }
+    }
+    /// True if a reader opened the FIFO (the writer's open returned).
+    fn released(&self) -> bool {
+        std::thread::sleep(Duration::from_millis(500));
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+impl Drop for BlockedWriter {
+    fn drop(&mut self) {
+        // Release the writer with a reader of our own, then join it.
+        use std::os::unix::fs::OpenOptionsExt;
+        let _r = fs::OpenOptions::new().read(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32).open(&self.fifo);
+        if let Some(h) = self.h.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Wait (at most 20 s) until process `pid` holds a descriptor for `target`.
+fn wait_for_open_fd(pid: u32, target: &Path) {
+    let target = fs::canonicalize(target).unwrap();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < Duration::from_secs(20) {
+        if let Ok(rd) = fs::read_dir(format!("/proc/{pid}/fd"))
+            && rd.flatten().any(|e| fs::read_link(e.path()).is_ok_and(|l| l == target))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("process {pid} never opened {}", target.display());
+}
+
+fn mkfifo(p: &Path) {
+    rustix::fs::mknodat(rustix::fs::CWD, p, FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o644), 0).unwrap();
+}
+
+fn candidates(tree: &Path) -> Vec<Candidate> {
+    let mut v = Vec::new();
+    walk(&[tree.to_path_buf()], WalkOptions::default(), |ev| {
+        if let WalkEvent::File(c) = ev {
+            v.push(c)
+        }
+    });
+    v
+}
+
+#[test]
+fn candidate_replaced_by_fifo_is_never_opened() {
+    let t = Tmp::new("fifo");
+    let tree = t.dir("tree");
+    let f = tree.join("victim.bin");
+    fs::write(&f, b"regular content").unwrap();
+    let cands = candidates(&tree);
+    assert_eq!(cands.len(), 1);
+    // Between discovery and open: the regular file becomes a FIFO with a waiting writer.
+    fs::remove_file(&f).unwrap();
+    mkfifo(&f);
+    let w = BlockedWriter::new(&f);
+    let t0 = std::time::Instant::now();
+    let mut body = Vec::new();
+    let r = read_candidate(&cands[0], 1 << 20, |_| HashWant::default(), &mut body);
+    assert!(t0.elapsed() < Duration::from_secs(2), "the reader blocked");
+    assert_eq!(r.err(), Some((Reason::ChangedDuringScan, 0)), "a FIFO is reported as changed and never read");
+    assert!(!w.released(), "the FIFO was opened for reading (its blocked writer was released)");
+}
+
+#[test]
+fn regular_file_still_reads_with_exact_digests() {
+    use md5::Digest as _;
+    let t = Tmp::new("regular");
+    let tree = t.dir("tree");
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    fs::write(tree.join("f.bin"), &data).unwrap();
+    let cands = candidates(&tree);
+    let mut body = Vec::new();
+    let all = HashWant { md5: true, sha1: true, sha256: true };
+    let o = read_candidate(&cands[0], 1 << 20, |_| all, &mut body).unwrap();
+    assert!(o.reasons.is_empty(), "{:?}", o.reasons);
+    assert!(o.body_complete);
+    assert_eq!(body, data);
+    assert_eq!(o.digests.md5, Some(md5::Md5::digest(&data).into()));
+    assert_eq!(o.digests.sha1, Some(sha1::Sha1::digest(&data).into()));
+    assert_eq!(o.digests.sha256, Some(sha2::Sha256::digest(&data).into()));
+}
+
+/// CLI, with the debug-only fault points that pause a worker: the file is replaced by a
+/// FIFO (a) after discovery, before the open, and (b) after the `O_PATH` open, before the
+/// reopen for reading. In neither case is the FIFO opened; (b) reads the original inode.
+#[test]
+fn scan_with_file_swapped_for_fifo_reports_changed_and_never_opens_it() {
+    if !cfg!(debug_assertions) {
+        return; // fault injection (IMVSCAN_FAULT) is compiled out of release builds
+    }
+    for point in ["worker", "reader_after_opath"] {
+        let t = Tmp::new("clififo");
+        let tree = t.dir("tree");
+        let rules = t.dir("rules");
+        fs::write(rules.join("t.ndb"), b"Synthetic.Pattern.1:0:*:494d565343414e2d53594e5448\n").unwrap();
+        let f = tree.join("victim.bin");
+        fs::write(&f, b"regular content").unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_imvscan"))
+            .env("IMVSCAN_FAULT", format!("delay:{point}"))
+            .arg("--root")
+            .arg(t.p("r"))
+            .args(["scan", "--all", "--workers", "1", "--rules"])
+            .arg(&rules)
+            .arg(&tree)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The worker pauses 1.5 s at the fault point; swap meanwhile. It has reached the point
+        // once the child holds the tree directory (worker) or the file itself (O_PATH) open.
+        let held = if point == "worker" { tree.clone() } else { f.clone() };
+        wait_for_open_fd(child.id(), &held);
+        std::thread::sleep(Duration::from_millis(200));
+        fs::remove_file(&f).unwrap();
+        mkfifo(&f);
+        let w = BlockedWriter::new(&f);
+        let o = child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        assert_eq!(o.status.code(), Some(2), "{point}: {} {v}", String::from_utf8_lossy(&o.stderr));
+        let file = &v["files"][0];
+        assert!(file["path"].as_str().unwrap().ends_with("victim.bin"), "{point}: {v}");
+        assert!(file["reasons"].as_array().unwrap().iter().any(|r| r == "changed_during_scan"), "{point}: {file}");
+        assert!(!w.released(), "{point}: the FIFO was opened for reading");
+    }
+}

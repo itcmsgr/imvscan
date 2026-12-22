@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:stats:0.5",
+  "title": "imvscan stats --json output",
+  "description": "JSON written to stdout by `imvscan stats --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "window_days": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "scans": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interrupted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clean": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "total",
+        "complete",
+        "interrupted",
+        "running",
+        "failed",
+        "clean",
+        "detected",
+        "incomplete"
+      ],
+      "additionalProperties": false
+    },
+    "jobs": {
+      "type": "object",
+      "properties": {
+        "completed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interrupted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "completed",
+        "interrupted",
+        "failed",
+        "running"
+      ],
+      "additionalProperties": false
+    },
+    "security_results": {
+      "type": "object",
+      "properties": {
+        "clean": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "clean",
+        "detected",
+        "incomplete"
+      ],
+      "additionalProperties": false
+    },
+    "file_coverage": {
+      "type": "object",
+      "properties": {
+        "complete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "complete",
+        "partial",
+        "unknown"
+      ],
+      "additionalProperties": false
+    },
+    "files": {
+      "type": "object",
+      "properties": {
+        "discovered": {
+          "type": "integer"
+        },
+        "cache_hit": {
+          "type": "integer"
+        },
+        "hash_reevaluated": {
+          "type": "integer"
+        },
+        "incomplete": {
+          "type": "integer"
+        },
+        "detected": {
+          "type": "integer"
+        },
+        "cache_hit_ratio": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "discovered",
+        "cache_hit",
+        "hash_reevaluated",
+        "incomplete",
+        "detected",
+        "cache_hit_ratio"
+      ],
+      "additionalProperties": false
+    },
+    "bytes_read": {
+      "type": "integer"
+    },
+    "wall_ms": {
+      "type": "object",
+      "properties": {
+        "p50": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "p95": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "p50",
+        "p95",
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "peak_rss_bytes_max": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cumulative_counters": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "note": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "window_days",
+    "scans",
+    "jobs",
+    "security_results",
+    "file_coverage",
+    "files",
+    "bytes_read",
+    "wall_ms",
+    "peak_rss_bytes_max",
+    "cumulative_counters",
+    "note"
+  ],
+  "additionalProperties": false
+}

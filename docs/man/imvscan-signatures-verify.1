@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-signatures-verify 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-signatures\-verify \- Verify a generation\*(Aqs digests (JSON)
+.SH SYNOPSIS
+\fBimvscan signatures verify\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIID\fR] 
+.SH DESCRIPTION
+Verify a generation\*(Aqs digests (JSON)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIID\fR]
+Generation id (default: the active generation)
+.SH "IMPLEMENTATION STATUS"
+implemented (P1)

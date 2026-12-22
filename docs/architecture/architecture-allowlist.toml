@@ -1,0 +1,113 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Architecture invariant allowlist: each permitted writer, thread, handle or boundary with its justification
+# Implements: ADR-015, ADR-036, ADR-044
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — allowlist entries and justifications from the source inventory
+# =============================================================================
+# Architecture invariant allowlist, read by scripts/ci/project-health.py (`make architecture-check`).
+# Policy: docs/architecture/ARCHITECTURE_INVENTORY.md §6. Every entry names one rule, one path
+# glob, an optional `match` regex (on the source line) and a justification with evidence.
+# Adding or widening an entry is an architecture change: it needs owner review in the same PR.
+# NET-001 and UNSAFE-001 cannot be allowlisted. Entries that match nothing are reported as stale.
+
+# --- Threads (ADR-015: std threads + bounded channels, one pool) ----------------------------
+[[allow]]
+rule = "THR-001"
+path = "src/engine/mod.rs"
+justification = "Scan engine: std::thread::scope with N workers + 1 walker; the main thread is the collector (engine/mod.rs scan())"
+
+# --- SQLite: single writer authority -----------------------------------------------------------
+[[allow]]
+rule = "DBW-001"
+path = "src/state/*"
+justification = "src/state/ is the SQLite authority: schema, migrations, scan records, completion transaction, retention, audit"
+[[allow]]
+rule = "DBC-001"
+path = "src/state/*"
+justification = "Owner of the rusqlite Connection"
+[[allow]]
+rule = "DBC-001"
+path = "src/engine/cache.rs"
+justification = "Cache lookup: SELECT only, on the per-worker read-only connection (SQLITE_OPEN_READ_ONLY)"
+[[allow]]
+rule = "DBC-001"
+path = "src/engine/mod.rs"
+justification = "Each worker opens its own read-only connection via state::Db::open_readonly (no writes)"
+
+# --- Filesystem writers --------------------------------------------------------------------------
+[[allow]]
+rule = "FSW-001"
+path = "src/platform/mod.rs"
+justification = "write_atomic: temp file (create_new, 0640) + fsync + rename + directory fsync; lock_exclusive: opens/creates a 0640 lock file (metrics/.lock, O_NOFOLLOW) for a short flock, never writes to it; ensure_dir: application directories created component by component (mkdirat relative to a checked descriptor, never through a symlink); set_tree_mode: fchmod on descriptors opened without following"
+[[allow]]
+rule = "FSW-001"
+path = "src/scanjob.rs"
+justification = "Persisted report via write_atomic into Paths.reports; retention removes only files whose parent is Paths.reports; a failed job's own report (Paths.reports/<scan_id>.json) is withdrawn (G-02)"
+[[allow]]
+rule = "FSW-001"
+path = "src/metrics/mod.rs"
+justification = "Metrics snapshot (imvscan.prom, snapshot.json) via write_atomic into Paths.metrics"
+[[allow]]
+rule = "FSW-001"
+path = "src/main.rs"
+match = "write_atomic"
+justification = "`scan --output FILE` via write_atomic (operator-chosen path)"
+[[allow]]
+rule = "FSW-001"
+path = "src/state/mod.rs"
+justification = "State directory creation through platform::ensure_dir (0700, set with fchmod), database file mode (0600, set at exclusive creation) and atomic creation of a new database (built under a temporary name in the state directory, then linked into place only if absent; a damaged file is never replaced or removed)"
+[[allow]]
+rule = "FSW-001"
+path = "src/state/migrate.rs"
+justification = "Schema migration (ADR-059 rev.): <db>.lock (0600, O_NOFOLLOW, flock only, never written); backup <db>.v<N>-<UTC>Z.bak created exclusively (0600, O_NOFOLLOW) and filled by SQLite VACUUM INTO, fsynced, removed if it does not verify; status file <db>.migration.json via platform::write_atomic; retention removes only migration backups of this database (name pattern) in the state directory. REVIEW: new writer (owner)"
+[[allow]]
+rule = "FSW-001"
+path = "src/generation/mod.rs"
+justification = "Signature authority: staging, immutable generations, `current` symlink swap, signatures.lock; all under the flock"
+[[allow]]
+rule = "FSW-001"
+path = "src/feeds/mod.rs"
+justification = "Local feed import: unique staging dir + rename into an immutable snapshot (no flock; see inventory §5)"
+
+# --- Environment, global state, panic boundaries ---------------------------------------------
+[[allow]]
+rule = "ENV-001"
+path = "src/platform/paths.rs"
+justification = "PathResolver: IMVSCAN_ROOT, HOME, XDG_* and the working directory for a relative --root"
+[[allow]]
+rule = "ENV-001"
+path = "src/platform/failure.rs"
+match = "IMVSCAN_FAULT"
+justification = "Test-only fault injection; #[cfg(debug_assertions)], compiled out of release builds"
+[[allow]]
+rule = "GLOB-001"
+path = "src/platform/failure.rs"
+justification = "static LAST: Mutex<Option<String>>: first panic message recorded by the panic hook (ADR-036)"
+[[allow]]
+rule = "PANIC-001"
+path = "src/main.rs"
+justification = "Single process-level panic boundary: a panic anywhere becomes exit 4 with no report (ADR-036)"
+[[allow]]
+rule = "PANIC-001"
+path = "src/platform/failure.rs"
+justification = "Installs the panic hook that records the defect"
+[[allow]]
+rule = "PANIC-001"
+path = "src/signatures/yara.rs"
+justification = "wasmtime panics when executable memory is refused (JIT under MDWE): classified as configuration error; any other panic is resumed"
+
+# --- Terminal output (OUT-001/002: one sink, one escaping authority) ------------------------------
+[[allow]]
+rule = "GLOB-001"
+path = "src/output.rs"
+match = "OnceLock|STDOUT_LOSS"
+justification = "CLI output sink: first stdout delivery failure (closed pipe or write error), set once, read by main() to map the exit code; binary-only, never library state"

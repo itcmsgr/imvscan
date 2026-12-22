@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-latest:0.5",
+  "title": "imvscan report latest --json output",
+  "description": "JSON written to stdout by `imvscan report latest --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "scan_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "completed_at": {
+      "type": "string"
+    },
+    "generation": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "roots": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "result": {
+      "$ref": "#/$defs/result"
+    },
+    "verdict": {
+      "$ref": "#/$defs/verdict_text"
+    },
+    "file_coverage": {
+      "$ref": "#/$defs/file_coverage"
+    },
+    "exit_code": {
+      "type": "integer"
+    },
+    "counts": {
+      "$ref": "#/$defs/counts"
+    }
+  },
+  "required": [
+    "scan_id",
+    "started_at",
+    "completed_at",
+    "generation",
+    "roots",
+    "result",
+    "verdict",
+    "file_coverage",
+    "exit_code",
+    "counts"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "properties": {
+        "files_discovered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_scanned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_error": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_cache_hit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_hash_reevaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detections_by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_verdict": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_coverage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_reason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "incomplete_by_reason": {
+          "type": "object",
+          "properties": {
+            "size_limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changed_during_scan": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "permission_denied": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "io_error": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "yara_timeout": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "match_budget": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hash_incomplete": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sparse_hole_budget": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "yara_error": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "size_limit",
+            "changed_during_scan",
+            "permission_denied",
+            "io_error",
+            "yara_timeout",
+            "match_budget",
+            "hash_incomplete",
+            "sparse_hole_budget",
+            "yara_error"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "files_discovered",
+        "files_scanned",
+        "files_skipped",
+        "files_incomplete",
+        "files_error",
+        "files_detected",
+        "files_cache_hit",
+        "files_hash_reevaluated",
+        "findings",
+        "detections_by_provider",
+        "by_verdict",
+        "by_coverage",
+        "by_reason"
+      ],
+      "additionalProperties": false
+    },
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "verdict_text": {
+      "type": "string"
+    }
+  }
+}

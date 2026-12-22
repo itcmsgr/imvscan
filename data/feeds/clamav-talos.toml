@@ -1,0 +1,43 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Package-owned provider definition for ClamAV / Cisco Talos (shipped disabled; eligibility requires administrator authorization)
+# Implements: ADR-037, ADR-038
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — provider definition drafting from published provider documentation
+# =============================================================================
+# Package-owned provider definition (ADR-037). Technical facts and recorded policy only.
+# Policy values are conservative until written provider permission is recorded (feed register).
+[provider]
+id = "clamav-talos"
+name = "ClamAV / Cisco Talos official databases"
+category = "official"
+license_model = "free"
+url = "https://www.clamav.net"
+
+[acquisition]
+method = "local-import"
+enabled = false
+# Provider permits only FreshClam or cvdupdate; scripted curl/wget is explicitly denied.
+provider_tool = "freshclam|cvdupdate"
+
+[compatibility]
+# Delivered as signed CVD/CLD containers; extraction requires authorization (ADR-038).
+formats = ["cvd", "cld", "hdb", "hsb", "ndb", "ldb", "mdb", "msb", "cdb", "cbc", "pdb", "gdb", "wdb", "yara", "fp", "sfp", "ign2", "ftm"]
+
+[policy]
+authorization_required = true
+redistribution = false
+allow_local_compilation = false
+
+[retention]
+expiry_policy = "not-documented"

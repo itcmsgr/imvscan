@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-metrics 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-metrics \- Metrics snapshot (Single Metrics Authority)
+.SH SYNOPSIS
+\fBimvscan metrics\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Metrics snapshot (Single Metrics Authority)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-metrics\-show(1)
+Render the snapshot from the authoritative records
+.TP
+imvscan\-metrics\-publish(1)
+Rebuild and publish the snapshot files atomically (JSON)
+.TP
+imvscan\-metrics\-validate(1)
+Validate the metric registry and the published Prometheus file (JSON; exit 3 on errors)

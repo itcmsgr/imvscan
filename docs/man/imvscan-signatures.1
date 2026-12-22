@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-signatures 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-signatures \- Signature generations
+.SH SYNOPSIS
+\fBimvscan signatures\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Signature generations
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-signatures\-compile(1)
+Compile a new generation from eligible providers and local rules (JSON)
+.TP
+imvscan\-signatures\-activate(1)
+Activate (pin) an existing generation after verification and the memory\-budget check (JSON)
+.TP
+imvscan\-signatures\-rollback(1)
+Roll back to the newest earlier generation that verifies (JSON)
+.TP
+imvscan\-signatures\-verify(1)
+Verify a generation\*(Aqs digests (JSON)
+.TP
+imvscan\-signatures\-status(1)
+Current generation and list of generations (JSON)
+.TP
+imvscan\-signatures\-history(1)
+Generation history with coverage summary (JSON)

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:metrics-publish:2",
+  "title": "imvscan metrics publish output",
+  "description": "JSON written to stdout by `imvscan metrics publish`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "published": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "disabled",
+            "written",
+            "skipped_stale"
+          ]
+        },
+        "state_sequence": {
+          "type": "integer"
+        },
+        "published_sequence": {
+          "type": "integer"
+        },
+        "published_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "state_sequence": {
+      "type": "integer"
+    },
+    "dir": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "published",
+    "outcome",
+    "state_sequence",
+    "dir"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,209 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Provenance and SHA-256 of licence texts that crate sources lack, and of native and runtime components
+# Implements: ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — provenance records
+# =============================================================================
+# Licence texts that the crate sources do not carry, and texts of the native and runtime components.
+# Read by scripts/release/third-party-licenses.py; sha256 is checked on every run. Texts are unmodified copies unless origin says otherwise.
+# A crate version or toolchain change makes the entry stale and fails make notices-check.
+
+[[text]]
+file = "wasmtime-LICENSE.txt"
+source = "https://github.com/bytecodealliance/wasmtime/blob/41bebab129cd4beef397c702738ac0685c6b63d1/LICENSE"
+origin = "commit recorded by the published crate (.cargo_vcs_info.json)"
+sha256 = "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+
+[[text]]
+file = "wasm-tools-LICENSE-APACHE.txt"
+source = "https://github.com/bytecodealliance/wasm-tools/blob/76927bf4bdbddf4b15f835c5eddfffbdfe3bdbd5/LICENSE-APACHE"
+origin = "commit recorded by the published crate (.cargo_vcs_info.json)"
+sha256 = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+
+[[text]]
+file = "wasm-tools-LICENSE-Apache-2.0_WITH_LLVM-exception.txt"
+source = "https://github.com/bytecodealliance/wasm-tools/blob/76927bf4bdbddf4b15f835c5eddfffbdfe3bdbd5/LICENSE-Apache-2.0_WITH_LLVM-exception"
+origin = "commit recorded by the published crate (.cargo_vcs_info.json)"
+sha256 = "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+
+[[text]]
+file = "wasm-tools-LICENSE-MIT.txt"
+source = "https://github.com/bytecodealliance/wasm-tools/blob/76927bf4bdbddf4b15f835c5eddfffbdfe3bdbd5/LICENSE-MIT"
+origin = "commit recorded by the published crate (.cargo_vcs_info.json)"
+sha256 = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+
+[[text]]
+file = "yara-x-LICENSE.txt"
+source = "https://github.com/VirusTotal/yara-x/blob/ae2d36586f36726d268d634437ec23c701d941f2/LICENSE"
+origin = "commit recorded by the published crate (.cargo_vcs_info.json)"
+sha256 = "fdf05444c9178e662fa28810d94a1fa6ec32d7be798241c98094213317265880"
+
+[[text]]
+file = "ascii_tree-MIT.txt"
+source = "https://crates.io/crates/ascii_tree/0.1.1"
+origin = "standard MIT text; the crate and its repository contain no licence file, licence and author are those declared in the published crate"
+sha256 = "ae7e6b0185f317f7bd9f5302a0aa0109497de474e87ace4b97d47659e2e9e5da"
+
+[[text]]
+file = "musl-COPYRIGHT.txt"
+source = "zig 0.17.1 distribution, lib/libc/musl/COPYRIGHT"
+origin = "musl 1.2.5 as bundled with the pinned toolchain"
+sha256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+
+[[text]]
+file = "llvm-libunwind-LICENSE.txt"
+source = "zig 0.17.1 distribution, lib/libunwind/LICENSE.TXT"
+origin = "LLVM libunwind as bundled with the pinned toolchain"
+sha256 = "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+
+[[text]]
+file = "zig-LICENSE.txt"
+source = "zig 0.17.1 distribution, LICENSE"
+origin = "pinned toolchain"
+sha256 = "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177"
+
+[[text]]
+file = "glibc-startup-NOTICE.txt"
+source = "zig 0.17.1 distribution, lib/libc/glibc/sysdeps/x86_64/start.S and csu/init.c"
+origin = "header comments of the two files, comment marks removed"
+sha256 = "2b3b7a876d11c8de97210691c084cbc7075bf6a464135137671015353b1a8bd9"
+
+[[text]]
+file = "sqlite-NOTICE.txt"
+source = "crate libsqlite3-sys 0.40.0, sqlite3/sqlite3.c"
+origin = "notice in the source file, comment marks removed"
+sha256 = "43fe3333db22403f09727089dc583b0374b27732961bebdc57f9e9475db84e44"
+
+[[text]]
+file = "rust-library-notices.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/COPYRIGHT-library.html"
+origin = "sha256 of the source 626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799; made with third-party-licenses.py extract-rust-std"
+sha256 = "b7bf660a51f5ac7ee5384a1f3186b9ea621fae1f3afe9bd8f0147fdf5ee90eb5"
+
+[[text]]
+file = "rust-Apache-2.0.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/Apache-2.0.txt"
+origin = "pinned toolchain"
+sha256 = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+
+[[text]]
+file = "rust-MIT.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/MIT.txt"
+origin = "pinned toolchain"
+sha256 = "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+
+[[text]]
+file = "rust-LLVM-exception.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/LLVM-exception.txt"
+origin = "pinned toolchain"
+sha256 = "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e"
+
+[[text]]
+file = "rust-Unicode-3.0.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/Unicode-3.0.txt"
+origin = "pinned toolchain"
+sha256 = "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443"
+
+[[text]]
+file = "rust-NCSA.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/NCSA.txt"
+origin = "pinned toolchain"
+sha256 = "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630"
+
+[[text]]
+file = "rust-BSD-2-Clause.txt"
+source = "rust 1.100.1 distribution, share/doc/rust/licenses/BSD-2-Clause.txt"
+origin = "pinned toolchain"
+sha256 = "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df"
+
+[[crate]]
+names = ["wasmtime-internal-core", "wasmtime-internal-versioned-export-macros", "wasmtime-internal-jit-icache-coherence", "wasmtime-internal-component-util", "wasmtime-internal-jit-debug", "pulley-interpreter", "pulley-macros"]
+version = "48.0.12"
+files = ["wasmtime-LICENSE.txt"]
+
+[[crate]]
+names = ["cranelift-assembler-x64", "cranelift-bitset"]
+version = "0.135.12"
+files = ["wasmtime-LICENSE.txt"]
+
+[[crate]]
+names = ["wasm-encoder", "wasmparser"]
+version = "0.245.1"
+files = ["wasm-tools-LICENSE-APACHE.txt", "wasm-tools-LICENSE-Apache-2.0_WITH_LLVM-exception.txt", "wasm-tools-LICENSE-MIT.txt"]
+
+[[crate]]
+names = ["yara-x", "yara-x-macros", "yara-x-parser"]
+version = "1.25.0"
+files = ["yara-x-LICENSE.txt"]
+
+[[crate]]
+names = ["ascii_tree"]
+version = "0.1.1"
+files = ["ascii_tree-MIT.txt"]
+note = "The crate names MIT but ships no licence file and no copyright line; the standard text is given with the declared author."
+
+[[component]]
+name = "Rust standard library and runtime"
+version = "1.100.1"
+pin = "rust"
+spdx = "(MIT OR Apache-2.0) AND Unicode-3.0 AND Apache-2.0 WITH LLVM-exception"
+shipped_in = "all packages"
+url = "https://github.com/rust-lang/rust"
+files = ["rust-library-notices.txt", "rust-Apache-2.0.txt", "rust-MIT.txt", "rust-LLVM-exception.txt", "rust-Unicode-3.0.txt", "rust-NCSA.txt", "rust-BSD-2-Clause.txt"]
+note = "Includes compiler_builtins and the crates the library links."
+
+[[component]]
+name = "Zig compiler runtime (compiler_rt)"
+version = "0.17.1"
+pin = "zig"
+spdx = "MIT"
+shipped_in = "all packages"
+url = "https://ziglang.org"
+files = ["zig-LICENSE.txt"]
+
+[[component]]
+name = "LLVM libunwind (from Zig)"
+version = "0.17.1"
+pin = "zig"
+spdx = "Apache-2.0 WITH LLVM-exception"
+shipped_in = "all packages"
+url = "https://llvm.org"
+files = ["llvm-libunwind-LICENSE.txt"]
+
+[[component]]
+name = "musl libc (from Zig)"
+version = "0.17.1"
+pin = "zig"
+spdx = "MIT"
+shipped_in = "portable"
+url = "https://musl.libc.org"
+files = ["musl-COPYRIGHT.txt"]
+note = "musl 1.2.5 as bundled with this Zig version, linked statically."
+
+[[component]]
+name = "GNU C Library startup code (from Zig)"
+version = "0.17.1"
+pin = "zig"
+terms = "LGPL-2.1-or-later with the FSF unlimited linking permission"
+shipped_in = "DEB, RPM"
+url = "https://www.gnu.org/software/libc/"
+files = ["glibc-startup-NOTICE.txt"]
+note = "Only start.S and init.c are linked in. The C library itself comes from the operating system. init.c carries the LGPL notice without the linking permission."
+
+[[component]]
+name = "SQLite"
+version = "3.54.1"
+crate = "libsqlite3-sys 0.40.0"
+terms = "Public domain"
+shipped_in = "all packages"
+url = "https://sqlite.org"
+files = ["sqlite-NOTICE.txt"]

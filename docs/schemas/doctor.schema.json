@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:doctor:2",
+  "title": "imvscan doctor --json output",
+  "description": "JSON written to stdout by `imvscan doctor --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "$ref": "#/$defs/checks_result",
+  "$defs": {
+    "check": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "info",
+            "warn",
+            "fail",
+            "alert"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "operational",
+            "security"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "level",
+        "category",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "checks_result": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "warn",
+            "fail"
+          ]
+        },
+        "security_status": {
+          "type": "string",
+          "enum": [
+            "none",
+            "findings"
+          ]
+        },
+        "verification": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "bounded",
+                "full"
+              ]
+            },
+            "generation_digests_verified": {
+              "type": "boolean"
+            },
+            "database_integrity_checked": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "generation_digests_verified",
+            "database_integrity_checked",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        "incomplete": {
+          "type": "object",
+          "properties": {
+            "scan_id": {
+              "type": "string"
+            },
+            "files_incomplete": {
+              "type": "integer"
+            },
+            "by_reason": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previous_scan_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previous_by_reason": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "baseline": {
+              "type": "string",
+              "enum": [
+                "PREVIOUS_SCAN",
+                "NO_BASELINE"
+              ]
+            },
+            "increases": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "size_limit",
+                      "changed_during_scan",
+                      "permission_denied",
+                      "io_error",
+                      "yara_timeout",
+                      "match_budget",
+                      "hash_incomplete",
+                      "sparse_hole_budget",
+                      "yara_error"
+                    ]
+                  },
+                  "previous": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "current": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "reason",
+                  "previous",
+                  "current"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "scan_id",
+            "files_incomplete",
+            "by_reason",
+            "previous_scan_id",
+            "previous_by_reason",
+            "baseline",
+            "increases"
+          ],
+          "additionalProperties": false
+        },
+        "migration": {
+          "$ref": "#/$defs/migration_state"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "checks"
+      ],
+      "additionalProperties": false
+    },
+    "migration_state": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "CURRENT",
+            "MIGRATION_PENDING",
+            "MIGRATION_FAILED",
+            "UNSUPPORTED_NEWER",
+            "NO_DATABASE",
+            "UNREADABLE"
+          ]
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supported_schema_version": {
+          "type": "integer"
+        },
+        "status_file": {
+          "type": "string"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "MIGRATED",
+                    "MIGRATION_FAILED"
+                  ]
+                },
+                "from": {
+                  "type": "integer"
+                },
+                "to": {
+                  "type": "integer"
+                },
+                "at": {
+                  "type": "string"
+                },
+                "engine_version": {
+                  "type": "string"
+                },
+                "backup": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "from",
+                "to",
+                "at",
+                "engine_version",
+                "backup",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "schema_version",
+        "supported_schema_version",
+        "status_file",
+        "last",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

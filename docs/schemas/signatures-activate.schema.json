@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-activate:2",
+  "title": "imvscan signatures activate output",
+  "description": "JSON written to stdout by `imvscan signatures activate`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "activated": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "activated"
+  ],
+  "additionalProperties": false
+}

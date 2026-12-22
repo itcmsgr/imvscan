@@ -1,0 +1,456 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Packaging manifest: the single source of every installed path, mode, owner, conffile and lifecycle rule
+# Implements: ADR-018, ADR-019
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — manifest schema and path records
+# =============================================================================
+# Packaging manifest, schema version 1: the single source of truth for every installed path
+#. packaging/pkgtool.py generates from it the DEB payload, control file and
+# maintainer scripts, the RPM spec, the portable tarball, the explicit purge-data helper and the
+# expected per-target inventory that the lifecycle tests compare against. Package scripts carry no
+# path or mode literal of their own.
+#
+# Record fields ([[path]]):
+#   path     absolute installed path; {placeholders} come from [target.<id>]
+#   kind     file        one file from `source` (payload)
+#            glob        every file matching `source` (payload), installed into the directory `path`
+#            dir         package-owned directory (payload)
+#            state-dir   created by the post-install step when missing, never in the payload, never
+#                        removed by remove or by a package purge; deleted only by the explicit
+#                        purge-data helper (a package purge keeps operational data)
+#            admin-dir   administrator directory under /etc: created when missing, never in the
+#                        payload, kept on remove, removed by a DEB purge only when empty
+#            runtime-dir volatile directory under /run: never created by the package (the
+#                        program creates it on demand), removed on remove
+#   class    binary helper config doc man completion license data state admin secret runtime
+#   source   repository-relative file or glob; @gnu-binary / @musl-binary / @generated:<name>
+#   mode owner group    octal mode and numeric-root owners. Owners are root:root in this slice:
+#            the service identities (imvscan, imvscan-compile, ...) and the identity guard that
+#            makes them usable are not implemented yet (design §2.2); see `note`.
+#   targets  subset of [deb, rpm, portable]
+#   config   true = conffile (dpkg conffile / RPM %config(noreplace)); edits survive upgrades
+#   compress "gzip" = installed as <name>.gz (man pages, Debian changelog), gzip -n -9
+#   purge    "keep" | "explicit" (removed only by the purge-data helper)
+#
+# Rules enforced by `pkgtool.py validate` (and therefore by every build): no world-writable mode,
+# no set-uid/set-gid file, `secret` entries 0700/0600 or stricter, `state` and `secret` entries
+# never deleted by a package operation, every path absolute and unique per target.
+
+schema_version = 1
+
+[package]
+name = "imvscan"
+# Release candidates are named <cargo version>~rc<N> (sorts before the final version in
+# dpkg and rpm) and say so in their description.
+version_suffix = "~rc"
+summary = "Linux malware scanner - PREVIEW, experimental"
+description = """
+PREVIEW VERSION, experimental - not for production use.
+iMVScan is a daemonless, read-only, report-only Linux malware scanner.
+Free detection rules (a selection of signature-base, Detection Rule License 1.1)
+are part of the package and ready after installation, without network access.
+Installing this package starts nothing: no timer, no service and no scan.
+Run `imvscan doctor` after installation."""
+license = "MPL-2.0"
+homepage = "https://github.com/itcmsgr/imvscan"
+maintainer = "Antonios Voulvoulis / ITCMS <contact@itcms.gr>"
+vendor = "ITCMS"
+section = "admin"
+priority = "optional"
+rpm_group = "Applications/System"
+
+# Platform floors. Checked before anything is unpacked; the gnu build's glibc floor is
+# also a package dependency. The portable musl build has no glibc floor.
+[floors]
+kernel = "5.14"
+glibc = "2.34"
+
+[target.deb]
+format = "deb"
+binary = "@gnu-binary"
+arch = "amd64"
+docdir = "/usr/share/doc/imvscan"
+licensedir = "/usr/share/doc/imvscan"
+zshcompdir = "/usr/share/zsh/vendor-completions"
+depends = ["libc6 (>= 2.34)"]
+
+[target.rpm]
+format = "rpm"
+binary = "@gnu-binary"
+arch = "x86_64"
+docdir = "/usr/share/doc/imvscan"
+licensedir = "/usr/share/licenses/imvscan"
+zshcompdir = "/usr/share/zsh/site-functions"
+depends = []
+
+[target.portable]
+format = "tar.gz"
+binary = "@musl-binary"
+arch = "x86_64-linux-musl"
+docdir = "/usr/share/doc/imvscan"
+licensedir = "/usr/share/doc/imvscan"
+zshcompdir = "/usr/share/zsh/site-functions"
+depends = []
+
+# --------------------------------------------------------------------------------------------
+# Program and helper
+# --------------------------------------------------------------------------------------------
+[[path]]
+path = "/usr/bin/imvscan"
+kind = "file"
+class = "binary"
+source = "@binary"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/libexec/imvscan"
+kind = "dir"
+class = "helper"
+mode = "0755"
+targets = ["deb", "rpm"]
+
+[[path]]
+path = "/usr/libexec/imvscan/imvscan-purge-data"
+kind = "file"
+class = "helper"
+source = "@generated:purge-data"
+mode = "0755"
+targets = ["deb", "rpm"]
+note = "Interim explicit data purge (plan, then apply with the plan digest) until the product command purge-data exists"
+
+# --------------------------------------------------------------------------------------------
+# Package-owned data
+# --------------------------------------------------------------------------------------------
+[[path]]
+path = "/usr/share/imvscan"
+kind = "dir"
+class = "data"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/imvscan/feeds"
+kind = "glob"
+class = "data"
+source = "data/feeds/*.toml"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Provider definitions (ADR-037). Only the bundled free rules are on; nothing is fetched"
+
+[[path]]
+path = "/usr/share/imvscan/signatures"
+kind = "dir"
+class = "data"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/imvscan/signatures/signature-base"
+kind = "glob"
+class = "data"
+source = "data/signatures/signature-base/*"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Bundled detection rules (DRL-1.1, two files BSD-2-Clause), pinned revision with digests; compiled locally after install"
+
+[[path]]
+path = "/usr/share/imvscan/examples"
+kind = "dir"
+class = "data"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/imvscan/examples/imvscan.toml"
+kind = "file"
+class = "data"
+source = "packaging/files/imvscan.toml"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+note = "Pristine copy of the configuration template, for comparison and merging"
+
+# --------------------------------------------------------------------------------------------
+# Administrator configuration (/etc). Persistent directories are created when missing and are
+# never in the payload, so neither dpkg nor rpm removes them; admin files are never shipped.
+# --------------------------------------------------------------------------------------------
+[[path]]
+path = "/etc/imvscan"
+kind = "dir"
+class = "admin"
+mode = "0750"
+targets = ["deb", "rpm", "portable"]
+note = "Design group is imvscan (root:imvscan 0750) once the identities ship"
+
+[[path]]
+path = "/etc/imvscan/imvscan.toml"
+kind = "file"
+class = "config"
+source = "packaging/files/imvscan.toml"
+mode = "0640"
+config = true
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/etc/imvscan/conf.d"
+kind = "admin-dir"
+class = "admin"
+mode = "0750"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/etc/imvscan/feeds.d"
+kind = "admin-dir"
+class = "admin"
+mode = "0750"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/etc/imvscan/rules.d"
+kind = "admin-dir"
+class = "admin"
+mode = "0750"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/etc/imvscan/secrets.d"
+kind = "admin-dir"
+class = "secret"
+mode = "0700"
+targets = ["deb", "rpm", "portable"]
+note = "Credential files, root only (design §2.1)"
+
+# --------------------------------------------------------------------------------------------
+# Operational state (/var/lib). Created when missing, never removed by a package operation;
+# only the explicit purge-data helper deletes it.
+# --------------------------------------------------------------------------------------------
+[[path]]
+path = "/var/lib/imvscan"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/var/lib/imvscan/db"
+kind = "state-dir"
+class = "state"
+mode = "0700"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+note = "Design owner is imvscan:imvscan 0700 once the identities ship"
+
+[[path]]
+path = "/var/lib/imvscan/reports"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/var/lib/imvscan/metrics"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/var/lib/imvscan/signatures"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/var/lib/imvscan/feeds"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/run/imvscan"
+kind = "runtime-dir"
+class = "runtime"
+mode = "0755"
+targets = ["deb", "rpm"]
+note = "Created on demand by the program (locks); removed on package remove"
+
+# --------------------------------------------------------------------------------------------
+# Documentation, manual pages, completions, licence, provenance
+# --------------------------------------------------------------------------------------------
+[[path]]
+path = "{docdir}"
+kind = "dir"
+class = "doc"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/README.md"
+kind = "file"
+class = "doc"
+source = "README.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs"
+kind = "dir"
+class = "doc"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/operations"
+kind = "dir"
+class = "doc"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/releases"
+kind = "dir"
+class = "doc"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/operations/DETECTION_RULES.md"
+kind = "file"
+class = "doc"
+source = "docs/operations/DETECTION_RULES.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/releases/0.1.0.md"
+kind = "file"
+class = "doc"
+source = "docs/releases/0.1.0.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/THIRD_PARTY_NOTICES.md"
+kind = "file"
+class = "doc"
+source = "THIRD_PARTY_NOTICES.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{licensedir}/THIRD_PARTY_LICENSES.txt"
+kind = "file"
+class = "license"
+source = "THIRD_PARTY_LICENSES.txt"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/BUILD-PROVENANCE"
+kind = "file"
+class = "doc"
+source = "@generated:provenance"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+note = "Product, Version, Commit, Tree identity, Build state, Target, Compiler, Profile"
+
+[[path]]
+path = "{docdir}/reference"
+kind = "glob"
+class = "doc"
+source = "docs/reference/*.md"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/changelog"
+kind = "file"
+class = "doc"
+source = "@generated:debian-changelog"
+mode = "0644"
+compress = "gzip"
+targets = ["deb"]
+
+[[path]]
+path = "{docdir}/copyright"
+kind = "file"
+class = "license"
+source = "@generated:debian-copyright"
+mode = "0644"
+targets = ["deb"]
+
+[[path]]
+path = "{licensedir}"
+kind = "dir"
+class = "license"
+mode = "0755"
+targets = ["rpm"]
+
+[[path]]
+path = "{licensedir}/LICENSE"
+kind = "file"
+class = "license"
+source = "LICENSE"
+mode = "0644"
+targets = ["rpm", "portable"]
+
+[[path]]
+path = "/usr/share/doc/imvscan/README.portable.md"
+kind = "file"
+class = "doc"
+source = "packaging/files/README.portable.md"
+mode = "0644"
+targets = ["portable"]
+
+[[path]]
+path = "/usr/share/man/man1"
+kind = "glob"
+class = "man"
+source = "docs/man/*.1"
+mode = "0644"
+compress = "gzip"
+shared_dir = true
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/bash-completion/completions/imvscan"
+kind = "file"
+class = "completion"
+source = "docs/completions/imvscan.bash"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{zshcompdir}/_imvscan"
+kind = "file"
+class = "completion"
+source = "docs/completions/_imvscan"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/fish/vendor_completions.d/imvscan.fish"
+kind = "file"
+class = "completion"
+source = "docs/completions/imvscan.fish"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]

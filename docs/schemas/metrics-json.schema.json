@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:metrics-json:2",
+  "title": "imvscan metrics show --format json output",
+  "description": "JSON written to stdout by `imvscan metrics show --format json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "state_sequence": {
+      "type": "integer"
+    },
+    "state_epoch": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "families": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "counter",
+              "gauge"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "labels",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "unit",
+          "help",
+          "labels",
+          "source",
+          "samples"
+        ],
+        "additionalProperties": true
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "generated_at",
+    "state_sequence",
+    "state_epoch",
+    "families"
+  ],
+  "additionalProperties": false
+}

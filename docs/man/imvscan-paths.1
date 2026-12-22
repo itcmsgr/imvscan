@@ -1,0 +1,21 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-paths 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-paths \- Show resolved application paths (JSON)
+.SH SYNOPSIS
+\fBimvscan paths\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Show resolved application paths (JSON)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P1)

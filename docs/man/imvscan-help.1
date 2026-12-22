@@ -1,0 +1,30 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-help 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-help \- Help for one command, all commands (\-\-all), or the machine\-readable command tree (\-\-json)
+.SH SYNOPSIS
+\fBimvscan help\fR [\fB\-\-all\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fICOMMAND\fR] 
+.SH DESCRIPTION
+Help for one command, all commands (\-\-all), or the machine\-readable command tree (\-\-json)
+.SH OPTIONS
+.TP
+\fB\-\-all\fR
+Print the full help of every command
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+Command tree with options and implementation status (JSON)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fICOMMAND\fR]
+Command path, e.g. `report show`
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

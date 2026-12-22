@@ -1,0 +1,40 @@
+{
+  "schema": "imvscan-compat-evidence/1",
+  "id": "x86_64-gnu-2.28",
+  "kind": "artifact",
+  "target": "x86_64-unknown-linux-gnu",
+  "arch": "x86_64",
+  "libc_floor": "glibc 2.28",
+  "build": {
+    "result": "pass",
+    "zig_target": "x86_64-unknown-linux-gnu.2.28",
+    "tree_id": "4693856262ed32e7",
+    "host": "build-host (Ubuntu 24.04.4)",
+    "command": "scripts/p3/compat-build.sh x86_64-unknown-linux-gnu.2.28",
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "zig": "0.17.1",
+      "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+    },
+    "date": "2026-12-06"
+  },
+  "artifact": {
+    "size": 57360168,
+    "sha256": "9cff7304200a9e5e89c864a5adf17949d172a3e159991b9048b0ef74ca1538bd",
+    "file": "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 2.0.0, with debug_info, not stripped",
+    "linkage": "dynamic: libm.so.6, libc.so.6, ld-linux-x86-64.so.2, libpthread.so.0, libdl.so.2",
+    "needed": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2",
+      "libpthread.so.0",
+      "libdl.so.2"
+    ],
+    "interpreter": "/lib64/ld-linux-x86-64.so.2",
+    "max_glibc": "GLIBC_2.28"
+  },
+  "runtime": [],
+  "notes": [
+    "Build-only record: shows the 2.28 floor also links (max symbol GLIBC_2.28). Superseded by the 2.17 floor artifact."
+  ]
+}

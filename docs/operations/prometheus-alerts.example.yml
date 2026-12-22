@@ -1,0 +1,197 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Example Prometheus alert rules for iMVScan (not shipped): operational and security alerts kept separate
+# Implements: ADR-045
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — alert rule design
+# Assisted-by: Claude Code (Anthropic) — per-reason incomplete alert rules
+# Assisted-by: Claude Code (Anthropic) — migration and no-baseline alert rules
+# =============================================================================
+# EXAMPLE alert rules for iMVScan (not shipped, not installed by iMVScan). Copy into your
+# Prometheus rule files and adjust thresholds to your scan schedule. Assumes the
+# node_exporter textfile collector exposes /var/lib/imvscan/metrics/imvscan.prom
+# (docs/operations/MONITORING.md). Thresholds assume one scheduled scan per day.
+#
+# Two alert classes, kept apart on purpose:
+#   category="operational"  the scanner did not do its job (no scan, failed, interrupted,
+#                           incomplete coverage, database, stale export, old signatures)
+#   category="security"     the scanner did its job and found something (detections). A
+#                           detection is never an operational failure; route it to the
+#                           security team, not to the on-call operator.
+#
+# Validate with: promtool check rules docs/operations/prometheus-alerts.example.yml
+groups:
+  - name: imvscan-operational
+    rules:
+      - alert: ImvscanNoRecentScan
+        expr: time() - imvscan_last_scan_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: no completed scan for more than 26 h on {{ $labels.instance }}"
+          description: "Last completed scan {{ $value | humanizeDuration }} ago. Check the scan timer and `imvscan report health`."
+
+      - alert: ImvscanNeverScanned
+        expr: absent(imvscan_last_scan_timestamp_seconds) and on() (imvscan_metrics_snapshot_timestamp_seconds > 0)
+        for: 26h
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: metrics are exported but no completed scan is recorded"
+
+      - alert: ImvscanLastScanJobFailed
+        expr: imvscan_last_scan_job_failed == 1
+        labels:
+          severity: critical
+          category: operational
+        annotations:
+          summary: "iMVScan: the most recent scan job FAILED on {{ $labels.instance }}"
+          description: "A configuration or internal error ended the job after it began (no result). See `imvscan report list` and `imvscan report health`."
+
+      - alert: ImvscanScanJobsFailing
+        expr: increase(imvscan_scan_jobs_total{outcome="failed"}[1d]) > 0
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: {{ $value }} scan job(s) failed in the last 24 h"
+
+      - alert: ImvscanScanInterrupted
+        expr: increase(imvscan_scan_jobs_total{outcome="interrupted"}[1d]) > 0
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: {{ $value }} scan job(s) interrupted in the last 24 h"
+          description: "A scan process ended without any record (killed, OOM, reboot). It is counted when the next job recovers it."
+
+      # Reason-aware incomplete coverage (OD-EXIT-01): exit 2 can be routine and stable (e.g. a
+      # few files over the body-size limit); alert when a reason is new or its count grew
+      # against the previous scan of the same roots and scan policy.
+      - alert: ImvscanIncompleteReasonIncreased
+        expr: imvscan_last_scan_incomplete_increase > 0
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: incomplete reason {{ $labels.reason }} new or increased by {{ $value }} file(s)"
+          description: "Compared with the previous completed scan of the same roots and scan policy. See `imvscan report health` (incomplete_reasons) and `imvscan report coverage`."
+
+      # No baseline yet (first scan of these roots, or the scan policy changed): increases are
+      # not judged until the next comparable scan (health level info, reason NO_BASELINE).
+      - alert: ImvscanIncompleteNoBaseline
+        expr: imvscan_last_scan_incomplete_baseline == 0 and imvscan_last_scan_files_incomplete > 0
+        labels:
+          severity: info
+          category: operational
+        annotations:
+          summary: "iMVScan: incomplete reasons have no comparable baseline yet (NO_BASELINE)"
+
+      # Schema migration of the state database failed and was rolled back (the database is
+      # unchanged; see report health / DATABASE_MIGRATION.md for the reason and the backup).
+      - alert: ImvscanStateMigrationFailed
+        expr: imvscan_state_migration_failed == 1
+        labels:
+          severity: critical
+          category: operational
+        annotations:
+          summary: "iMVScan: state database migration failed (MIGRATION_FAILED)"
+
+      - alert: ImvscanStateMigrationPending
+        expr: imvscan_state_migration_pending == 1
+        for: 26h
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: state database migration pending (no writing command has run since the upgrade)"
+
+      - alert: ImvscanUnreadableFilesIncreased
+        expr: imvscan_last_scan_incomplete_increase{reason=~"permission_denied|io_error"} > 0
+        labels:
+          severity: critical
+          category: operational
+        annotations:
+          summary: "iMVScan: {{ $value }} more file(s) could not be read ({{ $labels.reason }})"
+          description: "Unreadable or failing files grew against the previous comparable scan: check permissions, the capability unit and the storage."
+
+      # Informational: the last scan was not complete (stable known reasons included).
+      - alert: ImvscanIncompleteCoverage
+        expr: imvscan_last_scan_complete == 0 unless on(instance) imvscan_last_scan_job_failed == 1
+        for: 15m
+        labels:
+          severity: info
+          category: operational
+        annotations:
+          summary: "iMVScan: the most recent scan did not have complete coverage"
+          description: "{{ with query \"imvscan_last_scan_files_incomplete\" }}{{ . | first | value }}{{ end }} file(s) were not fully scanned. INCOMPLETE is never a clean result; see imvscan_last_scan_files_incomplete_by_reason."
+
+      - alert: ImvscanDatabaseIntegrity
+        expr: imvscan_database_integrity_ok == 0
+        labels:
+          severity: critical
+          category: operational
+        annotations:
+          summary: "iMVScan: state database integrity check failed on {{ $labels.instance }}"
+          description: "Run `imvscan db check`; scans refuse a damaged database."
+
+      - alert: ImvscanMetricsSnapshotStale
+        expr: time() - imvscan_metrics_snapshot_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: metrics snapshot older than 26 h"
+          description: "The snapshot is published only when a record changes (scan, compile, db check) or by `imvscan metrics publish`. Values may be outdated."
+
+      - alert: ImvscanMetricsExportMissing
+        expr: absent(imvscan_metrics_snapshot_timestamp_seconds) or node_textfile_scrape_error == 1
+        for: 30m
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: metrics file missing or unreadable by the textfile collector"
+
+      - alert: ImvscanSignatureGenerationOld
+        expr: time() - imvscan_signatures_generation_timestamp_seconds > 7 * 86400
+        for: 1h
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: active signature generation is older than 7 days"
+          description: "Generation created {{ $value | humanizeDuration }} ago. Import feeds and `imvscan signatures compile`."
+
+      - alert: ImvscanCountersReset
+        expr: changes(imvscan_state_database_created_timestamp_seconds[1h]) > 0
+        labels:
+          severity: info
+          category: operational
+        annotations:
+          summary: "iMVScan: state database re-initialised (all counters restarted)"
+
+  - name: imvscan-security
+    rules:
+      - alert: ImvscanDetections
+        expr: increase(imvscan_scans_completed_total{result="detected"}[1d]) > 0
+        labels:
+          severity: security
+          category: security
+        annotations:
+          summary: "iMVScan: malware detections on {{ $labels.instance }}"
+          description: "{{ with query \"imvscan_last_scan_files_detected\" }}{{ . | first | value }}{{ end }} file(s) with detections in the latest scan. Review `imvscan report detections`. This is a security finding, not a scanner failure."

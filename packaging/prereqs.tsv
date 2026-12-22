@@ -1,0 +1,23 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: The one record of every tool a packaging CI role needs, per package-manager family
+# Assisted-by: Claude Code (Anthropic) — prerequisite record (installer installs what is recorded)
+# =============================================================================
+# Every tool a role needs is recorded here and installed automatically: ci-setup.sh installs the
+# row for its role, and the pre-checkout step of every container job installs the "checkout" row
+# (make workflow-check compares that step with this file). "-" records that the base image is
+# enough. A role run on a family without a row fails closed. The package's own runtime
+# dependencies are never listed: they come from the package metadata (Depends/Requires).
+# role	family	packages
+checkout	apt	tar gzip
+checkout	dnf	tar gzip
+checkout	zypper	tar gzip
+rpmbuild	dnf	rpm-build tar gzip findutils diffutils
+lifecycle	apt	-
+lifecycle	dnf	util-linux findutils diffutils gawk procps-ng
+lifecycle	zypper	util-linux findutils diffutils gawk procps
+lint-deb	apt	lintian

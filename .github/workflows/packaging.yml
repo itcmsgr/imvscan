@@ -1,0 +1,232 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Packaging workflow: build, RPM build, lifecycle and disk-full matrix in distribution containers, lint, reproducibility
+# Implements: ADR-008, ADR-047
+#
+# meta:type="workflow"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — packaging workflow jobs and matrix
+# Assisted-by: Claude Code (Anthropic) — actions pinned to commit SHAs, RPM built twice and compared
+# Assisted-by: Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step
+# =============================================================================
+# Packaging and installation-lifecycle tests: builds the experimental DEB, RPM and portable
+# artifacts from packaging/manifest.toml and runs the lifecycle suites in distribution
+# containers. No secrets; no publication: artifacts move between jobs of one run only, are
+# visible only to collaborators of this private repository and expire after one day.
+name: packaging
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"   # weekly, also runs the two-build reproducibility comparison
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "docs/man/**", "docs/completions/**"]
+  push:
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "docs/man/**", "docs/completions/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    name: packaging/build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - run: packaging/tests/ci-setup.sh build
+      # Setup marker: every check below runs whenever setup succeeded (same rule as ci.yml).
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Manifest rules and their self-test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make packaging-check
+      - name: Build release artifacts and lifecycle-test variants
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/build.sh --build --out target/packages --final --test-variants
+      - name: Static artifact checks
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/static.sh --artifacts target/packages
+      - name: Portable archive lifecycle (unprivileged)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/portable.sh --artifacts target/packages
+      - name: Hand the artifacts to the next jobs (private, one day)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages-unsigned
+          path: target/packages
+          retention-days: 1
+          if-no-files-found: error
+
+  rpm:
+    name: packaging/rpm
+    needs: build
+    runs-on: ubuntu-24.04
+    container: rockylinux:9
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-unsigned
+          path: target/packages
+      - run: packaging/tests/ci-setup.sh rpmbuild
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: rpmbuild from the generated spec (release and test variants)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          packaging/rpm-build.sh target/packages/rpm-input target/packages
+          for v in previous fail-preinst fail-postinst; do
+            packaging/rpm-build.sh "target/packages/test/$v/rpm-input" "target/packages/test/$v"
+          done
+          packaging/sums.sh target/packages
+      - name: RPM built a second time from the same input, compared byte for byte
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          rm -rf target/rpm-repro && mkdir -p target/rpm-repro/a target/rpm-repro/tmp
+          cp target/packages/imvscan-*.rpm target/rpm-repro/a/
+          sleep 2
+          TMPDIR=$PWD/target/rpm-repro/tmp packaging/rpm-build.sh target/packages/rpm-input target/rpm-repro/b
+          packaging/tests/repro.sh --compare target/rpm-repro/a target/rpm-repro/b
+      - name: Static artifact checks including the RPM
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/static.sh --artifacts target/packages
+      - name: Hand the RPMs to the lifecycle jobs (private, one day)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages-with-rpm
+          path: target/packages
+          retention-days: 1
+          if-no-files-found: error
+
+  lifecycle:
+    name: packaging/lifecycle (${{ matrix.image }})
+    needs: rpm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["rockylinux:9", "almalinux:10", "debian:12", "ubuntu:24.04", "opensuse/leap:15.6"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - run: packaging/tests/ci-setup.sh lifecycle
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Installation lifecycle (real package manager, root, disposable container)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/lifecycle.sh --artifacts target/packages
+
+  diskfull:
+    name: packaging/diskfull (${{ matrix.image }})
+    needs: rpm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["rockylinux:9", "debian:12"]
+    container:
+      image: ${{ matrix.image }}
+      options: --tmpfs /var/lib/imvscan:rw,size=6m,mode=0750
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - run: packaging/tests/ci-setup.sh lifecycle
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Disk full on the state file system
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/diskfull.sh --artifacts target/packages
+
+  lint-deb:
+    name: packaging/lint-deb
+    needs: build
+    runs-on: ubuntu-24.04
+    container: debian:12
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-unsigned
+          path: target/packages
+      - run: packaging/tests/ci-setup.sh lint-deb
+      - id: ready
+        name: Setup complete
+        run: "true"
+      # Errors fail; warnings are printed. Suppressed, with reasons in packaging/README.md:
+      # symbols kept for backtraces in lab builds; bundled SQLite (rusqlite "bundled");
+      # restrictive modes on /etc/imvscan and its configuration are deliberate.
+      - name: lintian
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: lintian --fail-on error --suppress-tags unstripped-binary-or-object,embedded-library,non-standard-dir-perm,non-standard-file-perm target/packages/*.deb
+
+  reproducibility:
+    name: packaging/reproducibility
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - run: packaging/tests/ci-setup.sh build
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Toolchain provenance (PyPI published hash, signed ziglang.org release, crates.io)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I packaging/tests/toolchain.py verify --work target/toolchain-verify
+      - name: Two builds of the same commit in different directories, compared byte for byte
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/repro.sh

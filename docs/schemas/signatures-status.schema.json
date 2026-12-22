@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-status:2",
+  "title": "imvscan signatures status output",
+  "description": "JSON written to stdout by `imvscan signatures status`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "$ref": "#/$defs/mode"
+    },
+    "current": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "mode",
+    "current",
+    "generations"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable"
+      ]
+    }
+  }
+}

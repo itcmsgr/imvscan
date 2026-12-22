@@ -1,0 +1,39 @@
+{
+  "schema": "imvscan-compat-evidence/1",
+  "id": "aarch64-gnu",
+  "kind": "artifact",
+  "target": "aarch64-unknown-linux-gnu",
+  "arch": "aarch64",
+  "libc_floor": "glibc 2.17",
+  "build": {
+    "result": "pass",
+    "zig_target": "aarch64-unknown-linux-gnu.2.17",
+    "tree_id": "2e63822fb7d7046c",
+    "host": "build-host (Ubuntu 24.04.4)",
+    "command": "scripts/p3/compat-build.sh aarch64-unknown-linux-gnu.2.17",
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "zig": "0.17.1",
+      "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+    },
+    "date": "2026-12-06"
+  },
+  "artifact": {
+    "size": 55240656,
+    "sha256": "7338c327fcd8be059ee78996dfe948ab502841e7a068a6311bfb5709939632e8",
+    "file": "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, for GNU/Linux 2.0.0, with debug_info, not stripped",
+    "linkage": "dynamic: libm.so.6, libc.so.6, libpthread.so.0, libdl.so.2",
+    "needed": [
+      "libm.so.6",
+      "libc.so.6",
+      "libpthread.so.0",
+      "libdl.so.2"
+    ],
+    "interpreter": "/lib/ld-linux-aarch64.so.1",
+    "max_glibc": "GLIBC_2.17"
+  },
+  "runtime": [],
+  "notes": [
+    "Exploratory: no aarch64 runtime host; qemu-user not installed (must not be installed system-wide)."
+  ]
+}

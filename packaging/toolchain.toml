@@ -1,0 +1,41 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Pinned build toolchain: zig wheel hash, signed release hash and key, cargo-zigbuild version and checksum
+# Implements: ADR-008
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — toolchain pins (CI-ZIG-01)
+# =============================================================================
+# Pinned build toolchain for the packaging artifacts (CI-ZIG-01). One record: ci-setup.sh installs
+# from it (pip --require-hashes, cargo install --locked), build.sh refuses another zig version, and
+# packaging/tests/toolchain.py verify proves the pins against two independent published sources:
+# the PyPI published hash of the wheel and the minisign-signed ziglang.org release, whose files
+# must equal the wheel's zig tree byte for byte. To bump: change version and names, run verify
+# with --pin to print the new hashes, review, commit.
+schema_version = 1
+
+[zig]
+version = "0.17.1"
+wheel = "ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl"
+wheel_sha256 = "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54"
+release = "zig-x86_64-linux-0.17.1.tar.xz"
+release_url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+release_sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+# Zig's minisign public key, as published on https://ziglang.org/download/
+minisign_key = "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
+# Release files the wheel does not carry: the language reference, and one FreeBSD libc header the
+# wheel builder drops (not used by the x86_64-linux gnu/musl targets built here). Any other
+# difference fails T3.
+release_only = ["doc/langref.html", "lib/libc/include/generic-freebsd/sys/copyright.h"]
+
+[cargo_zigbuild]
+version = "0.24.1"
+# crates.io published checksum; cargo verifies the downloaded crate against the registry index.
+crate_sha256 = "3b86eef6428a2c4554e1ecdb8b193a698732f242bb15a245bf12c7935914802a"

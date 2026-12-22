@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-report-health 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-report\-health \- Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)
+.SH SYNOPSIS
+\fBimvscan report health\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-full\-verify\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails).
+.PP
+Bounded and read\-only by default: the generation is checked from its manifest and the metadata of its sources (presence, type, recorded size, mtime), the database is opened read\-only. Source digests and database integrity are NOT verified unless \-\-full\-verify is given; the output says which verification ran. Incomplete coverage of the latest completed scan warns only when a reason is new or its count grew against the previous scan of the same roots and scan policy.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-full\-verify\fR
+Also re\-hash every source of the active generation against its manifest (as `signatures verify`) and run the database quick_check. Cost grows with the size of the rule set and the database
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

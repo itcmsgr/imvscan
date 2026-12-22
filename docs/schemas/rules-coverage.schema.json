@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:rules-coverage:0.5",
+  "title": "imvscan rules coverage output",
+  "description": "JSON written to stdout by `imvscan rules coverage`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "0.5"
+    },
+    "build": {
+      "$ref": "#/$defs/build"
+    },
+    "summary": {
+      "$ref": "#/$defs/rule_summary"
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source_coverage"
+          }
+        },
+        "by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/group_totals"
+          }
+        },
+        "by_format": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/group_totals"
+          }
+        },
+        "ignored_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclusions": {
+          "$ref": "#/$defs/exclusion_report"
+        },
+        "totals": {
+          "$ref": "#/$defs/coverage_totals"
+        },
+        "reconciled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sources",
+        "by_provider",
+        "by_format",
+        "ignored_files",
+        "exclusions",
+        "totals",
+        "reconciled"
+      ],
+      "additionalProperties": false
+    },
+    "peak_rss_bytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "build",
+    "summary",
+    "coverage",
+    "peak_rss_bytes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "anchor_quality": {
+      "type": "object",
+      "properties": {
+        "signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "multi_part": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_2": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_3": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_4_8": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_9_plus": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reanchored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_offset_bounded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_unbounded": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "signatures",
+        "multi_part",
+        "anchor_2",
+        "anchor_3",
+        "anchor_4_8",
+        "anchor_9_plus",
+        "reanchored",
+        "weak_offset_bounded",
+        "weak_unbounded"
+      ],
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "engine_version": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "libc": {
+          "type": "string",
+          "enum": [
+            "gnu",
+            "musl"
+          ]
+        },
+        "yara_mode": {
+          "type": "string",
+          "enum": [
+            "pulley",
+            "jit",
+            "disabled"
+          ]
+        }
+      },
+      "required": [
+        "engine_version",
+        "arch",
+        "libc",
+        "yara_mode"
+      ],
+      "additionalProperties": false
+    },
+    "coverage_totals": {
+      "type": "object",
+      "properties": {
+        "hash_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_quality": {
+          "$ref": "#/$defs/anchor_quality"
+        }
+      },
+      "required": [
+        "hash_rules",
+        "pattern_rules",
+        "yara_rules",
+        "unsupported",
+        "invalid",
+        "suppressed"
+      ],
+      "additionalProperties": false
+    },
+    "exclusion_report": {
+      "type": "object",
+      "properties": {
+        "global_scope_providers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_cross_provider": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cross_provider_not_applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suppression"
+          }
+        },
+        "cross_provider_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suppression"
+          }
+        }
+      },
+      "required": [
+        "global_scope_providers",
+        "entries",
+        "applied",
+        "applied_cross_provider",
+        "cross_provider_not_applied",
+        "unmatched_entries",
+        "suppressions"
+      ],
+      "additionalProperties": false
+    },
+    "group_totals": {
+      "type": "object",
+      "properties": {
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_supported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_duplicate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusion_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "feed_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "format_support_pct": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "rules_received",
+        "rules_supported",
+        "rules_unsupported",
+        "rules_invalid",
+        "rules_duplicate",
+        "rules_suppressed",
+        "exclusion_entries",
+        "rules_active",
+        "feed_size_bytes",
+        "parse_ms",
+        "format_support_pct"
+      ],
+      "additionalProperties": false
+    },
+    "load_timings": {
+      "type": "object",
+      "properties": {
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ac_build_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_compile_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "parse_ms",
+        "ac_build_ms",
+        "yara_compile_ms"
+      ],
+      "additionalProperties": false
+    },
+    "rule_summary": {
+      "type": "object",
+      "properties": {
+        "hash_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_quality": {
+          "$ref": "#/$defs/anchor_quality"
+        },
+        "unique_body_signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_anchors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_hashes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/group_totals"
+          }
+        },
+        "reconciled": {
+          "type": "boolean"
+        },
+        "load": {
+          "$ref": "#/$defs/load_timings"
+        }
+      },
+      "required": [
+        "hash_rules",
+        "pattern_rules",
+        "yara_rules",
+        "unsupported",
+        "invalid",
+        "suppressed",
+        "unique_body_signatures",
+        "unique_anchors",
+        "unique_hashes",
+        "by_provider",
+        "reconciled",
+        "load"
+      ],
+      "additionalProperties": false
+    },
+    "source_coverage": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "physical_lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "original_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "provider",
+        "source",
+        "format",
+        "physical_lines",
+        "original_bytes"
+      ],
+      "additionalProperties": true
+    },
+    "suppression": {
+      "type": "object",
+      "properties": {
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_provider": {
+          "type": "string"
+        },
+        "excluded_by": {
+          "type": "string"
+        },
+        "cross_provider": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rule_id",
+        "rule_provider",
+        "excluded_by",
+        "cross_provider"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

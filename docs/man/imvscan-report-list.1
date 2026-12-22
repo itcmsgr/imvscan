@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-report-list 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-report\-list \- Recorded scans, newest first
+.SH SYNOPSIS
+\fBimvscan report list\fR [\fB\-\-limit\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Recorded scans, newest first
+.SH OPTIONS
+.TP
+\fB\-\-limit\fR \fI<N>\fR [default: 20]
+Maximum number of scans to list
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

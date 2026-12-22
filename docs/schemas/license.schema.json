@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:license:2",
+  "title": "imvscan license show output",
+  "description": "JSON written to stdout by `imvscan license show`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "product": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "iMVScan"
+        },
+        "edition": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "copyright": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "edition",
+        "license",
+        "copyright",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "entitlements": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "signature_providers": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider_status"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "third_party_notices": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "product",
+    "entitlements",
+    "signature_providers",
+    "third_party_notices"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "provider_status": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "license_model": {
+          "type": "string"
+        },
+        "acquisition_method": {
+          "type": "string"
+        },
+        "provider_tool": {
+          "type": "string"
+        },
+        "formats_supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats_deferred": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats_unknown": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "authorization_status": {
+          "type": "string"
+        },
+        "authorization_reference": {
+          "type": "string"
+        },
+        "local_compilation_permitted": {
+          "type": "boolean"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "exclusion_scope": {
+          "type": "string",
+          "enum": [
+            "provider",
+            "global"
+          ]
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "license_model",
+        "acquisition_method",
+        "formats_supported",
+        "formats_deferred",
+        "formats_unknown",
+        "enabled",
+        "authorization_status",
+        "authorization_reference",
+        "local_compilation_permitted",
+        "credential",
+        "exclusion_scope",
+        "eligible",
+        "blocked_by"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

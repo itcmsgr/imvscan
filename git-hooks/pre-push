@@ -1,0 +1,41 @@
+#!/bin/sh
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Pre-push hook: refuse commits without valid evidence of a complete validation, attribution or sign-off
+# Implements: ADR-008, ADR-052
+#
+# meta:type="ci-gate"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — mandatory pre-push gate
+# =============================================================================
+# Installed by make hooks. It uses the validation script of the pushed commit itself, so it works from every
+# worktree. A commit without that script is refused.
+set -eu
+zero=0000000000000000000000000000000000000000
+T=$(mktemp -d "${TMPDIR:-/tmp}/imvscan-push.XXXXXX"); trap 'rm -rf "$T"' EXIT INT TERM
+refuse() { echo "pre-push: refused: $*" >&2; exit 1; }
+while read -r _ sha remote_ref remote_sha; do
+    [ "$sha" != "$zero" ] || continue
+    commit=$(git rev-parse --verify --quiet "$sha^{commit}") || refuse "$remote_ref is not a commit"
+    git show "$commit:scripts/ci/verify.py" > "$T/verify.py" 2>/dev/null || refuse "$commit has no scripts/ci/verify.py"
+    git show "$commit:scripts/ci/check-attribution.sh" > "$T/attribution.sh" 2>/dev/null || refuse "$commit has no attribution check"
+    python3 -I "$T/verify.py" evidence "$commit" || refuse "no valid evidence; run make check on a clean checkout (docs/development/VALIDATION.md)"
+    if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        base=$remote_sha
+    else
+        base=
+        for b in main master; do
+            if git rev-parse --verify --quiet "refs/heads/$b" >/dev/null; then base=$(git merge-base "$b" "$commit"); break; fi
+        done
+        [ -n "$base" ] || refuse "no base commit found for $remote_ref"
+    fi
+    sh "$T/attribution.sh" --require-signoff "$base..$commit" || refuse "attribution or sign-off incomplete in $base..$commit"
+done

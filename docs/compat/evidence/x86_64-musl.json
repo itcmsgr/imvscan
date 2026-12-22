@@ -1,0 +1,72 @@
+{
+  "schema": "imvscan-compat-evidence/1",
+  "id": "x86_64-musl",
+  "kind": "artifact",
+  "target": "x86_64-unknown-linux-musl",
+  "arch": "x86_64",
+  "libc_floor": "musl (static)",
+  "build": {
+    "result": "pass",
+    "zig_target": "x86_64-unknown-linux-musl",
+    "tree_id": "2e63822fb7d7046c",
+    "host": "build-host (Ubuntu 24.04.4)",
+    "command": "scripts/p3/compat-build.sh x86_64-unknown-linux-musl",
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "zig": "0.17.1",
+      "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+    },
+    "date": "2026-12-06"
+  },
+  "artifact": {
+    "size": 58320856,
+    "sha256": "6f894a723bbbe930afba02f8065885b220b909aaeafedff2b0ef94fa27a9f629",
+    "file": "ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, with debug_info, not stripped",
+    "linkage": "static",
+    "needed": [],
+    "interpreter": null,
+    "max_glibc": null
+  },
+  "runtime": [
+    {
+      "host": "build-host (build host)",
+      "os": "Ubuntu 24.04.4 LTS",
+      "kernel": "6.8.0-106-generic",
+      "libc": "glibc 2.39",
+      "tests": [
+        {
+          "kind": "suite",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "cargo-zigbuild test --locked --target x86_64-unknown-linux-musl (debug profile): 61 passed, 0 failed, 1 ignored. With --release the same 2 debug-only fault-injection tests fail"
+        },
+        {
+          "kind": "smoke",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "version=0, help-json=0, signatures-compile=0, scan=1, doctor=0; detections 3/3 (hash, NDB, YARA)"
+        }
+      ]
+    },
+    {
+      "host": "test host, ordinary user",
+      "os": "Ubuntu 24.04.3 LTS",
+      "kernel": "6.8.0-151-generic",
+      "libc": "glibc 2.39",
+      "tests": [
+        {
+          "kind": "smoke",
+          "result": "pass",
+          "tree_id": "2e63822fb7d7046c",
+          "date": "2026-12-06",
+          "detail": "version=0, help-json=0, signatures-compile=0, scan=1, doctor=0; detections 3/3 (hash, NDB, YARA)"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Static binary; Pulley + musl + bundled SQLite now built and tested (P0 caveat closed for x86_64). Run on glibc hosts only: no musl-libc distribution (Alpine) host or container available. Suite: debug profile via cargo-zigbuild test; smoke: the release artifact."
+  ]
+}

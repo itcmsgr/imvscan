@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:paths:2",
+  "title": "imvscan paths output",
+  "description": "JSON written to stdout by `imvscan paths`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "$ref": "#/$defs/mode"
+    },
+    "share_feeds": {
+      "type": "string"
+    },
+    "share_signatures": {
+      "type": "string"
+    },
+    "etc_feeds": {
+      "type": "string"
+    },
+    "secrets": {
+      "type": "string"
+    },
+    "rules_d": {
+      "type": "string"
+    },
+    "feeds_state": {
+      "type": "string"
+    },
+    "signatures": {
+      "type": "string"
+    },
+    "locks": {
+      "type": "string"
+    },
+    "defaults_file": {
+      "type": "string"
+    },
+    "config_file": {
+      "type": "string"
+    },
+    "conf_d": {
+      "type": "string"
+    },
+    "db_dir": {
+      "type": "string"
+    },
+    "reports": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "share_feeds",
+    "share_signatures",
+    "etc_feeds",
+    "secrets",
+    "rules_d",
+    "feeds_state",
+    "signatures",
+    "locks",
+    "defaults_file",
+    "config_file",
+    "conf_d",
+    "db_dir",
+    "reports",
+    "metrics"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable"
+      ]
+    }
+  }
+}

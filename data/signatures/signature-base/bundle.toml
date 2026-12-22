@@ -1,0 +1,77 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Bundled signature-base rules: pinned revision, selected files, licences, excluded rule
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — rule selection and licence record
+# =============================================================================
+# Rules of the signature-base project that are part of the iMVScan packages.
+# Files are unmodified upstream files at the pinned revision; scripts/release/signature-bundle.py checks them.
+source = "https://github.com/Neo23x0/signature-base"
+revision = "a64d7083c60480dac8771b5b8ed3f156c193d93c"
+revision_date = "2026-12-10T06:06:23Z"
+licence = "DRL-1.1"
+licence_sha256 = "8a959b2413d0c83ca1b3ce9153076c649abf2e4bbfebbb493fb24c2074a1eb8a"
+rule_count = 875
+# Selection: web shells, and malware and backdoors for Linux. Not selected: rules for Windows only, rules
+# for log files, rules that need variables of another scanner, files with a restrictive licence.
+files = [
+    "apt_laudanum_webshells.yar",
+    "apt_lnx_kobalos.yar",
+    "apt_lnx_linadoor_rootkit.yar",
+    "apt_triton_mal_sshdoor.yar",
+    "apt_unc2891_mal_jan23.yar",
+    "apt_unc2891_tinyshell_slapstick.yar",
+    "apt_venom_linux_rootkit.yar",
+    "apt_webshell_chinachopper.yar",
+    "apt_winnti_linux.yar",
+    "bkdr_xz_util_cve_2024_3094.yar",
+    "cn_pentestset_webshells.yar",
+    "crime_academic_data_centers_camp_may20.yar",
+    "crime_crypto_miner.yar",
+    "crime_h2miner_kinsing.yar",
+    "crime_mirai.yar",
+    "gen_cn_webshells.yar",
+    "gen_lnx_malware_indicators.yar",
+    "gen_python_pty_shell.yar",
+    "gen_python_reverse_shell.yara",
+    "gen_webshell_csharp.yar",
+    "gen_webshells.yar",
+    "mal_lnx_barracuda_cve_2023_2868.yar",
+    "mal_lnx_implant_may22.yar",
+    "mal_lnx_plague.yar",
+    "mal_lockbit_lnx_macos_apr23.yar",
+    "mal_perfctl_oct24.yar",
+    "mal_ransom_esxi_attacks_feb23.yar",
+    "mal_react2shell_campaigns_dec25.yar",
+    "mal_xlogin_nov24.yar",
+    "pua_xmrig_monero_miner.yar",
+    "seaspy_backdoor_jan25.yar",
+    "thor-webshells.yar",
+    "vul_php_zlib_backdoor.yar",
+    "webshell_regeorg.yar",
+    "webshell_xsl_transform.yar",
+]
+
+# Files whose comments state another licence than the repository: the licence and the digest of that text.
+[header."apt_lnx_kobalos.yar"]
+licence = "BSD-2-Clause"
+sha256 = "166217b7d2d26c7a4785a6d5d62a8cfef24566d4e4a2cd1c484abc04498fcec0"
+
+[header."apt_triton_mal_sshdoor.yar"]
+licence = "BSD-2-Clause"
+sha256 = "6f7af54a3bc9675cde70d405b93a2adc932c90166a45e411d58e4fa645d77545"
+
+[[exclude]]
+rule = "WEBSHELL_PHP_Generic_Callback"
+reason = "Matches legitimate administration code of common WordPress plugins"

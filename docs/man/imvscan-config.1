@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-config 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-config \- Configuration (layered, strict, versioned)
+.SH SYNOPSIS
+\fBimvscan config\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Configuration (layered, strict, versioned)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-config\-validate(1)
+Validate the configuration layers (JSON; exit 0: valid; 3: invalid)
+.TP
+imvscan\-config\-show(1)
+Effective configuration with the origin of every key (JSON)
+.TP
+imvscan\-config\-schema(1)
+Configuration schema reference (JSON)

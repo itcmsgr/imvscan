@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:db-info:2",
+  "title": "imvscan db info output",
+  "description": "JSON written to stdout by `imvscan db info`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/db_info"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "exists": {
+          "const": false
+        },
+        "supported_schema_version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "exists",
+        "supported_schema_version"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "db_info": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer"
+        },
+        "supported_schema_version": {
+          "type": "integer"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scans": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit_events": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "schema_version",
+        "supported_schema_version",
+        "size_bytes",
+        "scans",
+        "cache_entries",
+        "audit_events"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

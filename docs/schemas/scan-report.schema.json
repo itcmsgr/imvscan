@@ -1,0 +1,1202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:scan-report:0.5",
+  "title": "imvscan scan --format json; report show output",
+  "description": "JSON written to stdout by `imvscan scan --format json; report show`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "0.5"
+    },
+    "scan_id": {
+      "type": "string"
+    },
+    "build": {
+      "$ref": "#/$defs/build"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "completed_at": {
+      "type": "string"
+    },
+    "roots": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "roots_given": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "workers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_body_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_timeout_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cross_mounts": {
+          "type": "boolean"
+        },
+        "sparse_hole_base": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": "unlimited"
+            }
+          ]
+        },
+        "sparse_hole_factor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "profile": {
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/mode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incremental": {
+          "type": "boolean"
+        },
+        "full": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "workers",
+        "max_body_size",
+        "yara_timeout_s",
+        "cross_mounts",
+        "sparse_hole_base",
+        "sparse_hole_factor",
+        "profile",
+        "mode",
+        "generation",
+        "incremental",
+        "full"
+      ],
+      "additionalProperties": false
+    },
+    "rules": {
+      "$ref": "#/$defs/rule_summary"
+    },
+    "counts": {
+      "$ref": "#/$defs/counts"
+    },
+    "metrics": {
+      "$ref": "#/$defs/scan_metrics"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "result": {
+      "$ref": "#/$defs/result"
+    },
+    "exit_code": {
+      "enum": [
+        0,
+        1,
+        2
+      ]
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file_result"
+      }
+    },
+    "state_unavailable": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "interrupted": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "scope_coverage": {
+      "$ref": "#/$defs/scope_coverage"
+    },
+    "detection_coverage": {
+      "$ref": "#/$defs/detection_coverage"
+    },
+    "rule_coverage": {
+      "$ref": "#/$defs/rule_coverage"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "signatures": {
+      "$ref": "#/$defs/signatures"
+    }
+  },
+  "required": [
+    "schema_version",
+    "scan_id",
+    "build",
+    "started_at",
+    "completed_at",
+    "roots",
+    "options",
+    "rules",
+    "counts",
+    "metrics",
+    "complete",
+    "result",
+    "exit_code",
+    "files"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "anchor_quality": {
+      "type": "object",
+      "properties": {
+        "signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "multi_part": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_2": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_3": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_4_8": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_9_plus": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reanchored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_offset_bounded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak_unbounded": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "signatures",
+        "multi_part",
+        "anchor_2",
+        "anchor_3",
+        "anchor_4_8",
+        "anchor_9_plus",
+        "reanchored",
+        "weak_offset_bounded",
+        "weak_unbounded"
+      ],
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "engine_version": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "libc": {
+          "type": "string",
+          "enum": [
+            "gnu",
+            "musl"
+          ]
+        },
+        "yara_mode": {
+          "type": "string",
+          "enum": [
+            "pulley",
+            "jit",
+            "disabled"
+          ]
+        }
+      },
+      "required": [
+        "engine_version",
+        "arch",
+        "libc",
+        "yara_mode"
+      ],
+      "additionalProperties": false
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "files_discovered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_scanned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_error": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_cache_hit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_hash_reevaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detections_by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_verdict": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_coverage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "by_reason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "incomplete_by_reason": {
+          "type": "object",
+          "properties": {
+            "size_limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changed_during_scan": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "permission_denied": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "io_error": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "yara_timeout": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "match_budget": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hash_incomplete": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sparse_hole_budget": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "yara_error": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "size_limit",
+            "changed_during_scan",
+            "permission_denied",
+            "io_error",
+            "yara_timeout",
+            "match_budget",
+            "hash_incomplete",
+            "sparse_hole_budget",
+            "yara_error"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "files_discovered",
+        "files_scanned",
+        "files_skipped",
+        "files_incomplete",
+        "files_error",
+        "files_detected",
+        "files_cache_hit",
+        "files_hash_reevaluated",
+        "findings",
+        "detections_by_provider",
+        "by_verdict",
+        "by_coverage",
+        "by_reason"
+      ],
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "NOT_SCANNED",
+        "NOT_UNPACKED"
+      ]
+    },
+    "detection_coverage": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "COMPLETE",
+            "NOT_UNPACKED",
+            "PARTIAL"
+          ]
+        },
+        "files_partial": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_reason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "containers_not_unpacked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "containers_by_format": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "container_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "container_paths_truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "coverage",
+        "files_partial",
+        "by_reason",
+        "containers_not_unpacked",
+        "containers_by_format",
+        "container_paths",
+        "container_paths_truncated"
+      ],
+      "additionalProperties": false
+    },
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "file_result": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "path_lossy": {
+          "const": true
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disposition": {
+          "type": "string",
+          "enum": [
+            "SCANNED",
+            "SKIPPED",
+            "ERROR"
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        },
+        "coverage": {
+          "$ref": "#/$defs/coverage"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "cache": {
+          "type": "string",
+          "enum": [
+            "hit",
+            "hash_reevaluated"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "disposition",
+        "verdict",
+        "coverage"
+      ],
+      "additionalProperties": false
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "hash",
+            "pattern",
+            "yara"
+          ]
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "rule_id",
+        "rule_name",
+        "source",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "group_totals": {
+      "type": "object",
+      "properties": {
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_supported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_duplicate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusion_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "feed_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "format_support_pct": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "rules_received",
+        "rules_supported",
+        "rules_unsupported",
+        "rules_invalid",
+        "rules_duplicate",
+        "rules_suppressed",
+        "exclusion_entries",
+        "rules_active",
+        "feed_size_bytes",
+        "parse_ms",
+        "format_support_pct"
+      ],
+      "additionalProperties": false
+    },
+    "load_timings": {
+      "type": "object",
+      "properties": {
+        "parse_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ac_build_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_compile_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "parse_ms",
+        "ac_build_ms",
+        "yara_compile_ms"
+      ],
+      "additionalProperties": false
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable"
+      ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "size_limit",
+            "changed_during_scan",
+            "permission_denied",
+            "yara_timeout",
+            "match_budget",
+            "hash_incomplete",
+            "sparse_hole_budget",
+            "symlink",
+            "other_mount",
+            "own_rule_file"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "io_error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "io_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "yara_error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "yara_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "not_regular_file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "not_regular_file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "container_not_unpacked": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "container_not_unpacked"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "rule_coverage": {
+      "type": "object",
+      "properties": {
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active_pct": {
+          "type": "number"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "formats_not_executed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats_partially_executed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "rules_received",
+        "rules_active",
+        "rules_suppressed",
+        "rules_unsupported",
+        "rules_invalid",
+        "active_pct",
+        "complete",
+        "formats_not_executed",
+        "formats_partially_executed"
+      ],
+      "additionalProperties": false
+    },
+    "rule_summary": {
+      "type": "object",
+      "properties": {
+        "hash_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yara_rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invalid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "anchor_quality": {
+          "$ref": "#/$defs/anchor_quality"
+        },
+        "unique_body_signatures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_anchors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unique_hashes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/group_totals"
+          }
+        },
+        "reconciled": {
+          "type": "boolean"
+        },
+        "load": {
+          "$ref": "#/$defs/load_timings"
+        }
+      },
+      "required": [
+        "hash_rules",
+        "pattern_rules",
+        "yara_rules",
+        "unsupported",
+        "invalid",
+        "suppressed",
+        "unique_body_signatures",
+        "unique_anchors",
+        "unique_hashes",
+        "by_provider",
+        "reconciled",
+        "load"
+      ],
+      "additionalProperties": false
+    },
+    "scan_metrics": {
+      "type": "object",
+      "properties": {
+        "corpus_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_not_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_hash": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_pattern": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_inspected_yara": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_hole_zeros": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "load_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scan_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu_time_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peak_rss_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_scanned_per_sec": {
+          "type": "number"
+        },
+        "effective_mib_per_sec": {
+          "type": "number"
+        },
+        "read_mib_per_sec": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "corpus_bytes",
+        "bytes_read",
+        "bytes_not_read",
+        "bytes_inspected_hash",
+        "bytes_inspected_pattern",
+        "bytes_inspected_yara",
+        "bytes_hole_zeros",
+        "load_ms",
+        "scan_ms",
+        "wall_ms",
+        "cpu_time_ms",
+        "peak_rss_bytes",
+        "files_scanned_per_sec",
+        "effective_mib_per_sec",
+        "read_mib_per_sec"
+      ],
+      "additionalProperties": false
+    },
+    "scope_coverage": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "COMPLETE",
+            "COMPLETE_WITHIN_POLICY",
+            "INCOMPLETE"
+          ]
+        },
+        "policy_excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "policy_excluded_by_reason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "policy_excluded_paths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "policy_excluded_paths_truncated": {
+          "type": "boolean"
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interrupted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "coverage",
+        "policy_excluded",
+        "policy_excluded_by_reason",
+        "policy_excluded_paths",
+        "policy_excluded_paths_truncated",
+        "failed",
+        "interrupted"
+      ],
+      "additionalProperties": false
+    },
+    "signatures": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "revision": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "imported_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rules_received": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rules_active": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rules_suppressed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rules_unsupported": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rules_invalid": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "provider",
+              "revision",
+              "imported_at",
+              "rules_received",
+              "rules_active",
+              "rules_suppressed",
+              "rules_unsupported",
+              "rules_invalid"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "generation",
+        "created_at",
+        "providers"
+      ],
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/result"
+        },
+        "file_coverage": {
+          "$ref": "#/$defs/file_coverage"
+        },
+        "files_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_scanned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "containers_not_unpacked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_not_executed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "result",
+        "file_coverage",
+        "files_detected",
+        "findings",
+        "files_scanned",
+        "files_incomplete",
+        "files_skipped",
+        "containers_not_unpacked",
+        "rules_received",
+        "rules_active",
+        "rules_not_executed"
+      ],
+      "additionalProperties": false
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "DETECTED",
+        "NO_MATCH",
+        "NOT_EVALUATED"
+      ]
+    }
+  }
+}

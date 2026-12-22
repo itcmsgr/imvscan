@@ -1,0 +1,803 @@
+#compdef imvscan
+
+autoload -U is-at-least
+
+_imvscan() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_imvscan_commands" \
+"*::: :->imvscan" \
+&& ret=0
+    case $state in
+    (imvscan)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-command-$line[1]:"
+        case $line[1] in
+            (version)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--all[Print the full help of every command]' \
+'--json[Command tree with options and implementation status (JSON)]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::command -- Command path, e.g. `report show`:_default' \
+&& ret=0
+;;
+(completion)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell -- Target shell:(bash zsh fish elvish powershell)' \
+&& ret=0
+;;
+(scan)
+_arguments "${_arguments_options[@]}" : \
+'(--generation)--rules=[Development\: load signature files from this directory (provider \`local\`) instead of the active generation. Stateless\: no record, no cache, no persisted report]:DIR:_files' \
+'--generation=[Pin the scan to this generation id instead of \`current\`]:ID:_default' \
+'--workers=[Worker threads (config\: scan.workers)]:N:_default' \
+'--max-body-size=[Bounded body buffer in bytes (config\: scan.max_body_size). Larger files\: hashes only, partial coverage]:BYTES:_default' \
+'--yara-timeout=[Per-file YARA-X timeout in seconds (config\: scan.yara_timeout_s)]:SECONDS:_default' \
+'--sparse-hole-base=[Sparse-file hole budget base in bytes, or \`unlimited\` to disable the budget (config\: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data]:BYTES|unlimited:_default' \
+'--sparse-hole-factor=[Sparse-file hole budget\: hole bytes allowed per data byte read (config\: scan.sparse_hole_factor)]:N:_default' \
+'--format=[Report format on stdout (and in --output)]:FORMAT:(json human)' \
+'--output=[Also write the report to this file atomically]:FILE:_files' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--full[Ignore cached results (every file is read; fresh results are cached)]' \
+'(--full)--no-cache[Do not use the incremental cache at all]' \
+'--cross-mounts[Descend into other mounted filesystems (config\: scan.cross_mounts)]' \
+'--all[Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only)]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::paths -- Paths to scan (default\: config scan.roots):_files' \
+&& ret=0
+;;
+(report)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__report_commands" \
+"*::: :->report" \
+&& ret=0
+
+    case $state in
+    (report)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-report-command-$line[1]:"
+        case $line[1] in
+            (latest)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--limit=[Maximum number of scans to list]:N:_default' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':scan_id -- Scan id (see `report list`):_default' \
+&& ret=0
+;;
+(detections)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::scan_id -- Scan id (default\: the latest completed scan):_default' \
+&& ret=0
+;;
+(coverage)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::scan_id -- Scan id (default\: the latest completed scan):_default' \
+&& ret=0
+;;
+(performance)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::scan_id -- Scan id (default\: the latest completed scan):_default' \
+&& ret=0
+;;
+(feeds)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(health)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--full-verify[Also re-hash every source of the active generation against its manifest (as \`signatures verify\`) and run the database quick_check. Cost grows with the size of the rule set and the database]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(stats)
+_arguments "${_arguments_options[@]}" : \
+'--days=[Only scans started in the last N days]:N:_default' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(paths)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__config_commands" \
+"*::: :->config" \
+&& ret=0
+
+    case $state in
+    (config)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-config-command-$line[1]:"
+        case $line[1] in
+            (validate)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(schema)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(db)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__db_commands" \
+"*::: :->db" \
+&& ret=0
+
+    case $state in
+    (db)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-db-command-$line[1]:"
+        case $line[1] in
+            (info)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--record[Also record the result in the state database (audit) and publish the metrics snapshot (\`imvscan_database_integrity_ok\`). Writes; never done for a damaged file]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(migrate)
+_arguments "${_arguments_options[@]}" : \
+'--lock-timeout=[Seconds to wait for running scan jobs before refusing (exit 3)]:SECONDS:_default' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--if-needed[Non-interactive and idempotent (package scripts)\: exit 0 without any change when no state database exists or it is already current]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(metrics)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__metrics_commands" \
+"*::: :->metrics" \
+&& ret=0
+
+    case $state in
+    (metrics)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-metrics-command-$line[1]:"
+        case $line[1] in
+            (show)
+_arguments "${_arguments_options[@]}" : \
+'--format=[Output format]:FORMAT:(prometheus openmetrics json)' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(publish)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(validate)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::file -- Prometheus text file to validate (default\: the published imvscan.prom):_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(feeds)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__feeds_commands" \
+"*::: :->feeds" \
+&& ret=0
+
+    case $state in
+    (feeds)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-feeds-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(import)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':provider -- Provider id (see `feeds list`); the provider must be eligible:_default' \
+':dir -- Directory holding the signature files to import:_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(signatures)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__signatures_commands" \
+"*::: :->signatures" \
+&& ret=0
+
+    case $state in
+    (signatures)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-signatures-command-$line[1]:"
+        case $line[1] in
+            (compile)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--no-activate[Publish the generation without activating it]' \
+'(--no-activate)--if-needed[Do nothing (exit 0) when the active generation already has the current provider snapshots (package scripts)]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(activate)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Generation id (see `signatures status`):_default' \
+&& ret=0
+;;
+(rollback)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::id -- Generation id (default\: the active generation):_default' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(rules)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__rules_commands" \
+"*::: :->rules" \
+&& ret=0
+
+    case $state in
+    (rules)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-rules-command-$line[1]:"
+        case $line[1] in
+            (coverage)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':dir -- Directory of signature files:_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(license)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_imvscan__subcmd__license_commands" \
+"*::: :->license" \
+&& ret=0
+
+    case $state in
+    (license)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:imvscan-license-command-$line[1]:"
+        case $line[1] in
+            (show)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_imvscan_commands] )) ||
+_imvscan_commands() {
+    local commands; commands=(
+'version:Version and build information' \
+'help:Help for one command, all commands (--all), or the machine-readable command tree (--json)' \
+'completion:Print a shell completion script (generated from the command tree)' \
+'scan:Scan files and directories (read-only, report-only\: nothing is modified, moved or deleted)' \
+'report:Persisted scan reports (all derived from the canonical scan report)' \
+'stats:Statistics over recorded scans and cumulative counters' \
+'status:Operational summary\: mode, paths, generation, last scans, database, metrics' \
+'doctor:Check the installation and environment (exit 0\: no check failed; 3\: a check failed)' \
+'paths:Show resolved application paths (JSON)' \
+'config:Configuration (layered, strict, versioned)' \
+'db:Operational state database' \
+'metrics:Metrics snapshot (Single Metrics Authority)' \
+'feeds:Feed registry (provider definitions, authorization, local import)' \
+'signatures:Signature generations' \
+'rules:Signature import diagnostics' \
+'license:Licence and entitlement information' \
+    )
+    _describe -t commands 'imvscan commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__completion_commands] )) ||
+_imvscan__subcmd__completion_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan completion commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__config_commands] )) ||
+_imvscan__subcmd__config_commands() {
+    local commands; commands=(
+'validate:Validate the configuration layers (JSON; exit 0\: valid; 3\: invalid)' \
+'show:Effective configuration with the origin of every key (JSON)' \
+'schema:Configuration schema reference (JSON)' \
+    )
+    _describe -t commands 'imvscan config commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__config__subcmd__schema_commands] )) ||
+_imvscan__subcmd__config__subcmd__schema_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan config schema commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__config__subcmd__show_commands] )) ||
+_imvscan__subcmd__config__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan config show commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__config__subcmd__validate_commands] )) ||
+_imvscan__subcmd__config__subcmd__validate_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan config validate commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__db_commands] )) ||
+_imvscan__subcmd__db_commands() {
+    local commands; commands=(
+'info:Schema version, size and record counts (JSON)' \
+'check:Integrity check of the state database (JSON; exit 0\: ok; 3\: problems found)' \
+'migrate:Migrate an older database schema to the current version (JSON)' \
+    )
+    _describe -t commands 'imvscan db commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__db__subcmd__check_commands] )) ||
+_imvscan__subcmd__db__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan db check commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__db__subcmd__info_commands] )) ||
+_imvscan__subcmd__db__subcmd__info_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan db info commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__db__subcmd__migrate_commands] )) ||
+_imvscan__subcmd__db__subcmd__migrate_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan db migrate commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__doctor_commands] )) ||
+_imvscan__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan doctor commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__feeds_commands] )) ||
+_imvscan__subcmd__feeds_commands() {
+    local commands; commands=(
+'list:List providers\: technical compatibility and authorization status (JSON)' \
+'import:Import signature files placed by the administrator as an immutable snapshot (JSON)' \
+    )
+    _describe -t commands 'imvscan feeds commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__feeds__subcmd__import_commands] )) ||
+_imvscan__subcmd__feeds__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan feeds import commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__feeds__subcmd__list_commands] )) ||
+_imvscan__subcmd__feeds__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan feeds list commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__help_commands] )) ||
+_imvscan__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan help commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__license_commands] )) ||
+_imvscan__subcmd__license_commands() {
+    local commands; commands=(
+'show:Product licence, signature-provider licence status and entitlements (JSON)' \
+    )
+    _describe -t commands 'imvscan license commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__license__subcmd__show_commands] )) ||
+_imvscan__subcmd__license__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan license show commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__metrics_commands] )) ||
+_imvscan__subcmd__metrics_commands() {
+    local commands; commands=(
+'show:Render the snapshot from the authoritative records' \
+'publish:Rebuild and publish the snapshot files atomically (JSON)' \
+'validate:Validate the metric registry and the published Prometheus file (JSON; exit 3 on errors)' \
+    )
+    _describe -t commands 'imvscan metrics commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__metrics__subcmd__publish_commands] )) ||
+_imvscan__subcmd__metrics__subcmd__publish_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan metrics publish commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__metrics__subcmd__show_commands] )) ||
+_imvscan__subcmd__metrics__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan metrics show commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__metrics__subcmd__validate_commands] )) ||
+_imvscan__subcmd__metrics__subcmd__validate_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan metrics validate commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__paths_commands] )) ||
+_imvscan__subcmd__paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan paths commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report_commands] )) ||
+_imvscan__subcmd__report_commands() {
+    local commands; commands=(
+'latest:Most recent scan report (summary)' \
+'list:Recorded scans, newest first' \
+'show:Full canonical report of one scan (JSON)' \
+'detections:Detections of a scan (default\: latest)' \
+'coverage:Coverage of a scan\: complete / partial / not scanned, with reasons (default\: latest)' \
+'performance:Performance of a scan\: time, throughput, memory, cache (default\: latest)' \
+'feeds:Signature feeds of the active generation\: providers, rules, exclusions' \
+'health:Operational health\: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)' \
+    )
+    _describe -t commands 'imvscan report commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__coverage_commands] )) ||
+_imvscan__subcmd__report__subcmd__coverage_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report coverage commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__detections_commands] )) ||
+_imvscan__subcmd__report__subcmd__detections_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report detections commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__feeds_commands] )) ||
+_imvscan__subcmd__report__subcmd__feeds_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report feeds commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__health_commands] )) ||
+_imvscan__subcmd__report__subcmd__health_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report health commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__latest_commands] )) ||
+_imvscan__subcmd__report__subcmd__latest_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report latest commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__list_commands] )) ||
+_imvscan__subcmd__report__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report list commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__performance_commands] )) ||
+_imvscan__subcmd__report__subcmd__performance_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report performance commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__show_commands] )) ||
+_imvscan__subcmd__report__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report show commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__rules_commands] )) ||
+_imvscan__subcmd__rules_commands() {
+    local commands; commands=(
+'coverage:Parse and compile a rules directory and print the coverage report (JSON; exit 2 if not reconciled)' \
+    )
+    _describe -t commands 'imvscan rules commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__rules__subcmd__coverage_commands] )) ||
+_imvscan__subcmd__rules__subcmd__coverage_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan rules coverage commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__scan_commands] )) ||
+_imvscan__subcmd__scan_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan scan commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures_commands] )) ||
+_imvscan__subcmd__signatures_commands() {
+    local commands; commands=(
+'compile:Compile a new generation from eligible providers and local rules (JSON)' \
+'activate:Activate (pin) an existing generation after verification and the memory-budget check (JSON)' \
+'rollback:Roll back to the newest earlier generation that verifies (JSON)' \
+'verify:Verify a generation'\''s digests (JSON)' \
+'status:Current generation and list of generations (JSON)' \
+'history:Generation history with coverage summary (JSON)' \
+    )
+    _describe -t commands 'imvscan signatures commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__activate_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__activate_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures activate commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__compile_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__compile_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures compile commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__history_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__history_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures history commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__rollback_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__rollback_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures rollback commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__status_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures status commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__signatures__subcmd__verify_commands] )) ||
+_imvscan__subcmd__signatures__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan signatures verify commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__stats_commands] )) ||
+_imvscan__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan stats commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__status_commands] )) ||
+_imvscan__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan status commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__version_commands] )) ||
+_imvscan__subcmd__version_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan version commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_imvscan" ]; then
+    _imvscan "$@"
+else
+    compdef _imvscan imvscan
+fi

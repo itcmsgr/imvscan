@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-detections:0.5",
+  "title": "imvscan report detections --json output",
+  "description": "JSON written to stdout by `imvscan report detections --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.5",
+  "type": "object",
+  "properties": {
+    "scan_id": {
+      "type": "string"
+    },
+    "result": {
+      "$ref": "#/$defs/result"
+    },
+    "verdict": {
+      "$ref": "#/$defs/verdict_text"
+    },
+    "file_coverage": {
+      "$ref": "#/$defs/file_coverage"
+    },
+    "files_detected": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "detections_by_provider": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "$ref": "#/$defs/coverage"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "coverage",
+          "findings"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "scan_id",
+    "result",
+    "verdict",
+    "file_coverage",
+    "files_detected",
+    "detections_by_provider",
+    "files"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "NOT_SCANNED",
+        "NOT_UNPACKED"
+      ]
+    },
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "hash",
+            "pattern",
+            "yara"
+          ]
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "rule_id",
+        "rule_name",
+        "source",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "verdict_text": {
+      "type": "string"
+    }
+  }
+}

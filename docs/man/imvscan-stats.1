@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-stats 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-stats \- Statistics over recorded scans and cumulative counters
+.SH SYNOPSIS
+\fBimvscan stats\fR [\fB\-\-days\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Statistics over recorded scans and cumulative counters
+.SH OPTIONS
+.TP
+\fB\-\-days\fR \fI<N>\fR [default: 30]
+Only scans started in the last N days
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

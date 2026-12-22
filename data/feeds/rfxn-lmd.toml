@@ -1,0 +1,40 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Package-owned provider definition for R-fx Networks LMD (shipped disabled; eligibility requires administrator authorization)
+# Implements: ADR-037, ADR-038
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — provider definition drafting from published provider documentation
+# =============================================================================
+[provider]
+id = "rfxn-lmd"
+name = "Linux Malware Detect (R-fx Networks)"
+category = "community"
+license_model = "free"
+url = "https://github.com/rfxn/linux-malware-detect"
+
+[acquisition]
+method = "local-import"
+enabled = false
+provider_tool = "maldet -u"
+
+[compatibility]
+formats = ["lmd_md5", "lmd_sha256", "lmd_hex", "lmd_csig", "yara", "hdb", "hsb", "ndb"]
+
+[policy]
+# Software is GPLv2; a licence for the signature data is not documented.
+authorization_required = true
+redistribution = false
+allow_local_compilation = false
+
+[retention]
+expiry_policy = "not-documented"

@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MPL-2.0
+// =============================================================================
+// iMVScan — Intelligent Malware & Virus Scanner
+// =============================================================================
+// SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+//
+// Purpose: Versioned configuration schema with five-level precedence, per-value origin and strict validation
+// Implements: ADR-020
+//
+// meta:type="module"
+// meta:owner="Antonios Voulvoulis / ITCMS"
+// meta:stability="DRAFT"
+// meta:privilege="unprivileged"
+// meta:mutates="none"
+//
+// Assisted-by: Claude Code (Anthropic) — configuration loader implementation and validation tests
+// Assisted-by: ChatGPT (OpenAI) — configuration precedence and secrets-by-reference design (HLD-AMD-001 §3)
+// =============================================================================
+//! Configuration: one versioned schema, deterministic precedence, strict validation
+//! (HLD-AMD-001 §3).
+//!
+//! Precedence: built-in defaults → package defaults (`/usr/share/imvscan/defaults/imvscan.toml`)
+//! → administrator file (`/etc/imvscan/imvscan.toml`) → `conf.d/*.toml` (lexicographic)
+//! → CLI arguments (only keys marked CLI-overridable). Every effective value records its
+//! origin. Unknown keys, wrong types and out-of-range values are errors (exit 3).
+//! Paths are never configurable here (PathResolver is the only path authority).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::platform::paths::Paths;
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+/// Effective configuration (all values present).
+#[derive(Debug, Clone, Serialize)]
+pub struct Config {
+    pub scan: ScanCfg,
+    pub state: StateCfg,
+    pub limits: LimitsCfg,
+    pub metrics: MetricsCfg,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanCfg {
+    pub workers: usize,
+    pub max_body_size: usize,
+    pub yara_timeout_s: u64,
+    pub cross_mounts: bool,
+    /// Default scan roots when `scan` is given no paths (administrator-approved).
+    pub roots: Vec<String>,
+    pub incremental: bool,
+    /// Sparse-file hole budget: hole zeros hashed per file <= base + factor x data bytes read.
+    /// `unlimited` disables the budget.
+    pub sparse_hole_base: ByteLimit,
+    pub sparse_hole_factor: u64,
+}
+
+/// A byte count, or `unlimited` (written as the string `"unlimited"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteLimit {
+    Bytes(u64),
+    Unlimited,
+}
+
+impl ByteLimit {
+    /// The byte count, or None when unlimited.
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            ByteLimit::Bytes(b) => Some(b),
+            ByteLimit::Unlimited => None,
+        }
+    }
+}
+
+impl std::str::FromStr for ByteLimit {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s == "unlimited" {
+            return Ok(ByteLimit::Unlimited);
+        }
+        s.parse::<u64>().map(ByteLimit::Bytes).map_err(|_| format!("'{s}' is neither a byte count nor 'unlimited'"))
+    }
+}
+
+impl Serialize for ByteLimit {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ByteLimit::Bytes(b) => s.serialize_u64(*b),
+            ByteLimit::Unlimited => s.serialize_str("unlimited"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ByteLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            N(u64),
+            S(String),
+        }
+        match Raw::deserialize(d) {
+            Ok(Raw::N(n)) => Ok(ByteLimit::Bytes(n)),
+            Ok(Raw::S(s)) if s == "unlimited" => Ok(ByteLimit::Unlimited),
+            _ => Err(serde::de::Error::custom("expected a non-negative byte count or \"unlimited\"")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StateCfg {
+    pub enabled: bool,
+    /// Scan records and persisted reports older than this are removed (counters are kept).
+    pub retention_days: u32,
+    /// Upper bound on retained scan records / reports.
+    pub max_reports: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LimitsCfg {
+    /// Activation refuses a generation whose measured load RSS exceeds this (0 = no limit).
+    pub memory_budget_mib: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MetricsCfg {
+    pub enabled: bool,
+    pub prometheus: bool,
+    pub json: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            scan: ScanCfg {
+                workers: 2,
+                max_body_size: 8 * 1024 * 1024,
+                yara_timeout_s: 30,
+                cross_mounts: false,
+                roots: Vec::new(),
+                incremental: true,
+                sparse_hole_base: ByteLimit::Bytes(crate::filesystem::reader::HoleBudget::DEFAULT_BASE),
+                sparse_hole_factor: crate::filesystem::reader::HoleBudget::DEFAULT_FACTOR,
+            },
+            state: StateCfg { enabled: true, retention_days: 90, max_reports: 1000 },
+            limits: LimitsCfg { memory_budget_mib: 0 },
+            metrics: MetricsCfg { enabled: true, prometheus: true, json: true },
+        }
+    }
+}
+
+// ── one layer (every key optional, unknown keys rejected) ──
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    schema_version: Option<u32>,
+    scan: Option<ScanLayer>,
+    state: Option<StateLayer>,
+    limits: Option<LimitsLayer>,
+    metrics: Option<MetricsLayer>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanLayer {
+    workers: Option<usize>,
+    max_body_size: Option<usize>,
+    yara_timeout_s: Option<u64>,
+    cross_mounts: Option<bool>,
+    roots: Option<Vec<String>>,
+    incremental: Option<bool>,
+    sparse_hole_base: Option<ByteLimit>,
+    sparse_hole_factor: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateLayer {
+    enabled: Option<bool>,
+    retention_days: Option<u32>,
+    max_reports: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsLayer {
+    memory_budget_mib: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetricsLayer {
+    enabled: Option<bool>,
+    prometheus: Option<bool>,
+    json: Option<bool>,
+}
+
+/// CLI overrides (only CLI-overridable keys).
+#[derive(Debug, Default, Clone)]
+pub struct CliOverrides {
+    pub workers: Option<usize>,
+    pub max_body_size: Option<usize>,
+    pub yara_timeout_s: Option<u64>,
+    pub cross_mounts: Option<bool>,
+    pub incremental: Option<bool>,
+    pub sparse_hole_base: Option<ByteLimit>,
+    pub sparse_hole_factor: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Effective configuration with the origin of every value.
+#[derive(Debug, Clone, Serialize)]
+pub struct Loaded {
+    pub schema_version: u32,
+    pub config: Config,
+    /// key (`section.name`) → origin (`default`, a file path, or `cli`).
+    pub origin: BTreeMap<String, String>,
+    pub files: Vec<String>,
+    /// Ignored fragments (editor backups, package-manager leftovers) — reported, never silent.
+    pub notices: Vec<String>,
+}
+
+fn is_backup(name: &str) -> bool {
+    name.ends_with('~') || name.contains(".dpkg-") || name.ends_with(".rpmnew") || name.ends_with(".rpmsave") || name.starts_with('.')
+}
+
+/// Upper bound of `scan.sparse_hole_factor`.
+const MAX_HOLE_FACTOR: u64 = 1_000_000;
+
+fn range<T: PartialOrd + std::fmt::Display + Copy>(key: &str, v: T, lo: T, hi: T, src: &str) -> Result<T, ConfigError> {
+    if v < lo || v > hi {
+        return Err(ConfigError(format!("{src}: {key} = {v} is out of range [{lo}, {hi}]")));
+    }
+    Ok(v)
+}
+
+impl Loaded {
+    fn set<T>(&mut self, key: &str, slot: impl FnOnce(&mut Config) -> &mut T, v: Option<T>, src: &str) {
+        if let Some(v) = v {
+            *slot(&mut self.config) = v;
+            self.origin.insert(key.into(), src.into());
+        }
+    }
+
+    fn apply(&mut self, l: Layer, src: &str) -> Result<(), ConfigError> {
+        if let Some(v) = l.schema_version
+            && v != CONFIG_SCHEMA_VERSION
+        {
+            return Err(ConfigError(format!("{src}: schema_version {v} is not supported (expected {CONFIG_SCHEMA_VERSION})")));
+        }
+        if let Some(s) = l.scan {
+            let w = s.workers.map(|v| range("scan.workers", v, 1, 256, src)).transpose()?;
+            let mb = s.max_body_size.map(|v| range("scan.max_body_size", v, 1, 1 << 30, src)).transpose()?;
+            let yt = s.yara_timeout_s.map(|v| range("scan.yara_timeout_s", v, 1, 3600, src)).transpose()?;
+            let hf = s.sparse_hole_factor.map(|v| range("scan.sparse_hole_factor", v, 0, MAX_HOLE_FACTOR, src)).transpose()?;
+            if let Some(r) = &s.roots
+                && let Some(bad) = r.iter().find(|p| !Path::new(p).is_absolute())
+            {
+                return Err(ConfigError(format!("{src}: scan.roots entry '{bad}' must be an absolute path")));
+            }
+            self.set("scan.workers", |c| &mut c.scan.workers, w, src);
+            self.set("scan.max_body_size", |c| &mut c.scan.max_body_size, mb, src);
+            self.set("scan.yara_timeout_s", |c| &mut c.scan.yara_timeout_s, yt, src);
+            self.set("scan.cross_mounts", |c| &mut c.scan.cross_mounts, s.cross_mounts, src);
+            self.set("scan.roots", |c| &mut c.scan.roots, s.roots, src);
+            self.set("scan.incremental", |c| &mut c.scan.incremental, s.incremental, src);
+            self.set("scan.sparse_hole_base", |c| &mut c.scan.sparse_hole_base, s.sparse_hole_base, src);
+            self.set("scan.sparse_hole_factor", |c| &mut c.scan.sparse_hole_factor, hf, src);
+        }
+        if let Some(s) = l.state {
+            let rd = s.retention_days.map(|v| range("state.retention_days", v, 1, 3650, src)).transpose()?;
+            let mr = s.max_reports.map(|v| range("state.max_reports", v, 1, 1_000_000, src)).transpose()?;
+            self.set("state.enabled", |c| &mut c.state.enabled, s.enabled, src);
+            self.set("state.retention_days", |c| &mut c.state.retention_days, rd, src);
+            self.set("state.max_reports", |c| &mut c.state.max_reports, mr, src);
+        }
+        if let Some(s) = l.limits {
+            let m = s.memory_budget_mib.map(|v| range("limits.memory_budget_mib", v, 0, 1 << 20, src)).transpose()?;
+            self.set("limits.memory_budget_mib", |c| &mut c.limits.memory_budget_mib, m, src);
+        }
+        if let Some(s) = l.metrics {
+            self.set("metrics.enabled", |c| &mut c.metrics.enabled, s.enabled, src);
+            self.set("metrics.prometheus", |c| &mut c.metrics.prometheus, s.prometheus, src);
+            self.set("metrics.json", |c| &mut c.metrics.json, s.json, src);
+        }
+        Ok(())
+    }
+
+    fn apply_file(&mut self, p: &Path) -> Result<(), ConfigError> {
+        let s = match std::fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(ConfigError(format!("{}: {e}", p.display()))),
+        };
+        let l: Layer = toml::from_str(&s).map_err(|e| ConfigError(format!("{}: {}", p.display(), e.message())))?;
+        let src = p.display().to_string();
+        self.apply(l, &src)?;
+        self.files.push(src);
+        Ok(())
+    }
+
+    /// Load the layered configuration, then apply CLI overrides.
+    pub fn load(paths: &Paths, cli: &CliOverrides) -> Result<Loaded, ConfigError> {
+        Self::load_inner(Some(paths), cli)
+    }
+
+    /// Built-in defaults plus CLI overrides only (development scans without resolvable paths).
+    pub fn defaults_with(cli: &CliOverrides) -> Result<Loaded, ConfigError> {
+        Self::load_inner(None, cli)
+    }
+
+    fn load_inner(paths: Option<&Paths>, cli: &CliOverrides) -> Result<Loaded, ConfigError> {
+        let mut l = Loaded {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            config: Config::default(),
+            origin: BTreeMap::new(),
+            files: Vec::new(),
+            notices: Vec::new(),
+        };
+        let d = serde_json::to_value(&l.config).expect("serialize defaults");
+        for (sec, v) in d.as_object().unwrap() {
+            for k in v.as_object().unwrap().keys() {
+                l.origin.insert(format!("{sec}.{k}"), "default".into());
+            }
+        }
+        let Some(paths) = paths else {
+            return l.apply_cli(cli);
+        };
+        l.apply_file(&paths.defaults_file)?;
+        l.apply_file(&paths.config_file)?;
+        let mut frags: Vec<PathBuf> = match std::fs::read_dir(&paths.conf_d) {
+            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(ConfigError(format!("{}: {e}", paths.conf_d.display()))),
+        };
+        frags.sort();
+        for f in frags {
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if is_backup(&name) || !name.ends_with(".toml") {
+                l.notices.push(format!("ignored configuration fragment {}", f.display()));
+                continue;
+            }
+            l.apply_file(&f)?;
+        }
+        l.apply_cli(cli)
+    }
+
+    fn apply_cli(mut self, cli: &CliOverrides) -> Result<Loaded, ConfigError> {
+        let l = &mut self;
+        let w = cli.workers.map(|v| range("scan.workers", v, 1, 256, "cli")).transpose()?;
+        let mb = cli.max_body_size.map(|v| range("scan.max_body_size", v, 1, 1 << 30, "cli")).transpose()?;
+        let yt = cli.yara_timeout_s.map(|v| range("scan.yara_timeout_s", v, 1, 3600, "cli")).transpose()?;
+        let hf = cli.sparse_hole_factor.map(|v| range("scan.sparse_hole_factor", v, 0, MAX_HOLE_FACTOR, "cli")).transpose()?;
+        l.set("scan.workers", |c| &mut c.scan.workers, w, "cli");
+        l.set("scan.max_body_size", |c| &mut c.scan.max_body_size, mb, "cli");
+        l.set("scan.yara_timeout_s", |c| &mut c.scan.yara_timeout_s, yt, "cli");
+        l.set("scan.cross_mounts", |c| &mut c.scan.cross_mounts, cli.cross_mounts, "cli");
+        l.set("scan.incremental", |c| &mut c.scan.incremental, cli.incremental, "cli");
+        l.set("scan.sparse_hole_base", |c| &mut c.scan.sparse_hole_base, cli.sparse_hole_base, "cli");
+        l.set("scan.sparse_hole_factor", |c| &mut c.scan.sparse_hole_factor, hf, "cli");
+        Ok(self)
+    }
+}
+
+/// Machine-readable schema reference (source for generated configuration documentation).
+pub fn schema() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": CONFIG_SCHEMA_VERSION,
+        "precedence": ["default", "package defaults file", "administrator file", "conf.d/*.toml (lexicographic)", "cli (marked keys only)"],
+        "keys": [
+            {"key": "scan.workers", "type": "integer", "range": [1, 256], "default": 2, "cli": "--workers"},
+            {"key": "scan.max_body_size", "type": "integer (bytes)", "range": [1, 1073741824], "default": 8388608, "cli": "--max-body-size"},
+            {"key": "scan.yara_timeout_s", "type": "integer (seconds)", "range": [1, 3600], "default": 30, "cli": "--yara-timeout"},
+            {"key": "scan.cross_mounts", "type": "bool", "default": false, "cli": "--cross-mounts"},
+            {"key": "scan.roots", "type": "array of absolute paths", "default": [], "cli": null},
+            {"key": "scan.incremental", "type": "bool", "default": true, "cli": "--full (disables for one run)"},
+            {"key": "scan.sparse_hole_base", "type": "integer (bytes) or \"unlimited\" (no hole budget)", "default": 1073741824, "cli": "--sparse-hole-base"},
+            {"key": "scan.sparse_hole_factor", "type": "integer (hole bytes allowed per data byte read)", "range": [0, MAX_HOLE_FACTOR], "default": 4, "cli": "--sparse-hole-factor"},
+            {"key": "state.enabled", "type": "bool", "default": true, "cli": null},
+            {"key": "state.retention_days", "type": "integer (days)", "range": [1, 3650], "default": 90, "cli": null},
+            {"key": "state.max_reports", "type": "integer", "range": [1, 1000000], "default": 1000, "cli": null},
+            {"key": "limits.memory_budget_mib", "type": "integer (MiB, 0 = no limit)", "range": [0, 1048576], "default": 0, "cli": null},
+            {"key": "metrics.enabled", "type": "bool", "default": true, "cli": null},
+            {"key": "metrics.prometheus", "type": "bool", "default": true, "cli": null},
+            {"key": "metrics.json", "type": "bool", "default": true, "cli": null},
+        ]
+    })
+}

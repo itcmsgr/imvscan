@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-db-check 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-db\-check \- Integrity check of the state database (JSON; exit 0: ok; 3: problems found)
+.SH SYNOPSIS
+\fBimvscan db check\fR [\fB\-\-record\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Integrity check of the state database (JSON; exit 0: ok; 3: problems found).
+.PP
+Read\-only: the database, its write\-ahead log and shared\-memory index are not modified.
+.SH OPTIONS
+.TP
+\fB\-\-record\fR
+Also record the result in the state database (audit) and publish the metrics snapshot (`imvscan_database_integrity_ok`). Writes; never done for a damaged file
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "IMPLEMENTATION STATUS"
+implemented (P2)

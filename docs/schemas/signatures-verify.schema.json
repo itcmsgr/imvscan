@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:signatures-verify:2",
+  "title": "imvscan signatures verify output",
+  "description": "JSON written to stdout by `imvscan signatures verify`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "generation": {
+      "type": "string"
+    },
+    "verified": {
+      "const": true
+    },
+    "sources": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "generation",
+    "verified",
+    "sources"
+  ],
+  "additionalProperties": false
+}

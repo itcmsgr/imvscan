@@ -1,0 +1,91 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan \- iMVScan — Intelligent Malware & Virus Scanner (prototype, read\-only, report\-only)
+.SH SYNOPSIS
+\fBimvscan\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+iMVScan — Intelligent Malware & Virus Scanner (prototype, read\-only, report\-only)
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+imvscan\-version(1)
+Version and build information
+.TP
+imvscan\-help(1)
+Help for one command, all commands (\-\-all), or the machine\-readable command tree (\-\-json)
+.TP
+imvscan\-completion(1)
+Print a shell completion script (generated from the command tree)
+.TP
+imvscan\-scan(1)
+Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted)
+.TP
+imvscan\-report(1)
+Persisted scan reports (all derived from the canonical scan report)
+.TP
+imvscan\-stats(1)
+Statistics over recorded scans and cumulative counters
+.TP
+imvscan\-status(1)
+Operational summary: mode, paths, generation, last scans, database, metrics
+.TP
+imvscan\-doctor(1)
+Check the installation and environment (exit 0: no check failed; 3: a check failed)
+.TP
+imvscan\-paths(1)
+Show resolved application paths (JSON)
+.TP
+imvscan\-config(1)
+Configuration (layered, strict, versioned)
+.TP
+imvscan\-db(1)
+Operational state database
+.TP
+imvscan\-metrics(1)
+Metrics snapshot (Single Metrics Authority)
+.TP
+imvscan\-feeds(1)
+Feed registry (provider definitions, authorization, local import)
+.TP
+imvscan\-signatures(1)
+Signature generations
+.TP
+imvscan\-rules(1)
+Signature import diagnostics
+.TP
+imvscan\-license(1)
+Licence and entitlement information
+.SH VERSION
+v0.1.0
+.SH "EXIT STATUS"
+.TP
+\fB0\fR COMPLETE_NO_MATCH
+Scan: no rule matched and no file of the scanned scope was left incomplete. Policy exclusions (other mounts, symlinks below a root, non\-regular files), containers whose members were not unpacked and received rules that were not executed (unsupported or invalid) do not change this code; they are counted in the report (`scope_coverage`, `detection_coverage`, `rule_coverage`) and named on its result line. Any other command: success.
+.TP
+\fB1\fR DETECTED
+Scan: at least one rule matched. Takes precedence over 2 and 4: detections are reported even when coverage is incomplete or when the result could not be persisted (the persistence failure is then reported separately on stderr as `OPERATIONAL FAILURE`).
+.TP
+\fB2\fR INCOMPLETE
+Scan: no rule matched but at least one file was not fully scanned (unreadable, vanished or changed, size limit, work budget; a container that was not unpacked does not count), or the scan was interrupted (SIGINT/SIGTERM) before it reached every file; this is NOT a clean result. The reasons are counted per reason in `counts.incomplete_by_reason`; for routine, stable reasons monitor the per\-reason change (`report health`, `imvscan_last_scan_incomplete_increase`) rather than this code alone. Also `rules coverage` when the rule accounting does not reconcile.
+.TP
+\fB3\fR CONFIG
+Configuration, argument or prerequisite error (e.g. the state database has a newer schema than this build, a schema migration was refused because a scan job is still running, there is no active signature generation, or the rule set has no executable rule); no scan result was produced and nothing was changed. Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed), `metrics validate` (errors).
+.TP
+\fB4\fR INTERNAL
+Internal or operational I/O failure (a defect, or e.g. the state database or report could not be written, or a schema migration failed and was rolled back: not enough free space, backup or validation failure; the message names the kept backup). Nothing is recorded as complete; the failure is reported on stderr as `OPERATIONAL FAILURE` or `INTERNAL FAILURE`. Also `help \-\-json` when a command has no status declaration.
+.SH "SEE ALSO"
+\fBimvscan\-version\fR(1), \fBimvscan\-help\fR(1), \fBimvscan\-completion\fR(1), \fBimvscan\-scan\fR(1), \fBimvscan\-report\fR(1), \fBimvscan\-stats\fR(1), \fBimvscan\-status\fR(1), \fBimvscan\-doctor\fR(1), \fBimvscan\-paths\fR(1), \fBimvscan\-config\fR(1), \fBimvscan\-db\fR(1), \fBimvscan\-metrics\fR(1), \fBimvscan\-feeds\fR(1), \fBimvscan\-signatures\fR(1), \fBimvscan\-rules\fR(1), \fBimvscan\-license\fR(1)

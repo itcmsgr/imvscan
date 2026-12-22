@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:config-validate:1",
+  "title": "imvscan config validate output",
+  "description": "JSON written to stdout by `imvscan config validate`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "1",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "const": true
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "valid",
+        "schema_version",
+        "files",
+        "notices"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "const": false
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "valid",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

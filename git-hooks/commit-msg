@@ -1,0 +1,22 @@
+#!/bin/sh
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Commit-msg hook running the attribution checks locally
+# Implements: ADR-052
+#
+# meta:type="ci-gate"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — hook implementation
+# =============================================================================
+# Installed by make hooks.
+# shell-rules: no errexit, one exec and nothing after it
+# Same rules as CI: scripts/ci/check-attribution.sh (ADR-052).
+exec "$(git rev-parse --show-toplevel)/scripts/ci/check-attribution.sh" --message "$1"

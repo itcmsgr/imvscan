@@ -1,0 +1,42 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Installed configuration template (/etc/imvscan/imvscan.toml): schema version only, every setting commented
+# Implements: ADR-020
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+#
+# Assisted-by: Claude Code (Anthropic) — packaged configuration template
+# =============================================================================
+# Administrator configuration. This file is a package configuration file: your edits survive
+# upgrades; a changed template is installed next to it as imvscan.toml.dpkg-dist (DEB) or
+# imvscan.toml.rpmnew (RPM). Prefer fragments in conf.d/*.toml, which no package operation ever
+# touches. Reference: `imvscan config schema`, /usr/share/doc/imvscan/reference/config.md.
+# Nothing is scheduled or enabled by installing iMVScan.
+schema_version = 1
+
+# [scan]
+# workers = 2
+# max_body_size = 8388608
+# yara_timeout_s = 30
+# cross_mounts = false
+# incremental = true
+# roots = []
+
+# [state]
+# enabled = true
+# retention_days = 90
+# max_reports = 1000
+
+# [limits]
+# memory_budget_mib = 0
+
+# [metrics]
+# enabled = true
+# prometheus = true
+# json = true

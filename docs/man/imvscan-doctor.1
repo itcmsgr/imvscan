@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-doctor 1  "imvscan 0.1.0" "iMVScan Manual"
+.SH NAME
+imvscan\-doctor \- Check the installation and environment (exit 0: no check failed; 3: a check failed)
+.SH SYNOPSIS
+\fBimvscan doctor\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Check the installation and environment (exit 0: no check failed; 3: a check failed).
+.PP
+Strictly read\-only: nothing is created or written. Directory writability is checked from metadata and access rights (no write probe); a missing directory is reported.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "IMPLEMENTATION STATUS"
+partial (P2 (environment and state checks; install checks P4))

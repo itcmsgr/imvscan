@@ -1,0 +1,40 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Package-owned provider definition for Sanesecurity (shipped disabled; eligibility requires administrator authorization)
+# Implements: ADR-037, ADR-038
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — provider definition drafting from published provider documentation
+# =============================================================================
+[provider]
+id = "sanesecurity"
+name = "Sanesecurity"
+category = "community"
+license_model = "free"
+url = "https://sanesecurity.com"
+
+[acquisition]
+method = "local-import"
+enabled = false
+provider_tool = "rsync mirrors (Fangfrisch / clamav-unofficial-sigs)"
+
+[compatibility]
+formats = ["ndb", "ldb", "hdb", "hsb", "cdb", "ftm", "ign2", "yara"]
+
+[policy]
+# "No Signature copying, duplication or reproduction is permitted without the permission of the owners."
+authorization_required = true
+redistribution = false
+allow_local_compilation = false
+
+[retention]
+expiry_policy = "not-documented"

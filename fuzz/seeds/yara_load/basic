@@ -1,0 +1,2 @@
+rule seed_a { strings: $a = "eval(" condition: $a }
+rule seed_b { condition: filesize < 100 }

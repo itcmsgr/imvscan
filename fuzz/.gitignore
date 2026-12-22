@@ -1,0 +1,6 @@
+# libFuzzer working state is never committed; seeds/ is the small committed seed corpus.
+/corpus/
+/artifacts/
+/coverage/
+/work-local/
+/target/
