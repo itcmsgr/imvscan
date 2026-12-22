@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="344" viewBox="0 0 1280 344" role="img" aria-labelledby="title desc">
+<title id="title">iMVScan | Intelligent Malware &amp; Virus Scanner</title>
+<desc id="desc">Offline malware scanning for Linux. A scanning beam crosses three layers of files.</desc>
+<defs>
+<radialGradient id="bg" cx=".76" cy=".5" r=".68"><stop stop-color="#123b56"/><stop offset=".62" stop-color="#0b1c34"/><stop offset="1" stop-color="#091529"/></radialGradient>
+<linearGradient id="glass" x2="1" y2=".6"><stop stop-color="#3179a0"/><stop offset=".6" stop-color="#113255"/><stop offset="1" stop-color="#0b203f"/></linearGradient>
+<linearGradient id="beam" x2="0" y2="1"><stop stop-color="#38f6d5" stop-opacity="0"/><stop offset="1" stop-color="#38f6d5" stop-opacity=".45"/></linearGradient>
+<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.25" fill="#81c5ff" opacity=".23"/></pattern>
+<g id="file" stroke-linejoin="round">
+<path d="M0 0 L198 -89 351 -20 351 -10 153 79 0 10Z" fill="#091a32" stroke="#4397bb" stroke-width="2"/>
+<path d="M0 0 198 -89 309 -39 308 0 153 69Z" fill="url(#glass)" stroke="#77c2dd" stroke-width="2"/>
+<path d="M309 -39 265 -19 308 0Z" fill="#82c7ed" stroke="#77c2dd"/>
+<path d="M308 0 351 -20 309 -39Z" fill="#346b91" stroke="#77c2dd"/>
+<g transform="matrix(1 -.45 1 .45 49 1)" fill="#a5daea">
+<rect width="100" height="8" rx="4"/><rect y="20" width="144" height="6" rx="3" opacity=".72"/><rect y="36" width="122" height="6" rx="3" opacity=".65"/><rect y="52" width="145" height="6" rx="3" opacity=".55"/><rect y="68" width="81" height="6" rx="3" opacity=".48"/></g>
+</g></defs>
+<rect width="1280" height="344" rx="22" fill="url(#bg)"/>
+<rect x="630" y="12" width="630" height="320" rx="16" fill="url(#dots)"/>
+<g transform="translate(790 137)">
+<use href="#file" y="88" opacity=".55"/><use href="#file" y="44" opacity=".82"/><use href="#file"/>
+<path d="M-25 -53 376 -53V23L175 114 -25 23Z" fill="url(#beam)"/>
+<path d="M-25 23 175 114 376 23" fill="none" stroke="#25f5ce" stroke-width="13" opacity=".18"/>
+<path d="M-25 23 175 114 376 23" fill="none" stroke="#76ffe1" stroke-width="4"/>
+<g fill="#c1fff2"><circle cx="-25" cy="23" r="5"/><circle cx="376" cy="23" r="5"/><circle cx="175" cy="114" r="5"/></g>
+</g>
+<g font-family="Inter, Arial, sans-serif">
+<text x="64" y="67" font-weight="600" font-size="21" letter-spacing="4" fill="#6ef5d6">ITCMS  /  OPEN SOURCE</text>
+<text x="56" y="188" font-weight="800" font-size="122" letter-spacing="-6" fill="#f3f8ff">iMV<tspan fill="#52ebcb">Scan</tspan></text>
+<text x="63" y="247" font-size="33" font-weight="500" fill="#e1edff">Offline malware scanning for Linux</text>
+<text x="65" y="298" font-family="monospace" font-size="21" fill="#9db8d8">Read-only   ·   On demand   ·   Written in Rust</text>
+</g></svg>
