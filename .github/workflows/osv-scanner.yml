@@ -47,4 +47,4 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --max-time 120 -o "$RUNNER_TEMP/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
           echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/osv-scanner"
-          "$RUNNER_TEMP/osv-scanner" scan source --lockfile Cargo.lock --lockfile fuzz/Cargo.lock
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile Cargo.lock --lockfile fuzz/Cargo.lock --lockfile requirements.txt:scripts/ci/semgrep-requirements.txt
