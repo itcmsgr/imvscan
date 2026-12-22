@@ -43,14 +43,14 @@ p3-prototype = []
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 rustix = { version = "1.1", features = ["fs", "param", "process", "std"] }
 aho-corasick = "1.1"
-md-5 = "0.10"
-sha1 = "0.10"
-sha2 = "0.10"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
 yara-x = { version = "1.25", optional = true, default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "math-module"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 clap_complete = "4.6.12"
 # Man pages generated from the clap tree (`imvscan __generate`, ADR-043); pure Rust (roff).
 clap_mangen = "0.3.4"
