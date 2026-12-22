@@ -96,6 +96,13 @@ These projects depend on many more. We thank every author of the libraries liste
 | strace | The strace developers | Shows that the scanner only reads | BUILD AND TEST | See the project | <https://strace.io> |
 | Zig | Andrew Kelley, Zig Software Foundation and contributors | Linker for portable builds | BUILD AND TEST | MIT | <https://ziglang.org> |
 
+## Project team and AI engineering assistance
+
+Antonios Voulvoulis / ITCMS leads the project and has final responsibility for each release.
+ChatGPT (OpenAI) assisted with architecture, technical review, documentation and CI design.
+Claude / Claude Code (Anthropic) assisted with implementation, testing and packaging.
+See the [development policy](AI_ASSISTED_DEVELOPMENT.md) for the full contribution record.
+
 ## Something missing or wrong?
 
 If your work helped iMVScan and is not here, or an entry is wrong, please open an issue. We will correct it.

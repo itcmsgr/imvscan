@@ -6,7 +6,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS
 
 iMVScan is a security tool. Its value depends on two things: what it reports is true, and its limits are stated. The rules below protect that.
 
-The project is in a gated prototype phase. Scope is set by the project owner through recorded architecture decisions (the public identifiers are listed in `docs/IDS.md`). Before starting a feature or a change of behaviour, open an issue. Do not report security vulnerabilities in issues or pull requests; a private reporting channel will be published in `SECURITY.md` before the first public release.
+The project is in public Preview. Scope is set by the project owner through recorded architecture decisions (the public identifiers are listed in `docs/IDS.md`). Before starting a feature or a change of behaviour, open an issue. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## Build and test
 

@@ -4,13 +4,15 @@
 
 ## Report a vulnerability
 
-Please report it privately by e-mail to contact@itcms.gr. Do not open a public issue for it.
+Please report it privately. Do not open a public issue for it.
+
+- Preferred: [private GitHub report](https://github.com/itcmsgr/imvscan/security/advisories/new).
+- Fallback: contact@itcms.gr.
 
 Useful in a report: the version (`imvscan --version`), the distribution, what happens, and the smallest harmless
 example that shows it. Do not send live malware, customer files or passwords.
 
-We confirm the report, tell you what we found, and name you in the release notes if you wish. This is a small project,
-so we do not promise a fixed response time.
+We will acknowledge your report, investigate it and share our findings with you. If you would like public credit, tell us how you prefer to be named. Response times vary.
 
 ## Supported versions
 
@@ -23,6 +25,5 @@ iMVScan is a Preview. Only the latest published version receives security fixes.
 - Installation, reports or the state database expose data to other users or give them more rights.
 - A signature file from a provider can do more than describe a match.
 
-A missed malicious file or a false alarm of a detection rule is not a vulnerability. Report it as a normal issue, with
-the rule name and without the file itself. The known false alarms are listed in
+For routine false positives or missed detections, open an issue with the scanner version and rule name if available. Omit samples, private paths and host details. If you suspect a flaw in the scanner itself, use the private channel above. The known false alarms are listed in
 [docs/operations/DETECTION_RULES.md](docs/operations/DETECTION_RULES.md).

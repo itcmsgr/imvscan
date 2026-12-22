@@ -20,8 +20,7 @@ does not change, move or delete a scanned file.
 - **No network and no other programs during a scan.** Scanning works offline.
 - **Coverage is separate from the verdict.** The report says what was found and, separately, what was not examined. An
   incomplete scan is never shown as clean.
-- **Nothing is weakened silently.** A rule that iMVScan cannot evaluate with its full meaning is not run in a simpler
-  form. It is counted as unsupported.
+- **Unsupported rules.** If the engine cannot evaluate every condition in a rule, it skips the rule and reports it as unsupported.
 - **Fixed limits.** The size of a file that is read and the time for its rules are bounded, and a reached limit is visible in the report.
 
 ## Limits of the design

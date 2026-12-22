@@ -11,9 +11,9 @@ directory. It installs nothing, runs nothing and enables nothing.
 sha256sum -c SHA256SUMS --ignore-missing          # next to the archive
 tar -xzf imvscan-<version>-x86_64-linux-musl.tar.gz
 cd imvscan-<version>-x86_64-linux-musl
-./usr/bin/imvscan --root "$PWD" doctor            # or: export IMVSCAN_ROOT="$PWD"
 ./usr/bin/imvscan --root "$PWD" version --json
 ./usr/bin/imvscan --root "$PWD" scan --format human /path/to/scan
+./usr/bin/imvscan --root "$PWD" doctor
 ```
 
 Every application path resolves below the directory given with `--root` (or `IMVSCAN_ROOT`):
