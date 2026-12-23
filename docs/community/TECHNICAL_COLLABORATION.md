@@ -95,6 +95,7 @@ name of the rule, the SHA-256 of the file and a link to the official download ar
 | Subject | Where |
 |---|---|
 | Question, first contact, correction of a name | [Discussions](https://github.com/itcmsgr/imvscan/discussions) |
+| Private question, for example about the terms of a provider | contact@itcms.gr |
 | Rule collection, provider description or feature | [Idea form](https://github.com/itcmsgr/imvscan/issues/new?template=feature_request.yml) |
 | False positive | [False positive form](https://github.com/itcmsgr/imvscan/issues/new?template=false_positive.yml) |
 | Vulnerability in iMVScan | [Private report](https://github.com/itcmsgr/imvscan/security/advisories/new) |
