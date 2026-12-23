@@ -33,7 +33,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use imvscan::signatures::body::BodyBuilder;
+use imvscan::signatures::body::BodyBuilders;
 use imvscan::signatures::{Format, Source, SourceCoverage, ndb};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -88,10 +88,10 @@ fn body(full: &Path, delta: &Path, cdir: &Path, mib: usize) {
         let t = Instant::now();
         let text = std::fs::read(p).unwrap();
         let mut cov = SourceCoverage::new("bench", p, Format::Ndb);
-        let mut b = BodyBuilder::default();
+        let mut b = BodyBuilders::default();
         let mut meta = imvscan::signatures::RuleTable::default();
         ndb::parse_ndb(&text, &mut cov, &mut b, &mut meta, &mut |_, _, _| true);
-        let set = b.build().unwrap();
+        let set = b.raw.build().unwrap();
         let build_ms = t.elapsed().as_millis();
         let rss = (rss_kib() - r0) / 1024;
         let t = Instant::now();

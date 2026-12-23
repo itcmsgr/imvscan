@@ -162,7 +162,8 @@ pub struct DeltaBody {
 }
 
 pub fn delta_body(g: &Gen, ids: &[StableId]) -> DeltaBody {
-    let mut b = imvscan::signatures::body::BodyBuilder::default();
+    // The prototype compares raw-content rules only.
+    let mut b = imvscan::signatures::body::BodyBuilders::default();
     let mut meta = imvscan::signatures::RuleTable::default();
     let mut order = Vec::new();
     for fmt in [Format::Ndb, Format::LmdHex] {
@@ -179,11 +180,11 @@ pub fn delta_body(g: &Gen, ids: &[StableId]) -> DeltaBody {
         let mut keep = |_: usize, _: &[u8], _: &str| true;
         match fmt {
             Format::Ndb => ndb::parse_ndb(&buf, &mut cov, &mut b, &mut meta, &mut keep),
-            _ => ndb::parse_lmd_hex(&buf, &mut cov, &mut b, &mut meta, &mut keep),
+            _ => ndb::parse_lmd_hex(&buf, &mut cov, &mut b.raw, &mut meta, &mut keep),
         }
     }
     assert_eq!(meta.len(), order.len(), "every active line re-parses as exactly one rule");
-    DeltaBody { set: b.build().expect("delta build"), ids: order }
+    DeltaBody { set: b.raw.build().expect("delta build"), ids: order }
 }
 
 /// Raw YARA matches of `rules` on `data` (suppression NOT applied).
@@ -249,6 +250,9 @@ pub fn render(g: &Gen, st: &Stored) -> Vec<Finding> {
             rule_name: ident.clone(),
             source: s.clone(),
             provider: p.clone(),
+            author: None,
+            content_view: None,
+            rule_metadata: Default::default(),
         });
     }
     out.sort();
@@ -258,7 +262,16 @@ pub fn render(g: &Gen, st: &Stored) -> Vec<Finding> {
 
 fn fin(g: &Gen, e: Engine, i: u32) -> Finding {
     let m = g.rs.meta.get(i).expect("rule index of this generation");
-    Finding { engine: e, rule_id: m.rule_id, rule_name: m.name, source: m.source, provider: m.provider }
+    Finding {
+        engine: e,
+        rule_id: m.rule_id,
+        rule_name: m.name,
+        source: m.source,
+        provider: m.provider,
+        author: None,
+        content_view: None,
+        rule_metadata: Default::default(),
+    }
 }
 
 /// Derive the stored records under `new` from those under `old`, reading files only when needed.

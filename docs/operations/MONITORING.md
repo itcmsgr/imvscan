@@ -118,15 +118,20 @@ purpose. In JSON: `rule_coverage` and `summary.rules_not_executed`.
 **Signatures of a scan.** The report lists each provider in the generation it used with the
 imported snapshot (`revision`), the import time and the number of rules active of received
 (`signatures`, since report schema 0.5). A value that is not recorded is `null` in JSON and
-`unknown` in the human report. Administrator rules have no revision. The version number that a
-provider gives its own files is not recorded today.
+`unknown` in the human report. Administrator rules have no revision. `version` and
+`version_date` (since 0.6) are the upstream revision of rules that are part of the package; for
+imported rules they are null, because the import does not record the provider's version number.
+
+**Reading a report.** The plain summary, the fields of a detected file and the comparison with
+the previous scan are described in [REPORTS.md](REPORTS.md).
 
 **Incomplete versus not unpacked.** A file is *incomplete* (coverage PARTIAL, scan result
 INCOMPLETE, exit 2) only when a failure or truncation stopped its inspection, for example
 unreadable, changed during the scan, size limit, work budget or an unfinished hash. A
-recognised container whose members were not unpacked (gzip, zip, xz, bzip2, zstd, 7z, rar or
-tar) is a separate category. Its coverage is NOT_UNPACKED and the reason
-`container_not_unpacked` names the format. Its outer bytes were fully scanned, and it does not
+recognised container whose members were not unpacked (gzip, zip, xz, bzip2, zstd, 7z, rar,
+tar, ar including static libraries, cpio, deb and rpm packages, and ELF files with compressed
+sections, reported as `elf-compressed-sections`) is a separate category. Its coverage is
+NOT_UNPACKED and the reason `container_not_unpacked` names the format. Its outer bytes were fully scanned, and it does not
 change the result or the exit code. Every Linux system has thousands of these, such as
 compressed man pages, documentation, kernel modules and firmware. On one measured Ubuntu host
 about one in six files under /usr was in this category. So:
@@ -153,7 +158,7 @@ files incomplete and **whether that changed**.
 
 The reasons are a fixed set: `size_limit`, `changed_during_scan`, `permission_denied`
 (unreadable), `io_error`, `yara_timeout`, `match_budget`, `hash_incomplete`,
-`sparse_hole_budget`, `yara_error`. A file with several reasons counts under each. Not-unpacked
+`sparse_hole_budget`, `yara_error`, `content_incomplete`. A file with several reasons counts under each. Not-unpacked
 containers and policy exclusions are not incomplete and are not in this set. An interrupted
 scan is a job outcome (`imvscan_scan_jobs_total{outcome="interrupted"}`), not a file reason.
 

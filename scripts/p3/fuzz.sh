@@ -29,6 +29,7 @@
 # the summary lists execs, coverage (cov/ft) and artifact counts per target. Exit 1 if any
 # target produced an artifact.
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 TIME_S=${1:-600}
 JOBS=${2:-2}
@@ -41,6 +42,7 @@ TRIPLE=$(rustc +"$TC" -vV | sed -n 's/^host: //p')
 (cd fuzz && cargo +"$TC" fuzz build -O)
 BIN=${CARGO_TARGET_DIR:-fuzz/target}/$TRIPLE/release
 mkdir -p "$WORK/logs"
+rm -rf -- "$WORK/tmp"
 for t in $TARGETS; do
     mkdir -p "$WORK/corpus/$t" "$WORK/artifacts/$t" "$WORK/tmp/$t"
     TMPDIR="$WORK/tmp/$t" "$BIN/$t" "$WORK/corpus/$t" "fuzz/seeds/$t" \
@@ -49,6 +51,7 @@ for t in $TARGETS; do
         > "$WORK/logs/$t.log" 2>&1 &
 done
 wait
+rm -rf -- "$WORK/tmp"
 rc=0
 printf '%-14s %12s %8s %8s %8s %10s\n' target execs cov ft corpus artifacts
 for t in $TARGETS; do

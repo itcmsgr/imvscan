@@ -567,7 +567,7 @@ pub const PUBLISH_STATE_FILE: &str = ".publish-state.json";
 pub const LOCK_FILE: &str = ".lock";
 
 pub fn read_publish_state(paths: &Paths) -> Option<PublishState> {
-    let t = std::fs::read_to_string(paths.metrics.join(PUBLISH_STATE_FILE)).ok()?;
+    let t = crate::platform::read_regular_text(&paths.metrics.join(PUBLISH_STATE_FILE), true, 1 << 20).ok()?;
     serde_json::from_str(&t).ok()
 }
 

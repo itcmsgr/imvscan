@@ -20,17 +20,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Fx(PathBuf);
+struct Fx(PrivateDir);
 impl Fx {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p1-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
+        let r = PrivateDir::new(tag);
         fs::create_dir_all(r.join("rules")).unwrap();
         fs::create_dir_all(r.join("tree")).unwrap();
         Fx(r)
@@ -53,11 +53,6 @@ impl Fx {
     fn coverage(&self) -> Value {
         let o = Command::new(env!("CARGO_BIN_EXE_imvscan")).args(["rules", "coverage"]).arg(self.0.join("rules")).output().unwrap();
         serde_json::from_slice(&o.stdout).unwrap()
-    }
-}
-impl Drop for Fx {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

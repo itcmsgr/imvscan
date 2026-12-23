@@ -24,18 +24,17 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-res-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -78,12 +77,6 @@ impl Root {
     }
     fn reports(&self) -> usize {
         fs::read_dir(self.p("var/lib/imvscan/reports")).map(|d| d.count()).unwrap_or(0)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -162,7 +155,7 @@ fn random_bytes_database_never_prevents_detection() {
     let (c, v, e) = r.scan();
     assert_eq!(c, 4, "{e}");
     assert_eq!(v["result"], "COMPLETE_NO_MATCH", "{v}");
-    assert_eq!(v["exit_code"], 0, "the report's own result is unchanged");
+    assert_eq!(v["exit_code"], 4, "the report holds the exit code of the process");
     assert_state_unavailable(&v, &e, "not a database");
     assert_eq!(fs::read(r.db_path()).unwrap(), junk);
 

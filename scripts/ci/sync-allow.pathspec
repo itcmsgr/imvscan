@@ -27,7 +27,11 @@ examples/**/*.rs
 tests/**/*.rs
 # Package-owned definitions shipped with the binary
 data/**/*.toml
+data/signatures/bartblaze-yara/*
+data/signatures/eset-malware-ioc/*
+data/signatures/reversinglabs-yara/*
 data/signatures/signature-base/*
+data/signatures/stratosphere-yara/*
 # Tooling
 scripts/**/*.sh
 scripts/**/*.py

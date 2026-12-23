@@ -25,6 +25,7 @@
 # Fail-closed: the per-file hash manifest is built and validated first (every listed file hashed,
 # one well-formed line per file); only then is the digest computed. Any failure exits 2 with no id.
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 LC_ALL=C; export LC_ALL
 T=$(mktemp -d "${TMPDIR:-/tmp}/imvscan-tree.XXXXXX"); trap 'rm -rf "$T"' EXIT INT TERM

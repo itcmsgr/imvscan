@@ -21,6 +21,7 @@ source = "https://github.com/Neo23x0/signature-base"
 revision = "a64d7083c60480dac8771b5b8ed3f156c193d93c"
 revision_date = "2026-12-10T06:06:23Z"
 licence = "DRL-1.1"
+upstream_dir = "yara"
 licence_sha256 = "8a959b2413d0c83ca1b3ce9153076c649abf2e4bbfebbb493fb24c2074a1eb8a"
 rule_count = 875
 # Selection: web shells, and malware and backdoors for Linux. Not selected: rules for Windows only, rules

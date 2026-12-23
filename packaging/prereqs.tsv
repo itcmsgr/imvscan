@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 #
-# Purpose: The one record of every tool a packaging CI role needs, per package-manager family
+# Purpose: The one record of every tool a packaging CI role or the installer needs, per package-manager family
 # Assisted-by: Claude Code (Anthropic) — prerequisite record (installer installs what is recorded)
 # =============================================================================
 # Every tool a role needs is recorded here and installed automatically: ci-setup.sh installs the
@@ -12,6 +12,8 @@
 # (make workflow-check compares that step with this file). "-" records that the base image is
 # enough. A role run on a family without a row fails closed. The package's own runtime
 # dependencies are never listed: they come from the package metadata (Depends/Requires).
+# The installer rows are what packaging/install.sh installs on an operator's system; the script is
+# shipped alone and carries the same rows (make packaging-check compares them).
 # role	family	packages
 checkout	apt	tar gzip
 checkout	dnf	tar gzip
@@ -21,3 +23,6 @@ lifecycle	apt	-
 lifecycle	dnf	util-linux findutils diffutils gawk procps-ng
 lifecycle	zypper	util-linux findutils diffutils gawk procps
 lint-deb	apt	lintian
+installer	apt	coreutils grep sed
+installer	dnf	coreutils grep sed
+installer	zypper	coreutils grep sed

@@ -16,14 +16,25 @@
 # Assisted-by: Claude Code (Anthropic) — packaging workflow jobs and matrix
 # Assisted-by: Claude Code (Anthropic) — actions pinned to commit SHAs, RPM built twice and compared
 # Assisted-by: Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step
+# Assisted-by: Claude Code (Anthropic) — installer job in the distribution containers
+# Assisted-by: Claude Code (Anthropic) — upgrade from the published release, one image list
+# Assisted-by: Claude Code (Anthropic) — final build with the tested release files as artifact
 # =============================================================================
 # Packaging and installation-lifecycle tests: builds the experimental DEB, RPM and portable
 # artifacts from packaging/manifest.toml and runs the lifecycle suites in distribution
-# containers. No secrets; no publication: artifacts move between jobs of one run only, are
-# treated as public and retained for one day.
+# containers. No secrets and no release: artifacts move between jobs of one run and expire after
+# one day. Until then everyone who can read the repository can download them.
+# Started by hand with final=true, it builds the final version, runs the same tests on it, and only
+# after all of them passed keeps the tested files as the artifact release-files (30 days). To
+# publish them stays a manual act of the owner (packaging/README.md, "Final build").
 name: packaging
 on:
   workflow_dispatch:
+    inputs:
+      final:
+        description: "Build the final version instead of a release candidate and keep the tested release files"
+        type: boolean
+        default: false
   schedule:
     - cron: "17 3 * * 1"   # weekly, also runs the two-build reproducibility comparison
   pull_request:
@@ -39,6 +50,8 @@ jobs:
   build:
     name: packaging/build
     runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.images.outputs.list }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -54,14 +67,21 @@ jobs:
         run: make packaging-check
       - name: Build release artifacts and lifecycle-test variants
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: packaging/build.sh --build --out target/packages --final --test-variants
+        env:
+          KIND: ${{ inputs.final && '--final' || '--exp 1' }}
+        # KIND is one option or an option with its value, split on purpose.
+        run: packaging/build.sh --build --out target/packages $KIND --test-variants
       - name: Static artifact checks
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/static.sh --artifacts target/packages
       - name: Portable archive lifecycle (unprivileged)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/portable.sh --artifacts target/packages
-      - name: Hand the artifacts to the next jobs (one day)
+      - id: images
+        name: Container images for the lifecycle and upgrade jobs (packaging/tests/images.txt)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I -c 'import json; print("list=" + json.dumps([l.strip() for l in open("packaging/tests/images.txt") if l.strip() and l[0] != "#"]))' >> "$GITHUB_OUTPUT"
+      - name: Hand the artifacts to the next jobs (kept one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -98,20 +118,22 @@ jobs:
           packaging/rpm-build.sh target/packages/rpm-input target/packages
           for v in previous fail-preinst fail-postinst; do
             packaging/rpm-build.sh "target/packages/test/$v/rpm-input" "target/packages/test/$v"
+            packaging/sums.sh --variant "target/packages/test/$v"
           done
           packaging/sums.sh target/packages
+          packaging/downloads.sh check --complete target/packages
       - name: RPM built a second time from the same input, compared byte for byte
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           rm -rf target/rpm-repro && mkdir -p target/rpm-repro/a target/rpm-repro/tmp
-          cp target/packages/imvscan-*.rpm target/rpm-repro/a/
+          cp target/packages/imvscan-*.x86_64.rpm target/rpm-repro/a/
           sleep 2
           TMPDIR=$PWD/target/rpm-repro/tmp packaging/rpm-build.sh target/packages/rpm-input target/rpm-repro/b
           packaging/tests/repro.sh --compare target/rpm-repro/a target/rpm-repro/b
       - name: Static artifact checks including the RPM
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/static.sh --artifacts target/packages
-      - name: Hand the RPMs to the lifecycle jobs (one day)
+      - name: Hand the RPMs to the lifecycle jobs (kept one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -122,27 +144,12 @@ jobs:
 
   lifecycle:
     name: packaging/lifecycle (${{ matrix.image }})
-    needs: rpm
+    needs: [build, rpm]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        image:
-          - "ubuntu:22.04"
-          - "ubuntu:24.04"
-          - "ubuntu:26.04"
-          - "debian:12"
-          - "debian:13"
-          - "registry.access.redhat.com/ubi9/ubi:latest"
-          - "registry.access.redhat.com/ubi10/ubi:latest"
-          - "rockylinux:9"
-          - "rockylinux/rockylinux:10"
-          - "almalinux:9"
-          - "almalinux:10"
-          - "registry.suse.com/bci/bci-base:15.7"
-          - "registry.suse.com/bci/bci-base:16.0"
-          - "opensuse/leap:15.6"
-          - "opensuse/leap:16.0"
+        image: ${{ fromJSON(needs.build.outputs.images) }}
     container: ${{ matrix.image }}
     steps:
       - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
@@ -164,6 +171,91 @@ jobs:
       - name: Installation lifecycle (real package manager, root, disposable container)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/lifecycle.sh --artifacts target/packages
+
+  # The release that users have now, not a constructed one. The digests are fixed in published.tsv.
+  published:
+    name: packaging/published
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Download the published 0.1.0 packages and compare their SHA-256
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/upgrade-release.sh fetch target/published
+      - name: Hand them to the upgrade jobs (kept one day)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages-published
+          path: target/published
+          retention-days: 1
+          if-no-files-found: error
+
+  upgrade:
+    name: packaging/upgrade (${{ matrix.image }})
+    needs: [build, rpm, published]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.build.outputs.images) }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-published
+          path: target/published
+      - run: packaging/tests/ci-setup.sh lifecycle
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Upgrade from the published 0.1.0 (real package manager, root, disposable container)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/upgrade-release.sh run --published target/published --artifacts target/packages
+
+  installer:
+    name: packaging/installer (${{ matrix.image }})
+    needs: rpm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["rockylinux:9", "almalinux:10", "debian:12", "ubuntu:24.04", "opensuse/leap:15.6"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - run: packaging/tests/ci-setup.sh lifecycle
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Installer from the release files (real package manager, root, disposable container)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/installer.sh --artifacts target/packages --system
 
   diskfull:
     name: packaging/diskfull (${{ matrix.image }})
@@ -224,7 +316,7 @@ jobs:
       # restrictive modes on /etc/imvscan and its configuration are deliberate.
       - name: lintian
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: lintian --fail-on error --suppress-tags unstripped-binary-or-object,embedded-library,non-standard-dir-perm,non-standard-file-perm target/packages/*.deb
+        run: lintian --fail-on error --suppress-tags unstripped-binary-or-object,embedded-library,non-standard-dir-perm,non-standard-file-perm target/packages/imvscan_*_amd64.deb
 
   reproducibility:
     name: packaging/reproducibility
@@ -245,3 +337,34 @@ jobs:
       - name: Two builds of the same commit in different directories, compared byte for byte
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/repro.sh
+
+  release-files:
+    name: packaging/release-files
+    if: ${{ inputs.final }}
+    needs: [build, rpm, lifecycle, upgrade, installer, diskfull, lint-deb, reproducibility]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Collect exactly the tested release files, with MANIFEST.json and SHA256SUMS
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        # Refused files are deleted, so that the next step has nothing to keep and fails as well.
+        run: |
+          if packaging/release-files.py collect target/packages target/release-files --built-by "GitHub Actions run $GITHUB_RUN_ID" &&
+            packaging/downloads.sh check --complete target/release-files; then exit 0; fi
+          rm -rf target/release-files
+          exit 1
+      - name: Keep the release files (30 days)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: target/release-files
+          retention-days: 30
+          if-no-files-found: error

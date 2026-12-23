@@ -22,22 +22,22 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
+
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 const MARKER: &[u8] = b"IMVSCAN-SYNTHETIC-PATTERN-0001";
 const YARA_MARKER: &str = "IMVSCAN_SYNTHETIC_YARA_7f3a";
 
-static N: AtomicU32 = AtomicU32::new(0);
-
 struct Fx {
-    root: PathBuf,
+    root: PrivateDir,
 }
 impl Fx {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("imvscan-p0-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&root);
+        let root = PrivateDir::new(tag);
         fs::create_dir_all(root.join("rules")).unwrap();
         fs::create_dir_all(root.join("tree")).unwrap();
         Fx { root }
@@ -53,13 +53,6 @@ impl Fx {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, data).unwrap();
         p
-    }
-}
-impl Drop for Fx {
-    fn drop(&mut self) {
-        // restore permissions so cleanup works
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.root).status();
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

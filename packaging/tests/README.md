@@ -11,7 +11,12 @@ needs at least one PASS, no FAIL and nothing inconclusive (`lib.sh`, self-tested
 |---|---|---|
 | `static.sh --artifacts DIR` | nothing (dpkg-deb; rpm for the RPM part) | build host, CI build and rpm jobs |
 | `portable.sh --artifacts DIR` | nothing | build host, CI build job |
-| `lifecycle.sh --artifacts DIR` | root on a disposable system | CI containers: Rocky 9, Alma 10, Debian 12, Ubuntu 24.04, openSUSE Leap 15.6; lab VMs |
+| `lifecycle.sh --artifacts DIR` | root on a disposable system | CI containers: the fifteen images in `images.txt`; lab VMs |
+| `upgrade-release.sh run --published DIR --artifacts DIR` | root on a disposable system | CI containers, the same fifteen images. The older package is the published 0.1.0 (`fetch DIR` downloads it; the digests are fixed in `published.tsv`), with an unedited and with an edited `imvscan.toml` |
+| `fakeroot upgrade-release.sh run ... --root R` | fakeroot, dpkg (DEB only) | build host |
+| `installer.sh` | nothing | `make packaging-check` (build host, CI): apt, dnf and zypper as stub programs |
+| `fakeroot installer.sh --artifacts DIR --root R` | fakeroot, dpkg (DEB only) | build host |
+| `installer.sh --artifacts DIR --system` | root on a disposable system | CI containers: Rocky 9, Alma 10, Debian 12, Ubuntu 24.04, openSUSE Leap 15.6 |
 | `fakeroot lifecycle.sh --artifacts DIR --root R` | fakeroot, dpkg (DEB only) | build host (dpkg --root, chroot-less scripts; ownership NOT_EXECUTED) |
 | `diskfull.sh --artifacts DIR` | root + small `/var/lib/imvscan` file system | CI (docker `--tmpfs`), lab VMs (mounts its own tmpfs) |
 | `repro.sh` | cargo-zigbuild, zig | build host, CI weekly / on demand |
@@ -22,13 +27,14 @@ install (inventory = manifest, modes, owners, nothing enabled, truthful not-read
 environment (`env -i`), signature lifecycle with synthetic rules (compile, activate, verify,
 failed update, SIGKILL-interrupted update, rollback), reinstall (configuration, secrets, data,
 generations and history byte-identical; deleted package file restored), downgrade with the same
-schema, upgrade from the previous experimental build (conffile kept, new template beside it,
+schema, upgrade from the previous experimental build (its `imvscan.toml` kept, no question, nothing beside it,
 history unchanged), automatic migration (backup, refusal while the database is in use, failure visible, retry), downgrade over a newer
 schema (refused by the package and by the binary), failed upgrade in preinst and in postinst
-with recovery, active-job guard, remove, reinstall after remove, purge, explicit purge-data; a
+with recovery, active-job guard, remove, reinstall after remove, purge, explicit purge-data; the transition of `imvscan.toml` from a package
+that registers it to one that does not (edited, unedited and own file; upgrade, downgrade, remove, purge); a
 file shipped by the previous build and dropped by the release is removed on upgrade; the
 distribution front-end (apt-get, dnf, zypper; repositories disabled, dependencies resolved from
-the installed system) installs, upgrades unattended with an edited conffile and no --force-conf*
+the installed system) installs, upgrades unattended with an edited `imvscan.toml` and no --force-conf*
 option, keeps an immutable administrator file (PRECONDITION where chattr +i is not permitted),
 and removes.
 

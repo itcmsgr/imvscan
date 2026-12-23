@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="docs/assets/imvscan.svg" width="100%" alt="iMVScan — Intelligent Malware &amp; Virus Scanner. Offline malware scanning for Linux.">
+  <img src="https://raw.githubusercontent.com/itcmsgr/imvscan/main/docs/assets/imvscan.svg" width="100%" alt="iMVScan — Intelligent Malware &amp; Virus Scanner. Offline malware scanning for Linux.">
 </p>
 
 <h1 align="center">Malware and web shell scanner for Linux servers</h1>
 
 <p align="center">
-  <a href="https://github.com/itcmsgr/imvscan/releases/latest"><img alt="Version" src="https://img.shields.io/github/v/release/itcmsgr/imvscan?label=version&color=087c71"></a>
-  <a href="https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.1.0.md"><img alt="Status: Preview" src="https://img.shields.io/badge/status-Preview-d97706"></a>
+  <a href="#download-deb-rpm-portable"><img alt="Version" src="https://img.shields.io/github/v/release/itcmsgr/imvscan?label=version&color=087c71"></a>
+  <a href="https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md"><img alt="Status: Preview" src="https://img.shields.io/badge/status-Preview-d97706"></a>
   <a href="https://github.com/itcmsgr/imvscan/blob/main/LICENSE"><img alt="License: MPL 2.0" src="https://img.shields.io/badge/License-MPL%202.0-087c71"></a>
   <a href="https://github.com/itcmsgr/imvscan/blob/main/Cargo.toml"><img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024-374151?logo=rust"></a>
   <a href="#download-deb-rpm-portable"><img alt="Packages" src="https://img.shields.io/badge/packages-DEB%20%7C%20RPM%20%7C%20portable-245483"></a>
-  <a href="https://github.com/itcmsgr/imvscan/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/itcmsgr/imvscan/total?label=downloads"></a>
+  <a href="#download-deb-rpm-portable"><img alt="Downloads" src="https://img.shields.io/github/downloads/itcmsgr/imvscan/total?label=downloads"></a>
 </p>
 
 <p align="center">
@@ -30,14 +30,14 @@
 
 **iMVScan is an offline malware scanner for Linux web servers.** Run it from the command line on a website directory or a copy of a backup. It checks the files for PHP web shells, backdoors and other known malware with YARA rules. The report names each rule that matched, the author of the rule and the files that the scanner could not inspect.
 
-You can scan right after installation: 874 active rules from signature-base are included. No account, subscription or background service is needed. iMVScan is open source and written in Rust. It only reports: it does not change, delete or upload the files that it scans. You decide what to do with each match.
+You can scan right after installation: 905 active rules from five public sources are included. No account, subscription or background service is needed. iMVScan is open source and written in Rust. It only reports: it does not change, delete or upload the files that it scans. You decide what to do with each match.
 
 | Ready on the first scan | Your files stay local | You decide what to do |
 |---|---|---|
-| 874 active rules included. No account or subscription required. | Scans run offline, without a daemon or file uploads. | Review findings in the terminal or JSON. Scanned files stay untouched. |
+| 905 active rules included. No account or subscription required. | Scans run offline, without a daemon or file uploads. | Review findings in the terminal or JSON. Scanned files stay untouched. |
 
 > [!IMPORTANT]
-> **v0.1.0 Preview is for evaluation.** Review matches before taking action. Some legitimate WordPress plugins can trigger [known false positives](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/DETECTION_RULES.md).
+> **v0.2.0 Preview is for evaluation.** Review matches before taking action. Some legitimate WordPress plugins can trigger [known false positives](docs/operations/DETECTION_RULES.md).
 
 ## Download (DEB, RPM, portable)
 
@@ -45,36 +45,36 @@ One click downloads the package. The links always give the latest release for **
 
 | Distribution | Version | Package | Tested |
 |---|---|---|---|
-| Ubuntu | 26.04 LTS | [![Download DEB](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | in progress |
-| Ubuntu | 24.04 LTS | [![Download DEB](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
-| Ubuntu | 22.04 LTS | [![Download DEB](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | in progress |
-| Debian | 13 | [![Download DEB](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | in progress |
-| Debian | 12 | [![Download DEB](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
-| Red Hat Enterprise Linux | 10 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| Red Hat Enterprise Linux | 9 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| Rocky Linux | 10 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| Rocky Linux | 9 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
-| AlmaLinux | 10 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
-| AlmaLinux | 9 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| SUSE Linux Enterprise Server | 16.0 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| SUSE Linux Enterprise Server | 15 SP7 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| openSUSE Leap | 16.0 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | in progress |
-| openSUSE Leap | 15.6 | [![Download RPM](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
-| Other Linux x86_64 | kernel 5.14 or newer | [![Download portable](https://img.shields.io/badge/Download-portable-087c71)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-linux-x86_64.tar.gz) | no installation |
+| Ubuntu | 26.04 LTS | [![imvscan-amd64.deb](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
+| Ubuntu | 24.04 LTS | [![imvscan-amd64.deb](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
+| Ubuntu | 22.04 LTS | [![imvscan-amd64.deb](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
+| Debian | 13 | [![imvscan-amd64.deb](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
+| Debian | 12 | [![imvscan-amd64.deb](https://img.shields.io/badge/Download-DEB-a80030?logo=debian)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.deb) | yes |
+| Red Hat Enterprise Linux | 10 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| Red Hat Enterprise Linux | 9 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| Rocky Linux | 10 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| Rocky Linux | 9 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| AlmaLinux | 10 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| AlmaLinux | 9 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| SUSE Linux Enterprise Server | 16.0 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| SUSE Linux Enterprise Server | 15 SP7 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| openSUSE Leap | 16.0 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| openSUSE Leap | 15.6 | [![imvscan-x86_64.rpm](https://img.shields.io/badge/Download-RPM-245483)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm) | yes |
+| Other Linux x86_64 | kernel 5.14 or newer | [![imvscan-linux-x86_64.tar.gz](https://img.shields.io/badge/Download-portable-087c71)](https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-linux-x86_64.tar.gz) | runs without installation |
 
-"yes": installation, upgrade and removal were tested in a container of that distribution. "in progress": the packaged program starts and scans with the system libraries of that version, and the automatic installation tests are being added. iMVScan is under active development, see the [roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md).
+"yes": installation, upgrade and removal were tested in a container of that distribution. For Red Hat Enterprise Linux and SUSE Linux Enterprise Server these are the images that the vendor publishes (UBI and BCI). iMVScan is under active development, see the [roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md).
 
 **Check the download (recommended, before you install)**
 
 ```sh
-wget https://github.com/itcmsgr/imvscan/releases/latest/download/SHA256SUMS-latest
-sha256sum --check --ignore-missing SHA256SUMS-latest
+wget https://github.com/itcmsgr/imvscan/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 The file that you downloaded must show `OK`. The packages and the checksum list are not signed yet: the comparison finds
 a damaged download, but it does not prove who published it.
 
-[Release notes](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.1.0.md) · [Package tests in containers](https://github.com/itcmsgr/imvscan/blob/main/docs/compat/COMPATIBILITY_MATRIX.md) · [All releases](https://github.com/itcmsgr/imvscan/releases)
+[Release notes](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md) · [Package tests in containers](https://github.com/itcmsgr/imvscan/actions/workflows/packaging.yml) · [Compatibility](https://github.com/itcmsgr/imvscan/blob/main/docs/compat/COMPATIBILITY_MATRIX.md)
 
 ## Install on Debian, Ubuntu, RHEL, Rocky Linux, AlmaLinux and SUSE
 
@@ -166,11 +166,11 @@ Repeated scans can reuse results for unchanged files under the same rules. Use `
 
 ## YARA detection rules
 
-The Preview includes 875 rules in 35 files from [signature-base](https://github.com/Neo23x0/signature-base). One rule is suppressed because it matches legitimate administration code. Rule updates arrive with new packages.
+The Preview includes 906 rules in 66 files, from [signature-base](https://github.com/Neo23x0/signature-base), ReversingLabs, Stratosphere, ESET Research and bartblaze. Each source keeps its own licence and can be switched off alone. One rule is suppressed because it matches legitimate administration code. Rule updates arrive with new packages.
 
 You can add your own YARA rules or import supported files that you are authorized to use. Optional providers start disabled. This version cannot read ClamAV CVD or CLD databases or execute LDB logical signatures.
 
-[Rule authors and exceptions](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/DETECTION_RULES.md) · [Provider terms and BYOL](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md)
+[Rule authors and exceptions](docs/operations/DETECTION_RULES.md) · [Provider terms and BYOL](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md)
 
 ## Frequently asked questions
 
@@ -203,8 +203,8 @@ Do not attach malware or customer files: a SHA-256 digest is enough. See [Suppor
 
 | For | Guides |
 |---|---|
-| Administrators | [CLI](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/config.md) · [Monitoring](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/MONITORING.md) |
-| Security teams | [Report a vulnerability privately](https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md) · [Known limitations](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.1.0.md) · [License notices](https://github.com/itcmsgr/imvscan/blob/main/THIRD_PARTY_NOTICES.md) |
+| Administrators | [Installation](docs/operations/INSTALLATION.md) · [Reports](docs/operations/REPORTS.md) · [CLI](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/config.md) · [Monitoring](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/MONITORING.md) |
+| Security teams | [Report a vulnerability privately](https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md) · [Known limitations](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md) · [License notices](THIRD_PARTY_NOTICES.md) |
 | Contributors | [Contributing](https://github.com/itcmsgr/imvscan/blob/main/CONTRIBUTING.md) · [Local checks](https://github.com/itcmsgr/imvscan/blob/main/docs/development/VALIDATION.md) · [Header policy](https://github.com/itcmsgr/imvscan/blob/main/docs/development/HEADER_POLICY.md) |
 | Engineering | [Architecture](https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md) · [Roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md) · [Decision index](https://github.com/itcmsgr/imvscan/blob/main/docs/IDS.md) · [Actions](https://github.com/itcmsgr/imvscan/actions) |
 

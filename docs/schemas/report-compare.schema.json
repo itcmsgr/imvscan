@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:report-compare:0.6",
+  "title": "imvscan report compare --json output",
+  "description": "JSON written to stdout by `imvscan report compare --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "0.6",
+  "type": "object",
+  "properties": {
+    "scan_id": {
+      "type": "string"
+    },
+    "result": {
+      "$ref": "#/$defs/result"
+    },
+    "verdict": {
+      "$ref": "#/$defs/verdict_text"
+    },
+    "file_coverage": {
+      "$ref": "#/$defs/file_coverage"
+    },
+    "comparison": {
+      "$ref": "#/$defs/comparison"
+    }
+  },
+  "required": [
+    "scan_id",
+    "result",
+    "verdict",
+    "file_coverage",
+    "comparison"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "comparison": {
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "type": "string",
+          "enum": [
+            "PREVIOUS_SCAN",
+            "NO_BASELINE",
+            "PREVIOUS_REPORT_UNAVAILABLE"
+          ]
+        },
+        "previous_scan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "previous_completed_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "signatures_changed": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "engine_version_changed": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "new": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "path_lossy": {
+                            "const": true
+                          },
+                          "path_hex": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "not_checked",
+                              "container_not_unpacked",
+                              "normalized_view_missing",
+                              "not_known"
+                            ]
+                          },
+                          "previously_checked": {
+                            "type": "boolean"
+                          },
+                          "content_changed": {
+                            "type": "boolean"
+                          },
+                          "content_views": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "normalized_text",
+                                "normalized_html"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "omitted": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "files",
+                    "omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                "still_present": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "path_lossy": {
+                            "const": true
+                          },
+                          "path_hex": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "not_checked",
+                              "container_not_unpacked",
+                              "normalized_view_missing",
+                              "not_known"
+                            ]
+                          },
+                          "previously_checked": {
+                            "type": "boolean"
+                          },
+                          "content_changed": {
+                            "type": "boolean"
+                          },
+                          "content_views": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "normalized_text",
+                                "normalized_html"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "omitted": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "files",
+                    "omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                "gone": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "path_lossy": {
+                            "const": true
+                          },
+                          "path_hex": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "not_checked",
+                              "container_not_unpacked",
+                              "normalized_view_missing",
+                              "not_known"
+                            ]
+                          },
+                          "previously_checked": {
+                            "type": "boolean"
+                          },
+                          "content_changed": {
+                            "type": "boolean"
+                          },
+                          "content_views": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "normalized_text",
+                                "normalized_html"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "omitted": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "files",
+                    "omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                "not_verified": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "path_lossy": {
+                            "const": true
+                          },
+                          "path_hex": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "not_checked",
+                              "container_not_unpacked",
+                              "normalized_view_missing",
+                              "not_known"
+                            ]
+                          },
+                          "previously_checked": {
+                            "type": "boolean"
+                          },
+                          "content_changed": {
+                            "type": "boolean"
+                          },
+                          "content_views": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "normalized_text",
+                                "normalized_html"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "omitted": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "files",
+                    "omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                "exclusions_truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "signatures_changed",
+                "engine_version_changed",
+                "new",
+                "still_present",
+                "gone",
+                "not_verified",
+                "exclusions_truncated"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "baseline",
+        "previous_scan_id",
+        "previous_completed_at",
+        "changes"
+      ],
+      "additionalProperties": false
+    },
+    "file_coverage": {
+      "type": "string",
+      "enum": [
+        "COMPLETE",
+        "PARTIAL",
+        "UNKNOWN"
+      ]
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "COMPLETE_NO_MATCH",
+        "DETECTED",
+        "INCOMPLETE"
+      ]
+    },
+    "verdict_text": {
+      "type": "string"
+    }
+  }
+}

@@ -22,6 +22,7 @@
 # BIN is the imvscan binary (`imvscan __generate --list` / `imvscan __generate <path>`); the binary
 # only prints, this script owns the file writes. The four directories hold generated files only.
 set -euo pipefail
+unset CDPATH
 
 mode=${1:-}
 bin=${2:-}

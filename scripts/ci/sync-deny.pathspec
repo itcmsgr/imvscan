@@ -42,6 +42,10 @@ evidence/local/**
 **/*.bundle
 # Exceptions ("!" and an exact directory): rules with a licence that permits redistribution, part of the
 # packages. scripts/release/signature-bundle.py checks revision, digests, licence and author of each file.
+!data/signatures/bartblaze-yara/*.yar
+!data/signatures/eset-malware-ioc/*.yar
+!data/signatures/reversinglabs-yara/*.yara
 !data/signatures/signature-base/*.yar
 !data/signatures/signature-base/*.yara
 !data/signatures/signature-base/*.ign2
+!data/signatures/stratosphere-yara/*.yar

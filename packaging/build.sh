@@ -18,7 +18,7 @@
 # =============================================================================
 # Build the packages from packaging/manifest.toml:
 #   DEB (dpkg-deb), RPM input (spec + staged tree, built by packaging/rpm-build.sh in an EL
-#   container), portable tar.gz of the static musl binary, BUILD-PROVENANCE, SHA256SUMS.
+#   container), portable tar.gz of the static musl binary, install.sh, BUILD-PROVENANCE, SHA256SUMS.
 #
 #   packaging/build.sh [--out DIR] [--exp N | --final] [--build | --gnu-bin F --musl-bin F]
 #                      [--variant NAME --test-fail preinst|postinst --test-template-rev S]
@@ -34,6 +34,7 @@
 # Reproducibility: SOURCE_DATE_EPOCH (default: the HEAD commit time), sorted archives, root
 # owners, no wall-clock timestamps.
 set -eu
+unset CDPATH
 LC_ALL=C
 TZ=UTC
 export LC_ALL TZ
@@ -182,7 +183,10 @@ fi
 for t in deb portable; do cp "$work/stage-$t/meta/inventory.tsv" "$dest/inventory-$t.tsv"; done
 cp "$work/provenance-gnu" "$dest/BUILD-PROVENANCE-gnu.txt"
 cp "$work/provenance-musl" "$dest/BUILD-PROVENANCE-musl.txt"
-"$here/sums.sh" "$dest"
+# The installer for operators: the reviewed source file, unchanged.
+cp "$here/install.sh" "$dest/install.sh"
+chmod 0755 "$dest/install.sh"
+if [ -z "$variant" ]; then "$here/sums.sh" "$dest"; else "$here/sums.sh" --variant "$dest"; fi
 if [ "$variants" -eq 1 ]; then
     mkdir -p "$out/keep"
     cp "$work/bin/imvscan-gnu" "$out/keep/gnu"

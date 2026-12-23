@@ -34,8 +34,11 @@
 #     transaction, validation). A refused or failed migration
 #     never fails the package transaction: it is printed here, and the older schema stays
 #     visible (pending or failed) in status, doctor, report health and metrics;
-#   * remove keeps /etc/imvscan and /var/lib/imvscan; a DEB purge removes the conffiles and the
-#     empty administrator directories and keeps operational data (explicit purge-data helper).
+#   * no package ships a file below /etc: imvscan.toml belongs to the administrator. Version 0.1.0
+#     shipped it; an upgrade leaves it as it is, edited or not (dpkg keeps an obsolete conffile;
+#     for rpm see imv_keep_config);
+#   * remove keeps /etc/imvscan and /var/lib/imvscan; a DEB purge removes the empty
+#     administrator directories and keeps operational data (explicit purge-data helper).
 # DPKG_ROOT (dpkg --root with --force-script-chrootless) prefixes every path.
 # shellcheck disable=SC2154  # IMV_* variables are generated in front of this file
 
@@ -224,10 +227,41 @@ imv_provision_rules() {
     fi
     if out=$("$@" 2>&1); then
         case $out in *'"activated": true'*) imv_say "detection rules compiled and activated" ;; esac
+        case $out in *'"own_rules_not_compiled": true'*) imv_say "/etc/imvscan/rules.d has changes that are not compiled; your own rules stay as last compiled. To use the changes: imvscan signatures compile" ;; esac
     else
         imv_err "warning: the bundled detection rules were not activated: $(printf '%s' "$out" | tail -n 1)"
         imv_err "run 'imvscan signatures compile' to retry; the installation itself is complete"
     fi
+}
+
+# RPM upgrade from a version that shipped imvscan.toml as %config: rpm deletes the file with the old
+# package, or renames it to imvscan.toml.rpmsave when it was edited. A second name for the same
+# file, made before the transaction, brings it back afterwards: the same bytes, owner, mode and
+# label. The name stays only after an interrupted transaction, and the next one then uses it.
+# A copy gets that name only when it is complete: imv_restore_config trusts what has it.
+imv_keep_config() {
+    c=$R$IMV_CONFIG_FILE k=$R$IMV_CONFIG_KEEP
+    if [ ! -e "$c" ] && [ ! -L "$c" ]; then return 0; fi
+    rm -f -- "$k" "$k.part"
+    # -P: a symbolic link stays a link. Not every file system has hard links.
+    if ln -P -- "$c" "$k" 2>/dev/null; then return 0; fi
+    if cp -pP -- "$c" "$k.part" && mv -- "$k.part" "$k"; then return 0; fi
+    rm -f -- "$k" "$k.part"
+    imv_err "refusing to upgrade: cannot keep a second name of $IMV_CONFIG_FILE in its directory. Nothing was changed."
+    return 1
+}
+imv_restore_config() {
+    c=$R$IMV_CONFIG_FILE k=$R$IMV_CONFIG_KEEP s=$R$IMV_CONFIG_FILE.rpmsave
+    rm -f -- "$k.part"
+    if [ ! -e "$k" ] && [ ! -L "$k" ]; then return 0; fi
+    if [ -e "$c" ] || [ -L "$c" ]; then rm -f -- "$k"; return 0; fi
+    if ! mv -- "$k" "$c"; then
+        imv_err "WARNING: your configuration is in $IMV_CONFIG_KEEP; rename it to $IMV_CONFIG_FILE"
+        return 0
+    fi
+    # The copy that rpm renamed is the same file. An older one with other content is left alone.
+    if [ -f "$s" ] && [ "$(sha256sum < "$s")" = "$(sha256sum < "$c")" ]; then rm -f -- "$s"; fi
+    return 0
 }
 
 imv_remove_runtime() {
@@ -237,8 +271,8 @@ imv_remove_runtime() {
     return 0
 }
 
-# DEB purge: dpkg has already deleted the conffiles. Remove the administrator directories only
-# when empty; operational data is never deleted here.
+# DEB purge: dpkg has already deleted imvscan.toml if version 0.1.0 put it on record, whoever wrote the file since.
+# Remove the administrator directories only when empty; operational data is never deleted here.
 imv_purge_config() {
     for d in $IMV_PURGE_RMDIRS; do
         if [ -d "$R$d" ]; then rmdir -- "$R$d" 2>/dev/null || true; fi
@@ -296,7 +330,10 @@ imv_main() {
             imv_test_injection preinst
             imv_check_floors
             imv_schema_guard
-            if [ "${1:-1}" -ge 2 ]; then imv_jobs_guard "upgrade"; fi
+            if [ "${1:-1}" -ge 2 ]; then
+                imv_jobs_guard "upgrade"
+                imv_keep_config
+            fi
             ;;
         rpm-post)
             imv_test_injection postinst
@@ -304,7 +341,9 @@ imv_main() {
             imv_check_config
             imv_notice_installed ;;
         rpm-posttrans)
-            # After the whole transaction (the old package's scriptlets have run): migrate, then the rules.
+            # After the whole transaction (the old package's files and scriptlets are gone): the
+            # administrator's file first, because the next two steps read it.
+            imv_restore_config
             imv_auto_migrate
             imv_provision_rules ;;
         rpm-preun)

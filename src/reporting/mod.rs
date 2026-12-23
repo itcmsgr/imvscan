@@ -18,11 +18,17 @@
 // Assisted-by: ChatGPT (OpenAI) — canonical-result and reporting design
 // Assisted-by: Claude Code (Anthropic) — per-reason incomplete counts and increase comparison
 // Assisted-by: Claude Code (Anthropic) — file coverage dimension, report summary and signature providers
+// Assisted-by: Claude Code (Anthropic) — duplicate-analysis completeness in the exit code
+// Assisted-by: Claude Code (Anthropic) — provider version and exit code of an unrecorded result
 // =============================================================================
 //! The canonical scan report. Every count, the result and the exit code are
 //! derived from the per-file results — no independent counters (ADR-021).
 
+pub mod compare;
+pub mod details;
 pub mod escape;
+pub mod html;
+pub mod operator;
 
 use std::collections::BTreeMap;
 
@@ -37,9 +43,13 @@ use crate::signatures::{CoverageTotals, LoadTimings, RuleSet};
 /// `detection_coverage`, `rule_coverage`), the `container_not_unpacked` reason and the
 /// NOT_UNPACKED coverage; every
 /// 0.2-p2 field is unchanged. 0.4 adds `counts.incomplete_by_reason` (every 0.3 field is
-/// unchanged). 0.5 adds `summary` and `signatures` (every 0.4 field is unchanged).
+/// unchanged). 0.5 adds `summary` and `signatures` (every 0.4 field is unchanged). 0.6 adds the blocks
+/// `overview`, `detection_groups` and, only with `scan --duplicates`, `duplicates`; for detected files only,
+/// `owner`, `modified_at` and `sha256`; `rule_metadata` and `content_view` of a finding; `version` and `version_date` of a
+/// provider; `path_hex` of a path that is not UTF-8; `previous_detections`; the `pseudo_filesystem` and
+/// `content_incomplete` reasons; and `exit_code` can be 4 (every other 0.5 field is unchanged).
 /// Shape: docs/schemas/scan-report.schema.json.
-pub const REPORT_SCHEMA_VERSION: &str = "0.5";
+pub const REPORT_SCHEMA_VERSION: &str = "0.6";
 
 /// Exit codes (D-01 / ADR-011): detection takes precedence over incompleteness.
 pub const EXIT_COMPLETE_NO_MATCH: i32 = 0;
@@ -55,8 +65,8 @@ pub const EXIT_CODES: &[(i32, &str, &str)] = &[
     (
         EXIT_COMPLETE_NO_MATCH,
         "COMPLETE_NO_MATCH",
-        "Scan: no rule matched and no file of the scanned scope was left incomplete. Policy exclusions (other mounts, symlinks \
-         below a root, non-regular files), containers whose members were not unpacked and received rules that were not \
+        "Scan: no rule matched and no file of the scanned scope was left incomplete. Policy exclusions (other mounts, pseudo \
+         filesystems, symlinks below a root, non-regular files), containers whose members were not unpacked and received rules that were not \
          executed (unsupported or invalid) do not change this code; they are counted in the report (`scope_coverage`, \
          `detection_coverage`, `rule_coverage`) and named on its result line. Any other command: success.",
     ),
@@ -75,14 +85,16 @@ pub const EXIT_CODES: &[(i32, &str, &str)] = &[
          before it reached every file; this is NOT a clean result. The reasons are counted per reason in \
          `counts.incomplete_by_reason`; for routine, stable reasons monitor the per-reason change (`report health`, \
          `imvscan_last_scan_incomplete_increase`) rather than this code alone. \
+         With `--duplicates` also when the duplicate analysis is incomplete (`duplicates.complete` is false). Duplicates \
+         themselves never change the exit code. \
          Also `rules coverage` when the rule accounting does not reconcile.",
     ),
     (
         EXIT_CONFIG,
         "CONFIG",
         "Configuration, argument or prerequisite error (e.g. the state database has a newer schema than this build, a schema \
-         migration was refused because a scan job is still running, there is no active signature generation, or the rule set \
-         has no executable rule); no scan result \
+         migration was refused because a scan job is still running, there is no active signature generation, the rule set \
+         has no executable rule, or a scan root is on a pseudo filesystem such as proc or sysfs); no scan result \
          was produced and nothing was changed. \
          Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed), `metrics validate` (errors).",
     ),
@@ -236,8 +248,13 @@ pub struct Signatures {
 #[derive(Debug, Serialize)]
 pub struct ProviderRules {
     pub provider: String,
-    /// Imported snapshot the rules come from (null: administrator rules, not imported). The
-    /// provider's own version number is not recorded.
+    /// The provider's own version of the rules: for rules that are part of the package, the
+    /// upstream revision they were taken from. Null for imported rules (the import does not
+    /// record one) and administrator rules.
+    pub version: Option<String>,
+    /// Date of that version (YYYY-MM-DD).
+    pub version_date: Option<String>,
+    /// Imported snapshot the rules come from (null: administrator rules, not imported).
     pub revision: Option<String>,
     /// When that snapshot was imported.
     pub imported_at: Option<String>,
@@ -246,6 +263,18 @@ pub struct ProviderRules {
     pub rules_suppressed: u64,
     pub rules_unsupported: u64,
     pub rules_invalid: u64,
+}
+
+/// Upstream revision and its date recorded in the id of a snapshot that is part of the package
+/// (`bundled-YYYYMMDD-REVISION-DIGEST`), or `None` for an id of any other form: read, never guessed.
+fn bundled_version(id: &str) -> Option<(String, String)> {
+    let mut parts = id.strip_prefix("bundled-")?.split('-');
+    let (date, revision, digest) = (parts.next()?, parts.next()?, parts.next()?);
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if parts.next().is_some() || date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) || !hex(revision) || !hex(digest) {
+        return None;
+    }
+    Some((revision.to_string(), format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..])))
 }
 
 pub fn signatures(rules: &RuleSet, manifest: Option<&crate::generation::GenManifest>) -> Signatures {
@@ -257,8 +286,11 @@ pub fn signatures(rules: &RuleSet, manifest: Option<&crate::generation::GenManif
     };
     let provider = |(name, g): (&String, &crate::signatures::GroupTotals)| {
         let revision = snapshot_of(name);
+        let (version, version_date) = revision.as_deref().and_then(bundled_version).unzip();
         ProviderRules {
             provider: name.clone(),
+            version,
+            version_date,
             imported_at: revision.as_deref().and_then(crate::feeds::snapshot_time),
             revision,
             rules_received: g.rules_received,
@@ -293,7 +325,8 @@ pub struct RuleSummary {
 pub struct Metrics {
     /// Sum of sizes of all regular files discovered (scanned or failed).
     pub corpus_bytes: u64,
-    /// Bytes actually read from disk.
+    /// Bytes the malware scan read from disk. What a requested duplicate comparison read in
+    /// addition is in `duplicates.reads`; its time is part of `scan_ms`.
     pub bytes_read: u64,
     /// corpus_bytes − bytes_read (oversized files with no same-size hash rule are not read).
     pub bytes_not_read: u64,
@@ -367,6 +400,8 @@ pub struct ScanReport {
     pub schema_version: &'static str,
     pub scan_id: String,
     pub summary: Summary,
+    /// The same facts in plain words: what needs attention, what was not checked, what to do next.
+    pub overview: operator::Overview,
     pub build: BuildInfo,
     pub started_at: String,
     pub completed_at: String,
@@ -384,7 +419,11 @@ pub struct ScanReport {
     /// is then present): the report holds the files finished before the interruption.
     pub complete: bool,
     pub result: &'static str,
+    /// The exit code of the process: that of `result`, or 4 when nothing was detected and the
+    /// result could not be recorded (`result` still says what the scan found).
     pub exit_code: i32,
+    /// Detected files per site or directory (bounded).
+    pub detection_groups: operator::Groups,
     pub files: Vec<FileResult>,
     /// Present only when the state database could not be used: the scan ran without state
     /// (no incremental cache, no scan record, no persisted report).
@@ -393,6 +432,13 @@ pub struct ScanReport {
     /// Present only when the scan was cancelled before it finished (partial coverage).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<Interrupted>,
+    /// Exact duplicate files; present only when they were requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicates: Option<crate::intel::duplicates::DuplicateReport>,
+    /// Only when an earlier comparable scan detected something and its report can be read: which of
+    /// those files this scan did not find, and could not check as far as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_detections: Option<compare::PreviousDetections>,
     /// Were all objects of the declared scope examined? Policy exclusions are counted here.
     pub scope_coverage: ScopeCoverage,
     /// Did every analyzer run on each scanned file?
@@ -411,8 +457,8 @@ pub const SCOPE_COMPLETE_WITHIN_POLICY: &str = "COMPLETE_WITHIN_POLICY";
 pub const SCOPE_INCOMPLETE: &str = "INCOMPLETE";
 
 /// Scope coverage (separate from the verdict and from detection coverage). A policy
-/// exclusion (another mount while `cross_mounts` is off, a symlink below a root, a
-/// non-regular file) is not a failure and does not by itself make the result INCOMPLETE;
+/// exclusion (another mount while `cross_mounts` is off, a pseudo filesystem, a symlink
+/// below a root, a non-regular file) is not a failure and does not by itself make the result INCOMPLETE;
 /// it is counted and, up to [`COVERAGE_PATHS_MAX`], listed. Failures (unreadable,
 /// vanished, changed objects) and an interruption make the scope INCOMPLETE.
 #[derive(Debug, Clone, Serialize)]
@@ -431,6 +477,9 @@ pub struct ScopeCoverage {
 #[derive(Debug, Clone, Serialize)]
 pub struct ExcludedPath {
     pub path: String,
+    /// The exact bytes of a path that is not valid UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_hex: Option<String>,
     pub reason: String,
 }
 
@@ -554,23 +603,31 @@ pub fn counts(files: &[FileResult]) -> Counts {
     c
 }
 
-/// D-01: 1 if anything detected; else 2 if anything incomplete or the scan was interrupted
-/// (files not reached were not scanned); else 0.
-pub fn exit_code(c: &Counts, interrupted: bool) -> (i32, &'static str) {
+/// D-01: 1 if anything detected; else 2 if anything incomplete, the scan was interrupted
+/// (files not reached were not scanned) or a requested duplicate analysis is incomplete; else
+/// 0. Duplicates that were found do not count.
+pub fn exit_code(c: &Counts, interrupted: bool, duplicates_incomplete: bool) -> (i32, &'static str) {
     if c.files_detected > 0 {
         (EXIT_DETECTED, "DETECTED")
-    } else if c.files_incomplete > 0 || interrupted {
+    } else if c.files_incomplete > 0 || interrupted || duplicates_incomplete {
         (EXIT_INCOMPLETE, "INCOMPLETE")
     } else {
         (EXIT_COMPLETE_NO_MATCH, "COMPLETE_NO_MATCH")
     }
 }
 
+/// The exit code when the result `code` stands but could not be recorded (state database
+/// unusable, record not committed): a detection keeps its code, anything else is an operational
+/// failure. The report and the process both use this value.
+pub fn exit_code_unrecorded(code: i32) -> i32 {
+    if code == EXIT_DETECTED { code } else { EXIT_INTERNAL }
+}
+
 pub fn rule_summary(rules: &RuleSet) -> RuleSummary {
     RuleSummary {
         totals: rules.coverage.totals.clone(),
-        unique_body_signatures: rules.patterns.sig_count(),
-        unique_anchors: rules.patterns.anchor_count(),
+        unique_body_signatures: rules.patterns.sig_count() + rules.text_patterns.sig_count() + rules.html_patterns.sig_count(),
+        unique_anchors: rules.patterns.anchor_count() + rules.text_patterns.anchor_count() + rules.html_patterns.anchor_count(),
         unique_hashes: rules.hashes.len(),
         by_provider: rules.coverage.by_provider.clone(),
         reconciled: rules.coverage.reconciled,
@@ -607,7 +664,11 @@ pub fn scope_coverage(files: &[FileResult], interrupted: bool) -> ScopeCoverage 
                 let reason = f.reasons.iter().find(|r| r.is_policy_exclusion()).map(reason_key).unwrap_or_else(|| "policy".into());
                 s.policy_excluded += 1;
                 if s.policy_excluded_paths.len() < COVERAGE_PATHS_MAX {
-                    s.policy_excluded_paths.push(ExcludedPath { path: f.path.clone(), reason: reason.clone() });
+                    s.policy_excluded_paths.push(ExcludedPath {
+                        path: f.path.clone(),
+                        path_hex: f.path_hex.clone(),
+                        reason: reason.clone(),
+                    });
                 } else {
                     s.policy_excluded_paths_truncated = true;
                 }
@@ -721,11 +782,13 @@ mod tests {
             Reason::HashIncomplete,
             Reason::SparseHoleBudget,
             Reason::YaraError("x".into()),
+            Reason::ContentIncomplete,
             Reason::ContainerNotUnpacked("gzip".into()),
             Reason::Symlink,
             Reason::NotRegularFile("fifo".into()),
             Reason::OtherMount,
             Reason::OwnRuleFile,
+            Reason::PseudoFilesystem("proc".into()),
         ];
         let mut keys = Vec::new();
         for r in &all {
@@ -736,6 +799,23 @@ mod tests {
             }
         }
         assert_eq!(keys, INCOMPLETE_REASONS, "the fixed set lists every incomplete reason once, in order");
+    }
+
+    #[test]
+    fn the_version_of_bundled_rules_is_read_from_the_snapshot_id_only() {
+        let v = bundled_version("bundled-20260102-0123456789ab-0a1b2c3d");
+        assert_eq!(v, Some(("0123456789ab".into(), "2026-01-02".into())));
+        for id in [
+            "20260102T030405678Z-1",
+            "bundled-",
+            "bundled-20260102",
+            "bundled-20260102-0123456789ab",
+            "bundled-2026010-0123456789ab-0a1b2c3d",
+            "bundled-20260102-notahexvalue-0a1b2c3d",
+            "bundled-20260102-0123456789ab-0a1b2c3d-x",
+        ] {
+            assert_eq!(bundled_version(id), None, "{id}");
+        }
     }
 
     #[test]

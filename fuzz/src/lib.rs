@@ -26,15 +26,15 @@ use std::sync::OnceLock;
 
 use imvscan::signatures::body::{BodyBuilder, BodySet};
 
-/// Per-process scratch directory (TMPDIR, e.g. /dev/shm), created once.
+#[path = "../../tests/support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
+
+/// Private scratch directory of the process (below TMPDIR), created once. A static is never dropped:
+/// scripts/p3/fuzz.sh gives each target its own TMPDIR and removes it.
 pub fn scratch() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("imvscan-fuzz-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("scratch dir");
-        d
-    })
+    static DIR: OnceLock<PrivateDir> = OnceLock::new();
+    DIR.get_or_init(|| PrivateDir::new("fuzz"))
 }
 
 /// A fresh empty subdirectory of the scratch dir.

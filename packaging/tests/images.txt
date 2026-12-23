@@ -1,0 +1,26 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: The one list of container images for the lifecycle and the real upgrade tests
+# Assisted-by: Claude Code (Anthropic) — image list
+# =============================================================================
+# packaging.yml gives this list to both jobs; the README table of tested distributions and
+# docs/compat/COMPATIBILITY_MATRIX.md are checked against it (make docs-check, make compat-matrix-check).
+ubuntu:22.04
+ubuntu:24.04
+ubuntu:26.04
+debian:12
+debian:13
+registry.access.redhat.com/ubi9/ubi:latest
+registry.access.redhat.com/ubi10/ubi:latest
+rockylinux:9
+rockylinux/rockylinux:10
+almalinux:9
+almalinux:10
+registry.suse.com/bci/bci-base:15.7
+registry.suse.com/bci/bci-base:16.0
+opensuse/leap:15.6
+opensuse/leap:16.0

@@ -15,7 +15,7 @@
 //
 // Assisted-by: Claude Code (Anthropic) — crate structure
 // =============================================================================
-//! iMVScan — Intelligent Malware & Virus Scanner (P0 feasibility prototype).
+//! iMVScan — Intelligent Malware & Virus Scanner (offline, report-only malware scanner for Linux).
 //!
 //! Read-only, report-only, offline. No code path in this crate writes to a
 //! scanned tree, opens a network socket or executes external programs.
@@ -25,6 +25,8 @@ pub mod engine;
 pub mod feeds;
 pub mod filesystem;
 pub mod generation;
+pub mod governor;
+pub mod intel;
 pub mod metrics;
 pub mod model;
 pub mod platform;
@@ -32,3 +34,7 @@ pub mod reporting;
 pub mod scanjob;
 pub mod signatures;
 pub mod state;
+
+#[cfg(test)]
+#[path = "../tests/support/private_dir.rs"]
+mod private_dir;

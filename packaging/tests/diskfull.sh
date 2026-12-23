@@ -25,6 +25,7 @@
 # docker --tmpfs; lab VM: this script mounts a tmpfs itself). Otherwise NOT_EXECUTED.
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$here/lib.sh"
@@ -76,7 +77,7 @@ rc=0; run_to "$W/c1" 120 imvscan signatures compile || rc=$?
 check_rc "compile generation A" 0 "$rc"
 GA=$(sed -n 's/.*"generation": "\([0-9]*\)".*/\1/p' "$W/c1")
 mkdir -p "$W/scan"; echo IMVSCAN-PKGTEST-DF-A > "$W/scan/hit"
-rc=0; run_to "$W/s1" 120 imvscan scan "$W/scan" || rc=$?
+rc=0; run_to "$W/s1" 120 imvscan scan --format json "$W/scan" || rc=$?
 check_rc "scan with space available" 1 "$rc"
 dd if=/dev/zero of="$V/pkgtest-filler" bs=64k > /dev/null 2>&1 || true
 avail=$(df -Pk "$V" | awk 'NR==2 {print $4}')
@@ -89,7 +90,7 @@ cur=$(imvscan signatures status | sed -n 's/.*"current": "\([0-9]*\)".*/\1/p')
 check "last valid generation still current ($cur)" [ "$cur" = "$GA" ]
 rc=0; run_to "$W/v" 60 imvscan signatures verify "$GA" || rc=$?
 check_rc "it still verifies" 0 "$rc"
-rc=0; run_to "$W/s2" 120 imvscan scan "$W/scan" || rc=$?
+rc=0; run_to "$W/s2" 120 imvscan scan --format json "$W/scan" || rc=$?
 if [ "$rc" -eq 0 ]; then
     t_fail "scan on a full disk claimed a clean result (exit 0)"
 elif [ "$rc" -eq 1 ]; then
@@ -105,7 +106,7 @@ rm -f "$V/pkgtest-filler" /etc/imvscan/rules.d/pkgtest-df-bulk.yar
 t_case recovery
 rc=0; run_to "$W/c3" 120 imvscan signatures compile || rc=$?
 check_rc "compile succeeds once space is free" 0 "$rc"
-rc=0; run_to "$W/s3" 120 imvscan scan "$W/scan" || rc=$?
+rc=0; run_to "$W/s3" 120 imvscan scan --format json "$W/scan" || rc=$?
 check_rc "scan records again" 1 "$rc"
 rc=0; run_to "$W/h" 60 imvscan report health || rc=$?
 check_rc "report health OK" 0 "$rc"

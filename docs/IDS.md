@@ -42,6 +42,7 @@ This index gives each identifier cited that way a one-line public title. It list
 | ADR-053 | Decision | Architecture and runtime transparency reports |
 | ADR-054 | Decision | Per-file source headers |
 | ADR-055 | Decision | Developer Certificate of Origin sign-off on published commits |
+| ADR-072 | Decision | Adaptive resource governor with intent presets and administrator ceilings |
 | AC-02 | Acceptance criterion | Deterministic results on signature fixtures, with exact accounting of unsupported formats |
 | AC-03 | Acceptance criterion | Signature generation activation, rollback and pinning |
 | AC-10 | Acceptance criterion | Fuzz smoke testing of signature parsers and bundle inputs |

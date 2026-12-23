@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-report-html 1  "imvscan 0.2.0" "iMVScan Manual"
+.SH NAME
+imvscan\-report\-html \- Report of a scan as one HTML page (default: latest)
+.SH SYNOPSIS
+\fBimvscan report html\fR [\fB\-\-output\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fISCAN_ID\fR] 
+.SH DESCRIPTION
+Report of a scan as one HTML page (default: latest).
+.PP
+The page is static and self\-contained: no script and no remote resource. It holds the paths and SHA\-256 of the detected files, so keep it as private as the report itself.
+.SH OPTIONS
+.TP
+\fB\-\-output\fR \fI<FILE>\fR
+Write the page to this file atomically (mode 0640) instead of stdout
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fISCAN_ID\fR]
+Scan id (default: the latest completed scan)
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.2.0)

@@ -1,0 +1,35 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Bundled Stratosphere yara-rules: pinned revision, selected files, licence
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — rule selection and licence record
+# =============================================================================
+# Files are unmodified upstream files at the pinned revision; scripts/release/signature-bundle.py checks them.
+source = "https://github.com/stratosphereips/yara-rules"
+revision = "2a4033559beac61421bbf5192c320e415bde0287"
+revision_date = "2021-07-08T17:51:45Z"
+licence = "CC-BY-SA-4.0"
+upstream_dir = "malware"
+licence_sha256 = "bae5ccc863235f984a52c07d011e48a86c0c12f923be2dedd8624c7abdc22c6c"
+rule_count = 5
+# Selection: backdoors, bots and miners for Linux servers.
+# Not selected: malware for Android and for routers and other devices (irctelnet); rules for a network protocol
+# (protocols/), which also match legitimate programs; wellmess, interplanetarystorm, moobot, prometei: each needs the elf module of YARA-X, which iMVScan does not include.
+files = [
+    "generic_backdoor_ircflubotnet.yar",
+    "linux_backdoor_godlua.yar",
+    "linux_ddos_freakout.yar",
+    "linux_miner_doki.yar",
+    "linux_trojan_anchorTrickbot.yar",
+]

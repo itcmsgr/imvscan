@@ -15,17 +15,20 @@
 #
 # Assisted-by: Claude Code (Anthropic) — generator, licence checks and negative tests
 # =============================================================================
-"""Bundled signature-base rules: selection, pinned revision, licence and author check.
+"""Bundled rule sources: selection, pinned revision, licence and author check.
 
-  signature-bundle.py check          every bundled file matches the manifest and every rule passes the licence rules
-  signature-bundle.py build GITDIR   copy the selected files at the pinned revision and write manifest.json and the exclusions
-  signature-bundle.py upstream GITDIR  the files are those of the pinned revision, byte for byte
-  signature-bundle.py self-test      negative tests
+  signature-bundle.py check                every bundled file matches its manifest and every rule passes the licence rules
+  signature-bundle.py build SOURCE DIR     copy the selected files at the pinned revision and write manifest.json and the exclusions
+  signature-bundle.py upstream SOURCE DIR  the files are those of the pinned revision, byte for byte
+  signature-bundle.py self-test            negative tests
 
-data/signatures/signature-base/bundle.toml is the source: revision, files, excluded rules with the reason.
+DIR is a git clone of the source, or a directory with its files as fetched at the pinned revision (for a
+repository that also holds malware samples and must not be cloned).
+Each directory data/signatures/SOURCE is one provider. Its bundle.toml is the source: revision, files (paths
+below upstream_dir; installed under the file name alone), excluded rules with the reason.
 The rule files are unmodified upstream files. Rules (any violation is an error):
   * every rule names its author; every licence that a rule names is on the list below;
-  * a rule that names no licence is under the repository licence, as the upstream README states;
+  * a rule that names no licence is under the licence of its repository, which must be on the list below;
   * a comment that speaks of a licence is refused unless bundle.toml records exactly that text;
   * the number of rules is recorded; a test compares it with what the rule compiler reads.
 """
@@ -38,7 +41,9 @@ import sys
 import tomllib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DIR = os.path.join(REPO, "data/signatures/signature-base")
+ROOT = os.path.join(REPO, "data/signatures")
+# Licences of a repository that permit redistribution of unmodified files, also in a commercial product.
+REPO_LICENCES = ("DRL-1.1", "MIT", "BSD-2-Clause", "CC-BY-SA-4.0")
 ALLOWED = {
     "Detection Rule License 1.1 https://github.com/Neo23x0/signature-base/blob/master/LICENSE": "DRL-1.1",
     "https://github.com/SigmaHQ/Detection-Rule-License/blob/main/LICENSE.Detection.Rules.md": "DRL-1.1",
@@ -49,7 +54,7 @@ LICENCE_WORDS = re.compile(r"licen[cs]|copyright|\b[AL]?GPL|general public|creat
                            r"all rights|commercial|redistribut|permission (is|notice)", re.I)
 TOKEN = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:[^"\\\n]|\\.)*"|[A-Za-z_]\w*|\s+|.', re.S)
 REGEX = re.compile(r"/(?:[^/\\\n]|\\.)+/[is]*")
-OWN = ("bundle.toml", "manifest.json", "LICENSE", "imvscan.ign2")
+OWN = ("bundle.toml", "manifest.json", "LICENSE")
 
 
 def tokens(text):
@@ -101,7 +106,7 @@ def header_digest(com):
     return hashlib.sha256("\n".join(c for c in com if LICENCE_WORDS.search(c)).encode()).hexdigest()
 
 
-def examine(name, text, headers):
+def examine(name, text, headers, licence):
     """(problems, {licence: rules}, [rule names]) of one file."""
     bad, count = [], {}
     com, tok = tokens(text)
@@ -124,7 +129,7 @@ def examine(name, text, headers):
         if unknown:
             bad.append(f"{name}: rule {r}: licence not on the list: {unknown[0]!r}")
             continue
-        ids = {ALLOWED[v] for v in named} or {head["licence"] if head else "DRL-1.1"}
+        ids = {ALLOWED[v] for v in named} or {head["licence"] if head else licence}
         if len(ids) > 1:
             bad.append(f"{name}: rule {r} names more than one licence")
         lid = min(ids)
@@ -132,9 +137,33 @@ def examine(name, text, headers):
     return bad, count, [r for r, _ in rs]
 
 
-def config():
-    with open(os.path.join(DIR, "bundle.toml"), "rb") as fh:
-        return tomllib.load(fh)
+def sources():
+    return sorted(os.listdir(ROOT))
+
+
+def config(src):
+    with open(os.path.join(ROOT, src, "bundle.toml"), "rb") as fh:
+        c = tomllib.load(fh)
+    c["id"] = src
+    c.setdefault("header", {})
+    c.setdefault("exclude", [])
+    c["names"] = sorted(os.path.basename(f) for f in c["files"])
+    return c
+
+
+def config_problems(c):
+    bad = []
+    if c["licence"] not in REPO_LICENCES:
+        bad.append(f"bundle.toml: repository licence not on the list: {c['licence']!r}")
+    if not re.fullmatch("[0-9a-f]{40}", c["revision"]):
+        bad.append("bundle.toml: revision is not a full commit id")
+    if len(set(c["names"])) != len(c["names"]):
+        bad.append("bundle.toml: two files have the same name")
+    return bad
+
+
+def own(c):
+    return set(OWN) | ({"imvscan.ign2"} if c["exclude"] else set())
 
 
 def exclusions(c):
@@ -147,32 +176,44 @@ def exclusions(c):
 
 def manifest(c, read):
     fs = []
-    for n in sorted(c["files"] + ["imvscan.ign2"]):
+    for n in sorted(set(c["names"]) | own(c) - set(OWN)):
         b = read(n)
         fs.append({"name": n, "format": "ign2" if n.endswith(".ign2") else "yara", "size": len(b), "sha256": hashlib.sha256(b).hexdigest()})
     # The content is part of the id: a corrected package of the same revision is a new snapshot.
     content = hashlib.sha256("".join(f["name"] + f["sha256"] for f in fs).encode()).hexdigest()[:8]
-    return json.dumps({"provider": "signature-base",
+    return json.dumps({"provider": c["id"],
                        "id": f"bundled-{c['revision_date'][:10].replace('-', '')}-{c['revision'][:12]}-{content}",
                        "imported_at": c["revision_date"], "files": fs}, indent=2) + "\n"
 
 
-def read(n):
-    with open(os.path.join(DIR, n), "rb") as fh:
-        return fh.read()
+def reader(c):
+    def read(n):
+        with open(os.path.join(ROOT, c["id"], n), "rb") as fh:
+            return fh.read()
+    return read
 
 
 def check():
-    c = config()
+    ids = sources()
+    if not ids:
+        print("signature-bundle: no bundled source found; refusing to report a pass", file=sys.stderr)
+        return 2
+    return max(check_one(i) for i in ids)
+
+
+def check_one(src):
+    c = config(src)
+    read = reader(c)
     bad, total, n_rules, names = [], {}, 0, set()
-    have = set(os.listdir(DIR))
-    if have != set(c["files"]) | set(OWN):
-        bad.append(f"files and bundle.toml disagree: {sorted(have ^ (set(c['files']) | set(OWN)))}")
-    for n in c["files"]:
+    bad += config_problems(c)
+    have = set(os.listdir(os.path.join(ROOT, src)))
+    if have != set(c["names"]) | own(c):
+        bad.append(f"files and bundle.toml disagree: {sorted(have ^ (set(c['names']) | own(c)))}")
+    for n in c["names"]:
         if n not in have:
             continue
         t = read(n).decode("utf-8")
-        b, count, rs = examine(n, t, c["header"])
+        b, count, rs = examine(n, t, c["header"], c["licence"])
         bad += b
         n_rules += len(rs)
         names |= set(rs)
@@ -190,39 +231,46 @@ def check():
     if hashlib.sha256(read("LICENSE")).hexdigest() != c["licence_sha256"]:
         bad.append("LICENSE differs from the recorded text")
     for b in bad:
-        print(f"signature-bundle: {b}", file=sys.stderr)
+        print(f"signature-bundle: {src}: {b}", file=sys.stderr)
     if bad:
         return 1
-    print(f"signature-bundle: OK: {len(c['files'])} files, {n_rules} rules, licences {total}, {len(c['exclude'])} excluded, revision {c['revision'][:12]}")
+    print(f"signature-bundle: {src}: OK: {len(c['files'])} files, {n_rules} rules, licences {total}, {len(c['exclude'])} excluded, revision {c['revision'][:12]}")
     return 0
 
 
-def show(git, c, p):
-    return subprocess.run(["git", "-C", git, "show", f"{c['revision']}:{p}"], check=True, capture_output=True).stdout
+def show(d, c, p):
+    """Bytes of an upstream file: from a clone at the pinned revision, or from a directory of fetched files."""
+    if not os.path.exists(os.path.join(d, ".git")) and not os.path.isfile(os.path.join(d, "HEAD")):
+        with open(os.path.join(d, p), "rb") as fh:
+            return fh.read()
+    return subprocess.run(["git", "-C", d, "show", f"{c['revision']}:{p}"], check=True, capture_output=True).stdout
 
 
-def upstream(git):
+def upstream(src, d):
     """The files are byte for byte those of the pinned revision."""
-    c = config()
-    bad = [n for n in c["files"] if read(n) != show(git, c, "yara/" + n)]
-    if read("LICENSE") != show(git, c, "LICENSE"):
+    c = config(src)
+    read = reader(c)
+    bad = [f for f in c["files"] if read(os.path.basename(f)) != show(d, c, os.path.join(c["upstream_dir"], f))]
+    if read("LICENSE") != show(d, c, c.get("licence_file", "LICENSE")):
         bad.append("LICENSE")
     print(f"signature-bundle: {'DIFFERENT from upstream: ' + ', '.join(bad) if bad else 'identical to upstream'}")
     return 1 if bad else 0
 
 
-def build(git):
-    c = config()
-    for n in c["files"]:
-        with open(os.path.join(DIR, n), "wb") as fh:
-            fh.write(show(git, c, "yara/" + n))
-    with open(os.path.join(DIR, "LICENSE"), "wb") as fh:
-        fh.write(show(git, c, "LICENSE"))
-    with open(os.path.join(DIR, "imvscan.ign2"), "w", encoding="utf-8") as fh:
-        fh.write(exclusions(c))
-    with open(os.path.join(DIR, "manifest.json"), "w", encoding="utf-8") as fh:
-        fh.write(manifest(c, read))
-    return check()
+def build(src, d):
+    c = config(src)
+    out = os.path.join(ROOT, src)
+    for f in c["files"]:
+        with open(os.path.join(out, os.path.basename(f)), "wb") as fh:
+            fh.write(show(d, c, os.path.join(c["upstream_dir"], f)))
+    with open(os.path.join(out, "LICENSE"), "wb") as fh:
+        fh.write(show(d, c, c.get("licence_file", "LICENSE")))
+    if c["exclude"]:
+        with open(os.path.join(out, "imvscan.ign2"), "w", encoding="utf-8") as fh:
+            fh.write(exclusions(c))
+    with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
+        fh.write(manifest(c, reader(c)))
+    return check_one(src)
 
 
 def self_test():
@@ -252,11 +300,28 @@ def self_test():
                  "All rights reserved", "Creative Commons"):
         cases += [(f"comment {word!r}", f"// {word}\n" + good, {}, "not recorded", 1), (f"trailing comment {word!r}", good.rstrip() + f" /* {word} */", {}, "not recorded", 1)]
     for name, text, hdr, want, n in cases:
-        bad, _, rs = examine("f", text, hdr)
+        bad, _, rs = examine("f", text, hdr, "DRL-1.1")
         if (want is None and bad) or (want and not any(want in b for b in bad)) or len(rs) != n:
             print(f"signature-bundle self-test: FAIL: {name}: {bad} {rs}", file=sys.stderr)
             return 1
-    print(f"signature-bundle self-test: {len(cases)} cases pass")
+    ok = {"licence": "MIT", "revision": "0" * 40, "names": ["a.yar", "b.yar"]}
+    configs = [
+        ("valid source", ok, None), ("non-commercial repository", {**ok, "licence": "CC-BY-NC-4.0"}, "not on the list"),
+        ("no licence", {**ok, "licence": ""}, "not on the list"), ("copyleft repository", {**ok, "licence": "GPL-2.0"}, "not on the list"),
+        ("short revision", {**ok, "revision": "0" * 12}, "full commit"), ("branch name", {**ok, "revision": "main"}, "full commit"),
+        ("same file name twice", {**ok, "names": ["a.yar", "a.yar"]}, "same name"),
+    ]
+    for name, c, want in configs:
+        bad = config_problems(c)
+        if (want is None and bad) or (want and not any(want in b for b in bad)):
+            print(f"signature-bundle self-test: FAIL: {name}: {bad}", file=sys.stderr)
+            return 1
+    # A rule that names no licence follows its own repository, not the first source.
+    count = examine("f", plain, {}, "MIT")[1]
+    if count != {"MIT": 1}:
+        print(f"signature-bundle self-test: FAIL: repository licence of the source: {count}", file=sys.stderr)
+        return 1
+    print(f"signature-bundle self-test: {len(cases) + len(configs) + 1} cases pass")
     return 0
 
 
@@ -266,9 +331,7 @@ if __name__ == "__main__":
         sys.exit(check())
     if a == ["self-test"]:
         sys.exit(self_test())
-    if a[:1] == ["build"] and len(a) == 2:
-        sys.exit(build(a[1]))
-    if a[:1] == ["upstream"] and len(a) == 2:
-        sys.exit(upstream(a[1]))
+    if a[:1] in (["build"], ["upstream"]) and len(a) == 3 and a[1] in sources():
+        sys.exit({"build": build, "upstream": upstream}[a[0]](a[1], a[2]))
     print(__doc__, file=sys.stderr)
     sys.exit(2)

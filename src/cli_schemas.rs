@@ -18,6 +18,8 @@
 // Assisted-by: Claude Code (Anthropic) — health verification and incomplete-reason schemas
 // Assisted-by: Claude Code (Anthropic) — migration result and migration-state schemas
 // Assisted-by: Claude Code (Anthropic) — summary, signatures and file coverage schemas
+// Assisted-by: Claude Code (Anthropic) — duplicate report schema
+// Assisted-by: Claude Code (Anthropic) — report schema 0.6 and comparison schemas
 // =============================================================================
 //! JSON Schemas (draft 2020-12) of every JSON output of the CLI.
 //!
@@ -34,8 +36,8 @@ use serde_json::{Map, Value, json};
 
 use imvscan::config::CONFIG_SCHEMA_VERSION;
 use imvscan::metrics::METRICS_SCHEMA_VERSION;
-use imvscan::model::INCOMPLETE_REASONS;
-use imvscan::reporting::REPORT_SCHEMA_VERSION;
+use imvscan::model::{INCOMPLETE_REASONS, RULE_METADATA_KEYS};
+use imvscan::reporting::{REPORT_SCHEMA_VERSION, compare};
 
 /// Version of the `help --json` command tree document.
 pub(crate) const HELP_SCHEMA_VERSION: u32 = 1;
@@ -176,17 +178,18 @@ fn defs() -> Vec<(&'static str, Value)> {
         ]),
     );
     let reason = json!({ "anyOf": [
-        en(&["size_limit", "changed_during_scan", "permission_denied", "yara_timeout", "match_budget", "hash_incomplete", "sparse_hole_budget", "symlink", "other_mount", "own_rule_file"]),
+        en(&["size_limit", "changed_during_scan", "permission_denied", "yara_timeout", "match_budget", "hash_incomplete", "sparse_hole_budget", "content_incomplete", "symlink", "other_mount", "own_rule_file"]),
         obj(&[("io_error", s())]),
         obj(&[("yara_error", s())]),
         obj(&[("not_regular_file", s())]),
         obj(&[("container_not_unpacked", s())]),
+        obj(&[("pseudo_filesystem", s())]),
     ]});
     let scope_coverage = obj(&[
         ("coverage", en(&["COMPLETE", "COMPLETE_WITHIN_POLICY", "INCOMPLETE"])),
         ("policy_excluded", u()),
         ("policy_excluded_by_reason", map(u())),
-        ("policy_excluded_paths", arr(obj(&[("path", s()), ("reason", s())]))),
+        ("policy_excluded_paths", arr(obj(&[("path", s()), ("?path_hex", s()), ("reason", s())]))),
         ("policy_excluded_paths_truncated", b()),
         ("failed", u()),
         ("interrupted", b()),
@@ -224,9 +227,70 @@ fn defs() -> Vec<(&'static str, Value)> {
         ("rules_active", u()),
         ("rules_not_executed", u()),
     ]);
+    // Codes are stable; texts are for people.
+    let note = || obj(&[("code", s()), ("text", s())]);
+    let overview = obj(&[
+        ("headline", s()),
+        ("attention", arr(note())),
+        (
+            "not_checked",
+            arr(obj(&[
+                ("code", s()),
+                ("kind", en(&["incomplete", "policy", "not_unpacked", "rules"])),
+                ("count", null(u())),
+                ("text", s()),
+            ])),
+        ),
+        // Only with scan --duplicates.
+        ("?duplicates", note()),
+        ("next_steps", arr(note())),
+    ]);
+    let changed = obj(&[
+        ("count", u()),
+        (
+            "files",
+            arr(obj(&[
+                ("path", s()),
+                ("?path_lossy", c(true)),
+                ("?path_hex", s()),
+                ("?reason", en(compare::NOT_VERIFIED_REASONS)),
+                ("?previously_checked", b()),
+                ("?content_changed", b()),
+                ("?content_views", arr(en(&["normalized_text", "normalized_html"]))),
+            ])),
+        ),
+        ("omitted", u()),
+    ]);
+    // Null changes = nothing was compared; `baseline` says why.
+    let comparison = obj(&[
+        ("baseline", en(&[compare::PREVIOUS_SCAN, compare::NO_BASELINE, compare::PREVIOUS_REPORT_UNAVAILABLE])),
+        ("previous_scan_id", null(s())),
+        ("previous_completed_at", null(s())),
+        (
+            "changes",
+            null(obj(&[
+                ("signatures_changed", null(b())),
+                ("engine_version_changed", null(b())),
+                ("new", changed.clone()),
+                ("still_present", changed.clone()),
+                ("gone", changed.clone()),
+                ("not_verified", changed),
+                ("exclusions_truncated", b()),
+            ])),
+        ),
+    ]);
+    let detection_groups = obj(&[
+        ("total", u()),
+        ("groups", arr(obj(&[("kind", en(&["site", "directory"])), ("path", s()), ("files", u()), ("findings", u())]))),
+        ("groups_omitted", u()),
+        ("files_omitted", u()),
+    ]);
     // Null = not recorded (never guessed).
     let provider_rules = obj(&[
         ("provider", s()),
+        // Since 0.6; optional so that persisted 0.5 reports still validate.
+        ("?version", null(s())),
+        ("?version_date", null(s())),
         ("revision", null(s())),
         ("imported_at", null(s())),
         ("rules_received", u()),
@@ -274,6 +338,8 @@ fn defs() -> Vec<(&'static str, Value)> {
     let file_result = obj(&[
         ("path", s()),
         ("?path_lossy", c(true)),
+        // Since 0.6.
+        ("?path_hex", s()),
         ("size", u()),
         ("disposition", en(&["SCANNED", "SKIPPED", "ERROR"])),
         ("verdict", r("verdict")),
@@ -281,6 +347,68 @@ fn defs() -> Vec<(&'static str, Value)> {
         ("?reasons", arr(r("reason"))),
         ("?findings", arr(r("finding"))),
         ("?cache", en(&["hit", "hash_reevaluated"])),
+        // Since 0.6, detected files only. Null = not known (never guessed).
+        ("?owner", r("owner")),
+        ("?modified_at", null(s())),
+        ("?sha256", null(r("sha256"))),
+    ]);
+    let path_name = || vec![("path", s()), ("?path_hex", s())];
+    let physical_copy = obj(&[
+        ("paths", arr(obj(&path_name()))),
+        ("paths_omitted", u()),
+        ("device", s()),
+        ("inode", u()),
+        ("allocated_bytes", u()),
+        ("sparse", b()),
+        ("may_share_extents", b()),
+        ("links_elsewhere", u()),
+    ]);
+    let causes =
+        ["changed_during_scan", "permission_denied", "io_error", "sparse_hole_budget", "interrupted", "deadline", "peer_unresolved"];
+    let duplicates = obj(&[
+        ("algorithm", c("sha256")),
+        ("min_size", u()),
+        ("complete", b()),
+        ("files_compared", u()),
+        ("files_empty", u()),
+        ("files_below_min_size", u()),
+        ("objects_not_examined", u()),
+        ("size_groups", obj(&[("examined", u()), ("confirmed", u()), ("distinct", u()), ("unresolved", u())])),
+        ("groups_total", u()),
+        ("redundant_copies", u()),
+        ("recoverable_bytes", u()),
+        ("groups_sharing_unknown", u()),
+        ("bytes_to_verify", u()),
+        ("hardlinks_total", u()),
+        (
+            "reads",
+            obj(&[("digests_from_scan", u()), ("partial_reads", u()), ("partial_bytes", u()), ("full_reads", u()), ("full_bytes", u())]),
+        ),
+        (
+            "groups",
+            arr(obj(&[
+                ("sha256", s()),
+                ("size", u()),
+                ("recoverable_bytes", null(u())),
+                ("physical_sharing_unknown", b()),
+                ("copies", arr(r("physical_copy"))),
+                ("copies_omitted", u()),
+            ])),
+        ),
+        ("groups_omitted", u()),
+        (
+            "unresolved",
+            arr(obj(&[
+                ("size", u()),
+                ("inodes", u()),
+                ("bytes_to_verify", u()),
+                ("members", arr(merge(obj(&path_name()), obj(&[("cause", en(&causes))])))),
+                ("members_omitted", u()),
+            ])),
+        ),
+        ("unresolved_omitted", u()),
+        ("hardlinks", arr(r("physical_copy"))),
+        ("hardlinks_omitted", u()),
     ]);
     let provider_status = obj(&[
         ("id", s()),
@@ -388,6 +516,8 @@ fn defs() -> Vec<(&'static str, Value)> {
             ]),
         ),
         ("mode", en(&["system", "user", "portable"])),
+        // A scan with --rules reads a rule directory and no installation.
+        ("scan_mode", en(&["system", "user", "portable", "rules-dir"])),
         ("result", en(RESULTS)),
         ("verdict", en(&["DETECTED", "NO_MATCH", "NOT_EVALUATED"])),
         ("coverage", en(&["COMPLETE", "PARTIAL", "NOT_SCANNED", "NOT_UNPACKED"])),
@@ -418,9 +548,23 @@ fn defs() -> Vec<(&'static str, Value)> {
                 ("source", s()),
                 ("provider", s()),
                 ("?author", s()),
+                // As declared by the rule itself; absent when it declares none.
+                (
+                    "?rule_metadata",
+                    json!({ "type": "object", "properties": RULE_METADATA_KEYS.iter().map(|k| (k.to_string(), s())).collect::<Map<_, _>>(), "additionalProperties": false }),
+                ),
+                // Since 0.6: only if the rule matched a normalised view of the content.
+                ("?content_view", en(&["normalized_text", "normalized_html"])),
             ]),
         ),
+        ("overview", overview),
+        ("comparison", comparison),
+        ("detection_groups", detection_groups),
+        ("owner", obj(&[("uid", u()), ("gid", u()), ("user", null(s()))])),
+        ("sha256", s()),
         ("file_result", file_result),
+        ("physical_copy", physical_copy),
+        ("duplicates", duplicates),
         ("counts", counts),
         ("scan_metrics", scan_metrics),
         ("check", obj(&[("check", s()), ("level", en(CHECK_LEVELS)), ("category", en(&["operational", "security"])), ("detail", s())])),
@@ -505,7 +649,7 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                 ("sparse_hole_base", json!({ "anyOf": [u(), c("unlimited")] })),
                 ("sparse_hole_factor", u()),
                 ("profile", s()),
-                ("mode", null(r("mode"))),
+                ("mode", null(r("scan_mode"))),
                 ("generation", null(s())),
                 ("incremental", b()),
                 ("full", b()),
@@ -516,10 +660,21 @@ pub(crate) fn all() -> Vec<OutputSchema> {
         ("metrics", r("scan_metrics")),
         ("complete", b()),
         ("result", r("result")),
-        ("exit_code", json!({ "enum": [0, 1, 2] })),
+        // The process exit code: 4 = nothing detected and the result could not be recorded.
+        ("exit_code", json!({ "enum": [0, 1, 2, 4] })),
         ("files", arr(r("file_result"))),
         ("?state_unavailable", obj(&[("reason", s())])),
         ("?interrupted", obj(&[("code", u())])),
+        // Since 0.6, only with `scan --duplicates`.
+        ("?duplicates", r("duplicates")),
+        (
+            "?previous_detections",
+            obj(&[
+                ("previous_scan_id", s()),
+                ("not_verified", arr(obj(&[("path", s()), ("?path_hex", s()), ("reason", en(compare::NOT_VERIFIED_REASONS))]))),
+                ("omitted", u()),
+            ]),
+        ),
         // Since 0.3; optional so that persisted 0.2-p2 reports still validate.
         ("?scope_coverage", r("scope_coverage")),
         ("?detection_coverage", r("detection_coverage")),
@@ -527,6 +682,9 @@ pub(crate) fn all() -> Vec<OutputSchema> {
         // Since 0.5; optional like the blocks above.
         ("?summary", r("summary")),
         ("?signatures", r("signatures")),
+        // Since 0.6.
+        ("?overview", r("overview")),
+        ("?detection_groups", r("detection_groups")),
     ]);
     let id_verdict =
         || vec![("scan_id", s()), ("result", r("result")), ("verdict", r("verdict_text")), ("file_coverage", r("file_coverage"))];
@@ -574,6 +732,9 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                 ("file_coverage", r("file_coverage")),
                 ("exit_code", int()),
                 ("counts", r("counts")),
+                ("overview", r("overview")),
+                ("detection_groups", r("detection_groups")),
+                ("comparison", r("comparison")),
             ]),
         ),
         sch("report-list", "report list --json", rv, obj(&[("scans", arr(r("scan_row")))])),
@@ -586,12 +747,16 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                 vec![
                     ("files_detected", u()),
                     ("detections_by_provider", map(u())),
+                    ("detection_groups", r("detection_groups")),
                     (
                         "files",
                         arr(obj(&[
                             ("path", s()),
-                            // Not part of the canonical file result: always null (open item, CLI_DOCS.md).
-                            ("sha256", null(s())),
+                            // Null = not computed for this file (see the scan report).
+                            ("sha256", null(r("sha256"))),
+                            ("size", null(u())),
+                            ("owner", null(r("owner"))),
+                            ("modified_at", null(s())),
                             ("coverage", r("coverage")),
                             ("findings", arr(r("finding"))),
                         ])),
@@ -599,6 +764,7 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                 ],
             ),
         ),
+        sch("report-compare", "report compare --json", rv, with(id_verdict(), vec![("comparison", r("comparison"))])),
         sch(
             "report-coverage",
             "report coverage --json",
@@ -652,6 +818,9 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                 ("generation", s()),
                 ("created_at", s()),
                 ("engine_version", s()),
+                ("program_version", s()),
+                // false: another version compiled the generation and counted its rules.
+                ("compiled_by_this_version", b()),
                 ("by_provider", null(map(r("group_totals")))),
                 ("exclusions", null(r("exclusion_report"))),
                 ("excluded_providers", arr(r("excluded_provider"))),
@@ -969,6 +1138,7 @@ pub(crate) fn all() -> Vec<OutputSchema> {
                     ("id", s()),
                     ("active", b()),
                     ("created_at", s()),
+                    ("engine_version", s()),
                     ("sources", u()),
                     ("rules_active", u()),
                     ("providers", arr(s())),

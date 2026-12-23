@@ -14,6 +14,7 @@
 # meta:mutates="output,worktree,tmp"
 #
 # Assisted-by: Claude Code (Anthropic) — inventory generator, invariant rules, self-test and baseline diff implementation
+# Assisted-by: Claude Code (Anthropic) — defect-closure invariants (input slicing, bounded kernel reads, permission reach, same-descriptor verification) and their negative fixtures
 # =============================================================================
 """Architecture inventory, invariant gate and baseline diff (IMVSCAN-ARCH-INV-001).
 
@@ -126,6 +127,9 @@ RULES = [
 ]
 # Rules that may never be allowlisted.
 NO_ALLOW = {"NET-001", "UNSAFE-001"}
+# Kernel telemetry probes and the governor modules that build samples from them (TEL-002).
+PROBE_FILES = {"src/platform/" + f for f in ("cgroup.rs", "cpus.rs", "diskstats.rs", "meminfo.rs", "mountstats.rs", "psi.rs",
+                                              "reading.rs", "topology.rs")} | {"src/governor/kernel.rs", "src/governor/telemetry.rs"}
 
 
 def rel(root, p):
@@ -230,6 +234,25 @@ def load_allowlist(path):
     return out
 
 
+def fn_body(root, path, name):
+    """Code of the top-level function `name` (up to its closing brace in column 0), comments removed."""
+    out, inside = [], False
+    with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
+        for line in fh.read().split("\n"):
+            if not inside and re.match(rf"(pub(\([^)]*\))?\s+)?fn {name}\b", line):
+                inside = True
+                line = line.split(name, 1)[1]
+            if inside:
+                if line.startswith("}"):
+                    break
+                out.append(strip_line(line))
+    return "\n".join(out)
+
+
+def grep_file(grep, path, pattern):
+    return [h for h in grep(pattern) if h["file"] == path]
+
+
 def structural_checks(root, sites):
     """Invariants that are not 'category outside allowlist'."""
     res = []
@@ -299,6 +322,27 @@ def structural_checks(root, sites):
     hits = grep(r"\bfn exit_code\(")
     add("RPT-002", "Exactly one result/exit-code mapping (src/reporting/mod.rs)",
         [] if [h["file"] for h in hits] == ["src/reporting/mod.rs"] else hits or [{"file": "src", "line": 0, "text": "no fn exit_code"}])
+    # Completeness is derived from what stopped the walk: only the recorded cancellation does.
+    v = [h for h in grep(r"\bcomplete:\s*(true|false)\b") if h["file"] == "src/scanjob.rs"]
+    if not grep_file(grep, "src/scanjob.rs", r"\bcomplete:\s*interrupted\.is_none\(\)"):
+        v.append({"file": "src/scanjob.rs", "line": 0, "text": "ScanReport.complete must be interrupted.is_none()"})
+    v += [h for h in grep(r"(^|[^A-Za-z_])walk(_until)?\(") if h["file"] != "src/filesystem/walker.rs"
+          and not re.search(r"\bwalk_until\(roots, walk_opts, &\|\| cancelled\(opts\),", h["text"])]
+    if re.search(r"\|\||deadline|budget", fn_body(root, "src/engine/mod.rs", "cancelled")):
+        v.append({"file": "src/engine/mod.rs", "line": 0, "text": "fn cancelled must depend on the cancellation token only"})
+    add("RPT-003", "An early end of the walk is always recorded: only the reported cancellation stops it, and 'complete' derives from it", v)
+    # Scan scope: pseudo filesystems are recognised by type, for every root and crossed mount.
+    walker, v = "src/filesystem/walker.rs", []
+    for f, fn, call in ((walker, "walk_root", r"\broot_refusal\("), (walker, "list_dir", r"\bcrossing\("),
+                        (walker, "crossing", r"\bfs_class\("), (walker, "root_refusal", r"\bfs_class\("),
+                        (walker, "fs_magic", r"\bfstatfs\("), ("src/scanjob.rs", "run", r"\brefuse_pseudo_roots\("),
+                        ("src/scanjob.rs", "refuse_pseudo_roots", r"\bpseudo_root\(")):
+        # Both a directory and a single file can be a root or a mount.
+        need = 2 if fn in ("walk_root", "list_dir") else 1
+        if len(re.findall(call, fn_body(root, f, fn))) < need:
+            v.append({"file": f, "line": 0, "text": f"fn {fn} must call {call} at least {need} time(s)"})
+    v += [h for h in grep(r"\"/(proc|sys)\b") if h["file"] == walker]
+    add("SCOPE-001", "Every scan root and crossed mount is classified by filesystem type (fstatfs), never by path, before it is entered", v)
     # Terminal output: one sink, one escaping authority (untrusted paths and ids never reach a
     # terminal raw). Machine formats go through the same sink unescaped (output::raw / json).
     add("OUT-001", "stdout/stderr are written only by the CLI output sink (src/output.rs)",
@@ -319,6 +363,149 @@ def structural_checks(root, sites):
         + [s for s in sites["fs_writer"] if s["file"].startswith("src/filesystem/") and not s["test"]])
     add("LOCK-001", "Generation compile/activate/rollback hold the signatures flock",
         [] if len(grep(r"let _lock = lock\(paths\)\?")) >= 3 else [{"file": "src/generation/mod.rs", "line": 0, "text": "expected 3 lock() call sites"}])
+    # Governor telemetry (ADR-072; BUDGET.md section 8.1): unknown is never unlimited. Every
+    # value of the governor's sample carries an explicit state (Reading), never a bare Option
+    # whose None could mean "no limit" as well as "unreadable"; and the kernel probes never
+    # test presence with exists/is_file/is_dir, which turn a permission error into "absent".
+    add("TEL-001", "Governor telemetry sample fields carry an explicit state (no Option anywhere in src/governor/telemetry.rs)",
+        grep_file(grep, "src/governor/telemetry.rs", r"\bOption\b"))
+    add("TEL-002", "Kernel probes test presence only through reading::presence (no exists/is_file/is_dir)",
+        [h for h in grep(r"\.(exists|is_file|is_dir|try_exists)\(") if h["file"] in PROBE_FILES])
+    # Product files name a planned change by what it does, never by an internal work-item number:
+    # a reader of the product cannot resolve one, and the plan is not part of the product.
+    # Architecture and owner decisions (ADR-nnn, OD-...) are citable and not covered. No exception.
+    plan_id, v = re.compile(r"\b(BUD|GOV|RDR|GAP|PKGF|CIG|RQ)-[0-9]+\b"), []
+    files = [os.path.join(root, f) for f in sorted(os.listdir(root)) if f.endswith((".md", ".toml"))]
+    for top in ("src", "tests", "docs", "packaging", "scripts", "examples", "fuzz", "crates", ".github"):
+        for d, dirs, names in os.walk(os.path.join(root, top)):
+            dirs[:] = sorted(x for x in dirs if x not in ("target", "__pycache__"))
+            files += [os.path.join(d, f) for f in sorted(names)]
+    for p in files:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                m = plan_id.search(line)
+                if m:
+                    v.append({"file": rel(root, p), "line": n, "text": line[max(0, m.start() - 60):m.end() + 60].strip()})
+    add("DOC-001", "No internal work-item number in product files (name the change by what it does)", v)
+    # Untrusted text (kernel files, rule files, reports) is never sliced at an offset computed
+    # by arithmetic on a delimiter position: `&s[s.rfind(')')? + 2..]` panics when the
+    # delimiter is the last byte or is followed by a multi-byte character. Take the rest
+    # with `str::get(i + n..)?`, `split_once` or `split_at_checked` instead (no exception).
+    add("KPARSE-001", "No slice or index at a find/rfind/position offset adjusted by arithmetic (use str::get / split_once)",
+        grep(r"\[[^\]]*\b(r?find|r?position|find_map)\(.*?\)\??\s*[+-]"))
+    # Kernel files are read only through platform::read_bounded (byte cap, never truncated).
+    # KREAD-001: a line naming a /proc or /sys path never opens or reads it with another API.
+    # KREAD-002: a kernel-reading module (src/platform/, src/governor/, or any file naming a /proc or
+    #     /sys path) has no unbounded read primitive; one is accepted only with take() on the
+    #     same line (the bounded reader itself). No exception.
+    klit = re.compile(r'"/(proc|sys)(/|")')
+    open_api = re.compile(r"fs::read(_to_string|_dir|_link)?\(|File::open\(|OpenOptions|read_to_(string|end)\(|BufReader|rustix::fs::open(at)?\(|io::copy\(")
+    unbounded = re.compile(r"fs::read(_to_string)?\(|\.read_to_string\(|read_to_end\(|BufReader|io::copy\(|read_until\(|read_line\(")
+    va, vb = [], []
+    for p in rust_files(root, "src"):
+        r = rel(root, p)
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+        tests = test_regions(lines)
+        code = [(n, strip_line(line), line) for n, line in enumerate(lines, 1) if n not in tests]
+        kernel_module = r.startswith(("src/platform/", "src/governor/")) or any(klit.search(c) for _, c, _ in code)
+        for n, c, line in code:
+            hit = {"file": r, "line": n, "text": line.strip()[:160]}
+            if klit.search(c) and open_api.search(c) and "read_bounded(" not in c:
+                va.append(hit)
+            if kernel_module and unbounded.search(c) and not re.search(r"\btake\(", c):
+                vb.append(hit)
+    add("KREAD-001", "A /proc or /sys path is opened or read only through platform::read_bounded", va)
+    add("KREAD-002", "Kernel-reading modules (src/platform/, src/governor/, files naming /proc or /sys) have no unbounded read", vb)
+    # Permission reach: iMVScan changes modes or owners only of what it created. In src/ a
+    # mode or owner change exists only in the two platform helpers that enforce that
+    # (AppDir::set_mode_if_created: a directory this call created; set_tree_mode_at: entries
+    # below a managed directory owned by the process's user, single-link files). Shipped
+    # package scripts create missing directories with their mode and never re-mode or
+    # re-own an existing path. No exception.
+    perm = re.compile(r"\bf?chmod(at)?\(|\bset_permissions\(|\.set_mode\(|\b[fl]?chown(at)?\(")
+    perm_fns = {"set_mode_if_created", "set_tree_mode_at"}
+    v = []
+    for p in rust_files(root, "src"):
+        r = rel(root, p)
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+        tests, fn = test_regions(lines), None
+        for n, line in enumerate(lines, 1):
+            c = strip_line(line)
+            m = re.search(r"\bfn\s+(\w+)", c)
+            if m:
+                fn = m.group(1)
+            if n not in tests and perm.search(c) and not (r == "src/platform/mod.rs" and fn in perm_fns):
+                v.append({"file": r, "line": n, "text": line.strip()[:160]})
+    add("PERM-001", "Mode/owner changes in src/ only in AppDir::set_mode_if_created and set_tree_mode_at (created or own entries only)", v)
+    v = []
+    # Commands that set a mode or an owner: also install(1) (not "apt-get install").
+    sh_perm = re.compile(r"(^|[\s;&|(`])(chmod|chown|chgrp|setfacl|chattr)\b|\binstall\s+(-\S+\s+)*(-[A-Za-z]*[dDmog]\b|--(mode|owner|group|directory)\b)")
+    pkg = os.path.join(root, "packaging", "scripts")
+    for f in sorted(os.listdir(pkg)) if os.path.isdir(pkg) else []:
+        with open(os.path.join(pkg, f), encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                c = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+                if sh_perm.search(c):
+                    v.append({"file": f"packaging/scripts/{f}", "line": n, "text": line.strip()[:160]})
+    add("PERM-002", "Shipped package scripts never change the mode or owner of an existing path", v)
+    # The installer runs as root on an operator's system. It may set a mode only on the private
+    # directory it made with mktemp ("$W") and what it put there; it changes no owner.
+    v = []
+    own = re.compile(r"\bchmod (-R )?[0-7a-z+]+ \"\$W(?![^\"]*\.\.)(/[^\"]*)?\"(?=\s*(2>/dev/null)?\s*(;|$))")
+    mkdir_mode = re.compile(r"\bmkdir\b[^;&|]*\s(-[A-Za-z]*m|--mode)\b")
+    inst = os.path.join(root, "packaging", "install.sh")
+    if os.path.isfile(inst):
+        with open(inst, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                if not line.lstrip().startswith("#") and (sh_perm.search(own.sub("", line)) or mkdir_mode.search(line)):
+                    v.append({"file": "packaging/install.sh", "line": n, "text": line.strip()[:160]})
+    else:
+        v.append({"file": "packaging/install.sh", "line": 0, "text": "not found"})
+    add("PERM-003", "The installer sets modes only inside its private temporary directory and changes no owner", v)
+    # The default format of a scan depends on whether stdout is a terminal: what is shipped or shown
+    # as an example names the format.
+    v = []
+    call = {".py": re.compile(r'"scan"\s*,'), ".sh": re.compile(r'(^|[\s"])scan\s+(--[a-z]|"?\$|/)'),
+            ".md": re.compile(r"\bimvscan(\s+--root\s+\S+|\s+--user)*\s+scan\s+([-/<\[.$\"~]|PATH)")}
+    for sub in ("README.md", "docs", "packaging", "scripts", "examples", "git-hooks"):
+        top = os.path.join(root, sub)
+        paths = [top] if os.path.isfile(top) else sorted(os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs)
+        for p in paths:
+            r, ext = rel(root, p), os.path.splitext(p)[1]
+            if r.startswith(("docs/man/", "docs/reference/", "docs/completions/", "docs/schemas/")) or r == "scripts/ci/project-health.py":
+                continue
+            if ext not in call and (ext or sub.startswith("docs")):
+                continue
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                for n, line in enumerate(fh, 1):
+                    if call.get(ext, call[".sh"]).search(line) and "--format" not in line and (ext == ".md" or not line.lstrip().startswith("#")):
+                        v.append({"file": r, "line": n, "text": line.strip()[:160]})
+    add("CLI-001", "Every shipped script and example that runs a scan names its --format", v)
+    # Verify and use from the same descriptor. Code that verifies a file (digest, size, type)
+    # and then uses it opens it once, through platform::open_regular (regular file checked with
+    # fstat on the descriptor that is read) or its whole-file readers read_regular and
+    # read_regular_text, and syncs directories through platform::sync_dir. FDV-001: no other call
+    # that opens a path for reading, in the modules that read rules, state, settings or reports.
+    # FDV-002: no question about a path (metadata, exists, is_file, is_dir) in the signature,
+    # generation and feed modules: type and size come from the open descriptor, listings from
+    # platform::regular_entries. The state module keeps path stamps of the database that SQLite
+    # itself opens by name (section 6.1).
+    fdv_open = re.compile(r"\bFile::open\b|\.read\(true\)|\bfs::(read|read_to_string|copy)\b|\brustix::fs::open(at2?)?\b"
+                          r"|\buse\s+(std::)?fs::[^;]*\b(read|read_to_string|copy|File)\b")
+    fdv_stat = re.compile(r"\bfs::((symlink_)?metadata|exists)\b|\.((symlink_)?metadata|exists|try_exists|is_file|is_dir|is_symlink)\("
+                          r"|\brustix::fs::(stat|lstat|statat|statx|access|accessat)\b")
+    v1, v2 = [], []
+    for h in grep(fdv_open.pattern):
+        if h["file"].startswith(("src/signatures/", "src/generation/", "src/feeds/", "src/state/", "src/config/", "src/metrics/",
+                                 "src/scanjob.rs", "src/report_cmd.rs")):
+            v1.append(h)
+    for h in grep(fdv_stat.pattern):
+        if h["file"].startswith(("src/signatures/", "src/generation/", "src/feeds/")):
+            v2.append(h)
+    add("FDV-001", "Rule, state, settings and report files are read only via platform::open_regular and its readers (one open, fd-checked)", v1)
+    add("FDV-002", "Signature/generation/feed modules never ask about a path: type and size come from the open descriptor", v2)
     return res
 
 
@@ -375,11 +562,56 @@ MUTATIONS = {
     "src/reporting/mod.rs": "fn write_atomic() {}\nfn resolve() {}\nfn m10() { let _ = std::fs::File::create(\"x\"); }\n"
                             "fn escape_text() {}\nfn m12() { println!(\"raw {}\", 1); }\n",
     "src/scanjob.rs": "fn exit_code() {}\nfn m11(_: &rusqlite::Connection) {}\n",
+    "src/governor/telemetry.rs": "pub struct M13 {\n    pub limit: Option<u64>,\n}\n",
+    "src/platform/cgroup.rs": "fn m14(p: &Path) -> bool { p.exists() }\n",
+    # Negative fixture for DOC-001 (split so that this file does not match its own rule).
+    "src/governor/policy.rs": "// arrives with the engine hooks (GOV" + "-3)\n",
+    # Negative fixture for KPARSE-001: the slice that panicked in platform::cpu_time_ms.
+    "src/platform/mod.rs": "fn m13(s: &str) -> &str { &s[s.rfind(')').unwrap() + 2..] }\n",
+    # Negative fixtures: KREAD-001, the unbounded boot-id read; KREAD-002, an unbounded read in
+    # a kernel-reading module through a root passed in by the caller (no literal on the line).
+    "src/state/jobs.rs": "fn m14() -> String { std::fs::read_to_string(\"/proc/sys/kernel/random/boot_id\").unwrap_or_default() }\n",
+    "src/platform/paths.rs": "fn m15(root: &std::path::Path) { let _ = std::fs::read(root.join(\"meminfo\")); }\n",
+    # Negative fixtures: PERM-001, the state directory repair (fchmod of a directory that may
+    # have existed); PERM-002, a package script re-moding an existing directory.
+    "src/state/mod.rs": "fn m16(fd: &std::os::fd::OwnedFd) { let _ = rustix::fs::fchmod(fd, rustix::fs::Mode::from_raw_mode(0o700)); }\n",
+    "packaging/scripts/pkg-lifecycle.sh": "chmod 0700 \"$R/var/lib/imvscan/db\"\n",
+    # PERM-003: the installer re-modes an existing directory beside its own.
+    "packaging/install.sh": "chmod 0755 \"$W\" \"$R/var/lib/imvscan\"\n",
+    # Negative fixtures: FDV-002, the type check by path before a copy (the old import and
+    # local-rules listing); FDV-001, the reopen by name after that check (old copy_verified).
+    "src/generation/mod.rs": "fn m17(p: &Path) -> bool { std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) }\n"
+                             "fn m18(p: &Path) { let _ = std::fs::File::open(p); }\n",
 }
+# Single lines that a rule once let pass: (rule, file, line). Each must be reported by itself.
+LINE_FIXTURES = [
+    ("FDV-001", "src/generation/mod.rs", "fn rx1(p: &Path) -> std::io::Result<Vec<u8>> { std::fs::read(p) }"),
+    ("FDV-001", "src/feeds/mod.rs", "fn rx2(p: &Path) -> std::io::Result<String> { std::fs::read_to_string(p) }"),
+    ("FDV-001", "src/state/migrate.rs", "use std::fs::{read_dir, read_to_string};"),
+    ("FDV-001", "src/config/mod.rs", "fn rx5(p: &Path) { let _ = std::fs::read_to_string(p); }"),
+    ("FDV-002", "src/generation/mod.rs", "fn rx3(p: &Path) -> bool { p.is_file() }"),
+    ("FDV-002", "src/feeds/mod.rs", "fn rx6(p: &Path) -> bool { std::fs::exists(p).unwrap_or(false) || p.exists() }"),
+    ("TEL-001", "src/governor/telemetry.rs", "pub struct Rx { pub(crate) limit: Option<u64>, }"),
+    ("TEL-001", "src/governor/telemetry.rs", "struct Ry(Option<u64>);"),
+    ("SCOPE-001", "src/filesystem/walker.rs", "fn rx4(p: &str) -> bool { p.starts_with(\"/proc\") }"),
+    ("CLI-001", "packaging/install.sh", 'n=$("$R$BIN" --root "$t" scan --all "$W/test-scan" | grep -c DETECTED)'),
+    ("CLI-001", "scripts/p0/bench.py", 'subprocess.run([a.bin, "scan", "--rules", tree])'),
+    ("CLI-001", "README.md", "imvscan --root ./iroot scan /var/www | jq .result"),
+    ("PERM-002", "packaging/scripts/pkg-lifecycle.sh", "install -d -m 0777 \"$R/etc/imvscan\""),
+    ("PERM-003", "packaging/install.sh", "chmod 0777 \"$W/../../etc\""),
+    ("PERM-003", "packaging/install.sh", "install -d -m 0777 /etc/imvscan"),
+    ("PERM-003", "packaging/install.sh", "mkdir -p -m 0777 /etc/imvscan"),
+]
+# Replacements (file, old, new) in the mutated copy, for rules that a needed call must keep passing.
+REPLACEMENTS = [
+    ("src/filesystem/walker.rs", "crossing(dir, &name", "no_check(dir, &name"),
+    ("src/scanjob.rs", "complete: interrupted.is_none()", "complete: true"),
+]
 EXPECT_FAIL = {"NET-001", "IPC-001", "PROC-001", "CHAN-001", "THR-001", "UNSAFE-001", "FFI-001", "DBW-001", "FSW-001",
                "FSW-002", "ENV-001", "GLOB-001", "PANIC-001", "EXIT-001", "UNSAFE-002", "FEAT-001", "BUILD-001",
                "PATH-001", "PATH-002", "PATH-003", "ATOM-001", "ATOM-002", "RPT-001", "RPT-002", "RO-001", "DBC-001",
-               "FEAT-002", "OUT-001", "OUT-002"}
+               "FEAT-002", "OUT-001", "OUT-002", "RPT-003", "SCOPE-001", "TEL-001", "TEL-002", "DOC-001",
+               "KPARSE-001", "KREAD-001", "KREAD-002", "PERM-001", "PERM-002", "PERM-003", "FDV-001", "FDV-002", "CLI-001"}
 
 
 def run_self_test(root, allowlist):
@@ -390,13 +622,24 @@ def run_self_test(root, allowlist):
         print(f"self-test: clean tree already fails {clean['failed']}")
         return 1
     with tempfile.TemporaryDirectory(prefix="imvscan-arch-") as t:
-        for x in ("src", "tests"):
+        for x in ("src", "tests", "packaging/scripts", "scripts/p0"):
             shutil.copytree(os.path.join(root, x), os.path.join(t, x))
-        for x in ("Cargo.toml", "rust-toolchain.toml"):
+        for x in ("Cargo.toml", "rust-toolchain.toml", "packaging/install.sh", "README.md"):
             shutil.copy(os.path.join(root, x), os.path.join(t, x))
         for f, text in MUTATIONS.items():
             with open(os.path.join(t, f), "a", encoding="utf-8") as fh:
                 fh.write(text)
+        for _, f, line in LINE_FIXTURES:
+            with open(os.path.join(t, f), "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        for f, old, new in REPLACEMENTS:
+            with open(os.path.join(t, f), encoding="utf-8") as fh:
+                text = fh.read()
+            if old not in text:
+                print(f"self-test: FAILED, {f} no longer contains {old!r}: update REPLACEMENTS")
+                return 1
+            with open(os.path.join(t, f), "w", encoding="utf-8") as fh:
+                fh.write(text.replace(old, new))
         cp = os.path.join(t, "Cargo.toml")
         with open(cp, encoding="utf-8") as fh:
             c = fh.read()
@@ -408,10 +651,12 @@ def run_self_test(root, allowlist):
             fh.write("fn main() {}\n")
         bad = run_check(t, allowlist)
     missed = sorted(EXPECT_FAIL - set(bad["failed"]))
+    seen = {(r["id"], v["file"], v["text"]) for r in bad["results"] for v in r["violations"]}
+    missed += [f"{r} ({line})" for r, f, line in LINE_FIXTURES if (r, f, line) not in seen]
     if missed:
         print(f"self-test: FAILED, mutations not detected by: {', '.join(missed)}")
         return 1
-    print(f"self-test: OK (clean tree passes; {len(EXPECT_FAIL)} rules observed to fail on mutations)")
+    print(f"self-test: OK (clean tree passes; {len(EXPECT_FAIL)} rules observed to fail on mutations, {len(LINE_FIXTURES)} single lines reported)")
     return 0
 
 

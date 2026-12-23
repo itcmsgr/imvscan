@@ -27,20 +27,19 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 const GEN: &str = "var/lib/imvscan/signatures/generations/000001";
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-sl-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -85,12 +84,6 @@ impl Root {
     fn health_generation(&self) -> Value {
         let (_, v, _) = self.run(&["report", "health", "--json"]);
         v["checks"].as_array().unwrap().iter().find(|c| c["check"] == "signature_generation").cloned().unwrap_or(Value::Null)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

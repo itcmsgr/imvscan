@@ -34,6 +34,7 @@
 # file; nothing on the VMs needs credentials; MAC is never disabled. The guest CPU is the host
 # CPU (EL9 needs x86-64-v2 and EL10 x86-64-v3; the generic default model boots neither).
 set -eu
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 tests=$(dirname "$here")
 pkgdir=$(dirname "$tests")
@@ -57,7 +58,7 @@ host() { timeout "${T:-120}" ssh $SSHO "$LAB_HOST" "$@"; }
 # shellcheck disable=SC2086  # option string or word list, split on purpose
 vm() { ip=$1; shift; timeout "${T:-600}" ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "$@"; }
 # shellcheck disable=SC2086  # option string or word list, split on purpose
-vm_put() { ip=$1; src=$2; dst=$3; tar -C "$(dirname "$src")" -cf - "$(basename "$src")" | timeout 600 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "mkdir -p $dst && tar -xf - -C $dst"; }
+vm_put() { ip=$1; src=$2; dst=$3; tar -C "$(dirname "$src")" -cf - "$(basename "$src")" | timeout 600 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "tar -xf - -C $dst"; }
 virsh_() { host virsh -c qemu:///system "$@"; }
 
 image_of() {
@@ -153,6 +154,8 @@ destroy() { # name: exact domain, its NVRAM and exactly its two volumes
 }
 
 stage_tests() { # ip artifacts
+    # A new directory: mkdir without -p fails when the name exists.
+    vm "$1" "mkdir /var/tmp/imvscan-lab-in" || die "cannot create the test directory in the VM"
     vm_put "$1" "$2" /var/tmp/imvscan-lab-in
     vm_put "$1" "$tests" /var/tmp/imvscan-lab-in
     vm_put "$1" "$pkgdir/rpm-build.sh" /var/tmp/imvscan-lab-in
@@ -192,14 +195,14 @@ build_rpm() { # artifacts
     ip=$(vm_ip "$name") || { destroy "$name"; die "no SSH to the build VM"; }
     stage_tests "$ip" "$art"
     a=/var/tmp/imvscan-lab-in/$(basename "$art")
-    T=900 vm "$ip" "sudo dnf -y -q install rpm-build && sh /var/tmp/imvscan-lab-in/rpm-build.sh $a/rpm-input /var/tmp/imvscan-lab-rpm" > "$RUN/b.log" 2>&1 || { cat "$RUN/b.log"; destroy "$name"; die "rpmbuild failed"; }
+    T=900 vm "$ip" "sudo dnf -y -q install rpm-build && sh /var/tmp/imvscan-lab-in/rpm-build.sh $a/rpm-input /var/tmp/imvscan-lab-in/rpm" > "$RUN/b.log" 2>&1 || { cat "$RUN/b.log"; destroy "$name"; die "rpmbuild failed"; }
     # shellcheck disable=SC2086  # option string or word list, split on purpose
-    timeout 300 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "cd /var/tmp/imvscan-lab-rpm && tar -cf - imvscan-*.rpm" | tar -xf - -C "$art"
+    timeout 300 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "cd /var/tmp/imvscan-lab-in/rpm && tar -cf - imvscan-*.rpm" | tar -xf - -C "$art"
     for v in previous fail-preinst fail-postinst; do
         [ -d "$art/test/$v/rpm-input" ] || continue
-        T=600 vm "$ip" "sh /var/tmp/imvscan-lab-in/rpm-build.sh $a/test/$v/rpm-input /var/tmp/imvscan-lab-rpm-$v" > /dev/null 2>&1
+        T=600 vm "$ip" "sh /var/tmp/imvscan-lab-in/rpm-build.sh $a/test/$v/rpm-input /var/tmp/imvscan-lab-in/rpm-$v" > /dev/null 2>&1
         # shellcheck disable=SC2086  # option string or word list, split on purpose
-        timeout 300 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "cd /var/tmp/imvscan-lab-rpm-$v && tar -cf - imvscan-*.rpm" | tar -xf - -C "$art/test/$v"
+        timeout 300 ssh $SSHO -i "$LAB_KEY" -J "$LAB_HOST" "$VMUSER@$ip" "cd /var/tmp/imvscan-lab-in/rpm-$v && tar -cf - imvscan-*.rpm" | tar -xf - -C "$art/test/$v"
     done
     T=60 vm "$ip" "sudo shutdown -h now" > /dev/null 2>&1 || true
     sleep 10

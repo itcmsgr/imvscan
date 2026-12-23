@@ -20,16 +20,20 @@ certified it.
 
 | Project | Authors and maintainers | What it gave us | Usage | Licence | Link |
 |---|---|---|---|---|---|
+| bartblaze Yara-rules | @bartblaze | YARA rules for web shells in image files and trojanised Monero programs, included unmodified in our packages | IN THE PRODUCT | MIT | <https://github.com/bartblaze/Yara-rules> |
 | ClamAV | Cisco Talos and contributors | Published signature formats that we read; reference program for our lab tests | FORMAT SUPPORT, BUILD AND TEST | Program: GPL-2.0. Databases: see the provider | <https://www.clamav.net> |
 | Detection Rule License | SigmaHQ | The licence text that keeps rule authors visible | IN THE PRODUCT | See the project | <https://github.com/SigmaHQ/Detection-Rule-License> |
 | EICAR test file | EICAR | Harmless standard file for testing scanners | BUILD AND TEST | See the project | <https://www.eicar.org> |
+| ESET malware-ioc | ESET Research; authors of the included rules: Marc-Etienne M.Léveillé, Olivier Bilodeau and Peter Kálnai | YARA rules for the Linux server malware Mumblehard, Rakos and Onimiki, included unmodified in our packages | IN THE PRODUCT | BSD-2-Clause | <https://github.com/eset/malware-ioc> |
 | Linux Malware Detect | Ryan MacDonald, R-fx Networks and contributors | Signature formats for Linux hosting malware | FORMAT SUPPORT | Program: GPL-2.0. Signature data: see the provider | <https://github.com/rfxn/linux-malware-detect> |
 | MalwareBazaar | abuse.ch and Spamhaus | Community malware hashes. We ship only a provider description, switched off | EXTERNAL DATA SOURCE | See the provider | <https://bazaar.abuse.ch> |
 | Mitigating Web Shells | NSA Cybersecurity and the Australian Signals Directorate | Public guidance on finding web shells | RESEARCH | CC0-1.0 | <https://github.com/nsacyber/Mitigating-Web-Shells> |
 | MITRE ATT&CK | The MITRE Corporation | Common description of web shell techniques | RESEARCH | MITRE ATT&CK terms of use | <https://attack.mitre.org> |
 | php-malware-finder | NBS System, Julien Voisin and contributors | Published ideas for recognising obfuscated PHP | RESEARCH | LGPL-3.0 | <https://github.com/jvoisin/php-malware-finder> |
+| ReversingLabs YARA rules | ReversingLabs | YARA rules for Linux backdoors, ransomware, wipers and a rootkit, included unmodified in our packages | IN THE PRODUCT | MIT | <https://github.com/reversinglabs/reversinglabs-yara-rules> |
 | Sanesecurity | Sanesecurity and its signature authors | Free extra signatures. We ship only a provider description, switched off | EXTERNAL DATA SOURCE | See the provider | <https://sanesecurity.com> |
 | signature-base | Florian Roth and the rule authors, among them Arnim Rupp, Jeff Beley, Mandiant, Max Altgelt, Nils Kuhnert, RussianPanda and Stefan Molls | YARA rules for web shells and Linux malware, included unmodified in our packages | IN THE PRODUCT | DRL 1.1, except rules that name another licence | <https://github.com/Neo23x0/signature-base> |
+| Stratosphere yara-rules | Lisandro Ubiedo (@_lubiedo), Stratosphere | YARA rules for Linux backdoors, bots and miners, included unmodified in our packages, in a directory of their own | IN THE PRODUCT | CC BY-SA 4.0 | <https://github.com/stratosphereips/yara-rules> |
 | YARA | Victor M. Alvarez, VirusTotal and contributors | The rule language of the detection community | FORMAT SUPPORT | BSD-3-Clause | <https://github.com/VirusTotal/yara> |
 | YARA Forge | YARAHQ | Overview of public YARA rule collections and their licences | RESEARCH | GPL-3.0; each rule set keeps its own | <https://github.com/YARAHQ/yara-forge> |
 

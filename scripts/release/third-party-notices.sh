@@ -23,6 +23,7 @@
 # Without METADATA_JSON the inventory covers every supported target, default and all features.
 # Rules and data sources: scripts/release/third-party-licenses.py.
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
     --licenses) shift; exec python3 -I scripts/release/third-party-licenses.py licenses "$@" ;;

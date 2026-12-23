@@ -36,6 +36,7 @@
 #
 # Usage: scripts/release/owner-signoff.sh [BASE] [BRANCH]   (defaults: root commit, master)
 set -euo pipefail
+unset CDPATH
 cd "$(git rev-parse --show-toplevel)"
 BRANCH=${2:-master}
 BASE=${1:-$(git rev-list --max-parents=0 "$BRANCH" | tail -n 1)}

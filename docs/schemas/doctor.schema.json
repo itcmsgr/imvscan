@@ -157,7 +157,8 @@
                       "match_budget",
                       "hash_incomplete",
                       "sparse_hole_budget",
-                      "yara_error"
+                      "yara_error",
+                      "content_incomplete"
                     ]
                   },
                   "previous": {

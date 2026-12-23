@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 #
-# Purpose: Installed configuration template (/etc/imvscan/imvscan.toml): schema version only, every setting commented
+# Purpose: Configuration template for /etc/imvscan/imvscan.toml: schema version only, every setting commented
 # Implements: ADR-020
 #
 # meta:type="config"
@@ -13,10 +13,11 @@
 #
 # Assisted-by: Claude Code (Anthropic) — packaged configuration template
 # =============================================================================
-# Administrator configuration. This file is a package configuration file: your edits survive
-# upgrades; a changed template is installed next to it as imvscan.toml.dpkg-dist (DEB) or
-# imvscan.toml.rpmnew (RPM). Prefer fragments in conf.d/*.toml, which no package operation ever
-# touches. Reference: `imvscan config schema`, /usr/share/doc/imvscan/reference/config.md.
+# Configuration template. iMVScan works without a configuration file; every value below is the
+# built-in default. To change one, copy this file to /etc/imvscan/imvscan.toml and edit the copy,
+# or put only your settings in /etc/imvscan/conf.d/NAME.toml. Both belong to you: no package
+# operation asks about them, replaces them or renames them. The template is replaced by upgrades.
+# Reference: `imvscan config schema`, /usr/share/doc/imvscan/reference/config.md.
 # Nothing is scheduled or enabled by installing iMVScan.
 schema_version = 1
 

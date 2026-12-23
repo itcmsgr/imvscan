@@ -24,18 +24,17 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-out-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -91,13 +90,6 @@ impl Root {
     fn compile(&self) {
         let (c, o, e) = self.raw(&["signatures", "compile"]);
         assert_eq!(c, 0, "compile: {e} {}", String::from_utf8_lossy(&o));
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        // Signature generations are made read-only; restore write access before removal.
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -204,6 +196,7 @@ fn hostile_file_names_are_escaped_in_human_scan_and_report_output_and_exact_in_j
         &["report", "detections"][..],
         &["report", "coverage"],
         &["report", "latest"],
+        &["report", "compare"],
         &["report", "list"],
         &["report", "performance"],
         &["report", "feeds"],

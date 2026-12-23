@@ -1,0 +1,50 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Bundled ReversingLabs YARA rules: pinned revision, selected files, licence
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — rule selection and licence record
+# =============================================================================
+# Files are unmodified upstream files at the pinned revision; scripts/release/signature-bundle.py checks them.
+source = "https://github.com/reversinglabs/reversinglabs-yara-rules"
+revision = "e0a0be54aa1e11ccfd6854e4f19e9476f328fd84"
+revision_date = "2025-11-03T15:00:02Z"
+licence = "MIT"
+upstream_dir = "yara"
+licence_sha256 = "8ac378a5a6716e1aef984c2ea50cbeb28d9a2f0a871846875245f71a02d023fc"
+rule_count = 21
+# Selection: every rule for Linux, except virus/Linux.Virus.Vit.yara: it needs the elf module of YARA-X, which iMVScan does not include.
+# Not selected: rules for Windows and .NET, and the list of misused certificates.
+files = [
+    "backdoor/Linux.Backdoor.AutoColor.yara",
+    "backdoor/Linux.Backdoor.BPFDoor.yara",
+    "backdoor/Linux.Backdoor.ChaosRAT.yara",
+    "backdoor/Linux.Backdoor.GTPDOOR.yara",
+    "backdoor/Linux.Backdoor.GobRAT.yara",
+    "backdoor/Linux.Backdoor.Krasue.yara",
+    "backdoor/Linux.Backdoor.Linodas.yara",
+    "backdoor/Linux.Backdoor.NoodRAT.yara",
+    "backdoor/Linux.Backdoor.PondRAT.yara",
+    "backdoor/Linux.Backdoor.PygmyGoat.yara",
+    "backdoor/Linux.Backdoor.Sshdinjector.yara",
+    "backdoor/Linux.Backdoor.WolfsBane.yara",
+    "backdoor/Linux.Trojan.ChinaZ.yara",
+    "ransomware/Linux.Ransomware.GwisinLocker.yara",
+    "ransomware/Linux.Ransomware.Helldown.yara",
+    "ransomware/Linux.Ransomware.KillDisk.yara",
+    "ransomware/Linux.Ransomware.LuckyJoe.yara",
+    "ransomware/Linux.Ransomware.RedAlert.yara",
+    "rootkit/Linux.Rootkit.Pumakit.yara",
+    "trojan/Linux.Trojan.AcidRain.yara",
+    "trojan/Linux.Trojan.BiBiWiper.yara",
+]

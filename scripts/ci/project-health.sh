@@ -25,6 +25,7 @@
 #   scripts/ci/project-health.sh diff BASE.json NEW.json    compare two baselines
 # Policy and interpretation: docs/architecture/ARCHITECTURE_INVENTORY.md.
 set -eu
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
 exec python3 -I "$here/project-health.py" "$@"

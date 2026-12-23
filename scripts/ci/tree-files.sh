@@ -24,6 +24,7 @@
 # Fail-closed: exit 2 if a pattern file is missing, the selection is empty, or a selected path is
 # not an existing regular file (deleted in the working tree, symlink, directory).
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 LC_ALL=C; export LC_ALL
 ALLOW=scripts/ci/sync-allow.pathspec

@@ -18,8 +18,12 @@
 //! Body signatures: ClamAV `.ndb` and LMD `hex.dat` / `custom.hex.dat`.
 //!
 //! `.ndb`: `Name:TargetType:Offset:HexSignature[:MinFL[:MaxFL]]` (4–6 fields).
-//! * TargetType: digits or `*` (= 0). P1 supports 0 (any file); 1–12 are
-//!   counted unsupported per type; ≥ 13 invalid.
+//! * TargetType: digits or `*` (= 0). 0 (any file) is matched on the bytes of the file.
+//!   7 (normalised text) and 3 (normalised HTML) are matched on those views only, see
+//!   [`super::normalize`]; such a rule is counted unsupported if it has an offset (the documentation does not define offsets
+//!   in normalised content) or can never match the view (HTML: also if it
+//!   needs the script view, which does not exist here). All others up to 12 are counted
+//!   unsupported per type; ≥ 13 invalid.
 //! * Offset / content: see [`super::body`].
 //! * A MaxFL bound is counted unsupported (not loaded).
 //!
@@ -29,7 +33,8 @@
 //! `scan_hexdepth` bytes, which can also match at odd nibble offsets; that
 //! artefact is deliberately not reproduced — feed register §Format contract.)
 
-use super::body::{BodyBuilder, Offset, Reject, parse_content, parse_offset};
+use super::body::{BodyBuilder, BodyBuilders, Offset, Reject, parse_content, parse_offset};
+use super::normalize;
 use super::{RuleTable, SourceCoverage, lines};
 
 fn reject(cov: &mut SourceCoverage, r: Reject) {
@@ -71,7 +76,7 @@ fn add(
 pub fn parse_ndb(
     bytes: &[u8],
     cov: &mut SourceCoverage,
-    b: &mut BodyBuilder,
+    b: &mut BodyBuilders,
     meta: &mut RuleTable,
     keep: &mut dyn FnMut(usize, &[u8], &str) -> bool,
 ) {
@@ -124,15 +129,13 @@ pub fn parse_ndb(
             cov.invalid(k);
             continue;
         }
-        if target != 0 {
+        if !matches!(target, 0 | 3 | 7) {
             cov.unsupported(match target {
                 1 => "target_type_1_pe",
                 2 => "target_type_2_ole2",
-                3 => "target_type_3_html_normalized",
                 4 => "target_type_4_mail",
                 5 => "target_type_5_graphics",
                 6 => "target_type_6_elf",
-                7 => "target_type_7_ascii_normalized",
                 9 => "target_type_9_macho",
                 10 => "target_type_10_pdf",
                 11 => "target_type_11_flash",
@@ -152,7 +155,26 @@ pub fn parse_ndb(
             cov.unsupported("max_flevel");
             continue;
         }
-        add(cov, b, meta, (lineno, name, line), sig, keep);
+        let set = match target {
+            3 => &mut b.html,
+            7 => &mut b.text,
+            _ => &mut b.raw,
+        };
+        if target != 0 {
+            if off != Offset::Any {
+                cov.unsupported("normalized_offset");
+                continue;
+            }
+            if normalize::unmatchable(&sig) {
+                cov.unsupported("normalized_unmatchable");
+                continue;
+            }
+            if target == 3 && normalize::needs_script_view(&sig) {
+                cov.unsupported("normalized_script");
+                continue;
+            }
+        }
+        add(cov, set, meta, (lineno, name, line), sig, keep);
     }
 }
 

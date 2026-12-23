@@ -51,7 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 MANIFEST = os.path.join(HERE, "manifest.toml")
 KINDS = {"file", "glob", "dir", "state-dir", "admin-dir", "runtime-dir"}
-CLASSES = {"binary", "helper", "config", "doc", "man", "completion", "license", "data", "state", "admin", "secret", "runtime"}
+CLASSES = {"binary", "helper", "doc", "man", "completion", "license", "data", "state", "admin", "secret", "runtime"}
 TARGETS = ("deb", "rpm", "portable")
 DB_FILE = "/var/lib/imvscan/db/state.sqlite"  # src/platform/paths.rs (Paths::db_file)
 
@@ -106,10 +106,10 @@ def violations(m):
             out.append(f"M10 {where}: {cls} must be a state-dir/admin-dir (never in the payload, never deleted by a package operation)")
         if cls == "state" and r.get("purge") != "explicit":
             out.append(f"M10 {where}: state must be purge = \"explicit\"")
-        if r.get("config") and kind != "file":
-            out.append(f"M11 {where}: only files can be conffiles")
-        if r.get("config") and not str(r.get("path", "")).startswith("/etc/"):
-            out.append(f"M11 {where}: conffiles live under /etc")
+        if "config" in r:
+            out.append(f"M11 {where}: no package has a configuration file of its own (dpkg conffile, RPM %config)")
+        if kind in ("file", "glob") and str(r.get("path", "")).startswith("/etc/"):
+            out.append(f"M11 {where}: files below /etc belong to the administrator and are never shipped")
         if kind in ("file", "glob") and not r.get("source"):
             out.append(f"M12 {where}: payload entry without source")
         src = r.get("source", "")
@@ -150,12 +150,35 @@ def violations(m):
                     if d not in have:
                         have.add(d)
                         out.append(f"M16 target {t}: directory {d} is not declared and would stay after removal")
+    # A link in an installed document leads to an installed file, or it is a full address.
+    if not out:
+        for t in m["target"]:
+            es = entries(m, t)
+            have = {e["path"] for e in es}
+            for e in es:
+                if e["type"] == "f" and e["path"].endswith(".md") and not str(e["src"]).startswith("@"):
+                    with open(os.path.join(REPO, e["src"]), encoding="utf-8") as fh:
+                        links = re.findall(r"\]\(([^)\s]+)", fh.read())
+                    for x in links:
+                        to = os.path.normpath(os.path.join(os.path.dirname(e["path"]), x.split("#")[0]))
+                        if not re.match(r"[a-z]+:|#", x) and to not in have:
+                            out.append(f"M17 target {t}: {e['path']} links to {x}, which is not installed")
     # Every package carries the licence texts and the third-party notices.
     for t in m["target"]:
         have = {r.get("source") for r in m["path"] if t in r["targets"]}
         for need in ("THIRD_PARTY_LICENSES.txt", "THIRD_PARTY_NOTICES.md", "@generated:debian-copyright" if t == "deb" else "LICENSE"):
             if need not in have:
                 out.append(f"target {t}: {need} is not packaged")
+    # Every bundled rule source has its licence in the metadata of both package formats.
+    if not out:
+        try:
+            for t in ("deb", "rpm"):
+                shipped = {e["path"].split("/")[-2] for e in entries(m, t) if "/imvscan/signatures/" in e["path"] and e["type"] == "f"}
+                known = {s["name"] for s in rule_sources(m, t)}
+                out += [f"M18 target {t}: {n} is shipped without a licence record" for n in sorted(shipped - known)]
+                out += licence_problems(m, t, deb_copyright(m), package_license(m, t))
+        except ManifestError as e:
+            out.append(f"M18 {e}")
     texts = [(k, str(pkg.get(k, ""))) for k in ("summary", "description")]
     texts += [(f"scripts/{n}", lib_body(n)) for n in ("pkg-lifecycle.sh", "purge-data.sh")]
     for name, text in texts:
@@ -187,7 +210,8 @@ def self_test():
         ("state in payload", mut(lambda m: rec(m, "/var/lib/imvscan/db").update(kind="dir"))),
         ("state purged by package", mut(lambda m: rec(m, "/var/lib/imvscan/db").update(purge="keep"))),
         ("non-root owner", mut(lambda m: rec(m, "/usr/bin/imvscan").update(owner="build"))),
-        ("conffile outside /etc", mut(lambda m: rec(m, "/usr/share/imvscan/examples/imvscan.toml").update(config=True))),
+        ("conffile", mut(lambda m: rec(m, "/usr/share/imvscan/examples/imvscan.toml").update(config=True))),
+        ("file shipped below /etc", mut(lambda m: m["path"].append(dict(rec(m, "/usr/share/imvscan/examples/imvscan.toml"), path="/etc/imvscan/imvscan.toml")))),
         ("duplicate path", mut(lambda m: m["path"].append(dict(rec(m, "/usr/bin/imvscan"))))),
         ("missing source", mut(lambda m: rec(m, "/usr/bin/imvscan").update(source="nope/none"))),
         ("not marked as preview", mut(lambda m: m["package"].update(summary="iMVScan"))),
@@ -196,16 +220,61 @@ def self_test():
         ("notices not packaged", mut(lambda m: rec(m, "{docdir}/THIRD_PARTY_NOTICES.md").update(targets=["rpm"]))),
         ("internal reference in shipped text", mut(lambda m: m["package"].update(description=m["package"]["description"] + "\nSee ADR-" + "000."))),
         ("undeclared directory", mut(lambda m: m["path"].remove(rec(m, "/usr/share/imvscan/signatures")))),
+        ("link to a document that is not installed", mut(lambda m: m["path"].remove(rec(m, "{docdir}/docs/operations/REPORTS.md")))),
         ("bad mode", mut(lambda m: rec(m, "/usr/bin/imvscan").update(mode="755"))),
     ]
     bad = [n for n, m in cases if not violations(m)]
+    bad += licence_self_test(base)
     if not internal_refs("#   validation; ADR-" + "000 as revised)"):
         bad.append("internal reference in a shipped script")
     if bad:
         print("self-test: FAIL, mutations not detected: " + ", ".join(bad))
         return 1
-    print(f"self-test: OK ({len(cases) + 1} mutations detected)")
+    print(f"self-test: OK ({len(cases) + 1} mutations of the manifest and {LICENCE_CASES} of the licence metadata detected)")
     return 0
+
+
+LICENCE_CASES = 7
+
+
+def licence_self_test(base):
+    """Metadata without the licence of one bundled source, and sources without a complete record."""
+    import tempfile
+    global REPO
+    text, expr = deb_copyright(base), package_license(base, "rpm")
+    first = rule_sources(base, "deb")[0]
+    other = next(s for s in rule_sources(base, "deb") if s["files"])
+    cases = [
+        ("a source without a Files paragraph", (text.replace(first["dir"][1:] + "/*", "nothing/*"), expr)),
+        ("a source with another licence", (text.replace(f"Files: {other['dir'][1:]}/*", "Files: x/*").replace("Files: *", f"Files: {other['dir'][1:]}/*", 1), expr)),
+        ("a file under its own licence without a paragraph", (text.replace(other["files"][0][0], "nothing.yar"), expr)),
+        ("RPM License tag without the licence of a source", (text, " AND ".join(x for x in expr.split(" AND ") if x != other["licence"]))),
+        ("RPM License tag of the program alone", (text, combined_license())),
+    ]
+    bad = [n for n, c in cases if not licence_problems(base, "deb", *c)]
+    real = REPO
+    with tempfile.TemporaryDirectory(prefix="imvscan-licence.") as tmp:
+        for n, change in (("a source without a licence on record", ("bundle.toml", r'(?m)^licence = .*\n', "")),
+                          ("a source without a licence text", ("LICENSE", None, None))):
+            tree = os.path.join(tmp, change[0])
+            shutil.copytree(os.path.join(real, "data"), os.path.join(tree, "data"))
+            p = os.path.join(tree, SIGNATURES, first["name"], change[0])
+            if change[1]:
+                with open(p, encoding="utf-8") as fh:
+                    content = re.sub(change[1], change[2], fh.read())
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            else:
+                os.remove(p)
+            REPO = tree
+            try:
+                rule_sources(base, "deb")
+                bad.append(n)
+            except ManifestError:
+                pass
+            finally:
+                REPO = real
+    return bad
 
 
 # ---------------------------------------------------------------------------------------------
@@ -225,7 +294,7 @@ def entries(m, target):
     """Payload entries and created directories for one target, in manifest order.
 
     Returns a list of dicts: path, type ('f'|'d'), mode, src (repo path, '@...' or None),
-    kind, cls, config, compress, owned (listed by RPM %files), created (made by post-install).
+    kind, cls, compress, owned (listed by RPM %files), created (made by post-install).
     """
     out = []
     for r in m["path"]:
@@ -234,7 +303,7 @@ def entries(m, target):
         p = expand(m, target, r["path"])
         kind, cls = r["kind"], r["class"]
         mode = int(r["mode"], 8)
-        base = dict(kind=kind, cls=cls, config=bool(r.get("config")), compress=r.get("compress"), purge=r.get("purge", "keep"))
+        base = dict(kind=kind, cls=cls, compress=r.get("compress"), purge=r.get("purge", "keep"))
         if kind == "file":
             dest = p + (".gz" if r.get("compress") == "gzip" else "")
             out.append(dict(base, path=dest, type="f", mode=mode, src=r["source"], owned=True, created=False))
@@ -272,7 +341,7 @@ def script_vars(m, target, version, db_schema):
     created = [e for e in es if e["created"]]
     fl = m.get("floors", {})
     glibc = fl.get("glibc", "") if m["target"][target]["binary"] == "@gnu-binary" else ""
-    rmdirs = sorted({e["path"] for e in es if e["cls"] in ("admin", "secret", "config") and e["type"] == "d"},
+    rmdirs = sorted({e["path"] for e in es if e["cls"] in ("admin", "secret") and e["type"] == "d"},
                     key=lambda p: (-p.count("/"), p))
     explicit = [e["path"] for e in es if e["purge"] == "explicit"]
     roots = [p for p in explicit if not any(p != q and p.startswith(q + "/") for q in explicit)]
@@ -286,6 +355,8 @@ def script_vars(m, target, version, db_schema):
         ("IMV_DB_SCHEMA", str(db_schema)),
         ("IMV_BIN", "/usr/bin/imvscan"),
         ("IMV_DB_FILE", DB_FILE),
+        ("IMV_CONFIG_FILE", "/etc/imvscan/imvscan.toml"),
+        ("IMV_CONFIG_KEEP", "/etc/imvscan/.imvscan.toml.kept-by-upgrade"),
         ("IMV_CREATE_DIRS", "\n".join(f"{e['mode']:04o} {e['path']}" for e in created)),
         ("IMV_PURGE_RMDIRS", " ".join(rmdirs)),
         ("IMV_RUNTIME_DIRS", " ".join(runtime)),
@@ -343,6 +414,94 @@ def combined_license():
     raise ManifestError("THIRD_PARTY_LICENSES.txt has no Combined-License line: run make notices")
 
 
+SIGNATURES = "data/signatures/"
+
+
+def rule_sources(m, target):
+    """The bundled rule directories of one target, with licence and copyright holders.
+
+    The records that exist already are the only source: bundle.toml (licence, revision, files under
+    another licence), the LICENSE file beside it, and the provider definition (name of the project).
+    """
+    out = []
+    for r in m["path"]:
+        if target not in r["targets"] or not str(r.get("source", "")).startswith(SIGNATURES):
+            continue
+        name = r["source"][len(SIGNATURES):].split("/")[0]
+        base = os.path.join(REPO, SIGNATURES, name)
+        try:
+            bundle = load(os.path.join(base, "bundle.toml"))
+            provider = load(os.path.join(REPO, "data/feeds", name + ".toml"))["provider"]["name"]
+            with open(os.path.join(base, "LICENSE"), encoding="utf-8") as fh:
+                text = fh.read()
+            licence = bundle["licence"]
+            # A licence text without a holder (DRL, Creative Commons): the authors that the provider record names.
+            holders = copyright_lines(text) or re.findall(r"\((.+)\)$", provider)
+            files = []
+            for f, h in sorted(bundle.get("header", {}).items()):
+                if h["licence"] == licence:
+                    continue  # covered by the paragraph of the directory
+                with open(os.path.join(base, f), encoding="utf-8") as fh:
+                    lines = [line[2:].removeprefix(" ").rstrip() if line.startswith("//") else None for line in fh]
+                start = next(i for i, line in enumerate(lines) if line and copyright_lines(line))
+                head = lines[start:lines.index(None, start)]
+                files.append((f, h["licence"], copyright_lines(head[0]), "\n".join(head)))
+        except (OSError, KeyError, StopIteration) as e:
+            raise ManifestError(f"{name}: no complete licence record ({type(e).__name__}: {e})") from None
+        if not licence or not holders:
+            raise ManifestError(f"{name}: no licence or no copyright holder on record")
+        out.append(dict(name=name, dir=expand(m, target, r["path"]), licence=licence, holders=holders, text=text, files=files,
+                        url=bundle["source"], revision=bundle["revision"]))
+    return out
+
+
+def copyright_lines(text):
+    return [h.rstrip() for h in re.findall(r"^Copyright \(c\) (.+)$", text, re.M)]
+
+
+def package_license(m, target):
+    """SPDX expression of the whole package: the program with everything linked into it, and the bundled rules."""
+    own, *terms = combined_license().split(" AND ")
+    rules = {x for s in rule_sources(m, target) for x in [s["licence"], *(f[1] for f in s["files"])]}
+    return " AND ".join([own, *sorted({*terms, *rules})])
+
+
+def licence_problems(m, target, copyright_text, expression):
+    """Every bundled rule source has its licence in the DEB copyright file and in the RPM License tag."""
+    out = []
+    paragraphs = {}
+    for p in copyright_text.split("\n\n"):
+        f = re.match(r"Files: (.+)\nCopyright: (.+)\n(?:[ \w].*\n)*?License: (.+)", p)
+        if f:
+            paragraphs[f.group(1)] = f.group(3)
+    for s in rule_sources(m, target):
+        for pattern, licence in [(s["dir"][1:] + "/*", s["licence"])] + [(f"{s['dir'][1:]}/{f[0]}", f[1]) for f in s["files"]]:
+            if paragraphs.get(pattern) != licence:
+                out.append(f"M18 {s['name']}: the copyright file gives {pattern} the licence {paragraphs.get(pattern)}, on record is {licence}")
+            if licence not in expression.split(" AND "):
+                out.append(f"M18 {s['name']}: the RPM License tag lacks {licence}")
+    return out
+
+
+def deb_text(text):
+    """A text as continuation lines of a Debian control field."""
+    return "".join(f" {line.rstrip() or '.'}\n" for line in text.strip("\n").split("\n"))
+
+
+def deb_rules_copyright(m):
+    """One Files paragraph for each bundled rule source; the last paragraph that matches a file counts."""
+    out, ours = "", []
+    for s in rule_sources(m, "deb"):
+        d = s["dir"][1:]
+        for pattern, licence, holders, text in [(d + "/*", s["licence"], s["holders"], s["text"])] + [(f"{d}/{f[0]}", *f[1:]) for f in s["files"]]:
+            out += (f"Files: {pattern}\n"
+                    f"Copyright: {(chr(10) + ' ').join(holders)}\n"
+                    f"Comment: Unmodified files of {s['url']},\n revision {s['revision']}. Each rule names its author.\n"
+                    f"License: {licence}\n{deb_text(text)}\n")
+        ours += [f"{d}/{f}" for f in ("bundle.toml", "manifest.json", "imvscan.ign2") if os.path.exists(os.path.join(REPO, SIGNATURES, s["name"], f))]
+    return out + "Files: " + "\n ".join(ours) + "\n"
+
+
 def deb_copyright(m):
     own = "2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>"
     texts = "/usr/share/doc/imvscan/THIRD_PARTY_LICENSES.txt"
@@ -359,6 +518,9 @@ def deb_copyright(m):
             f"Copyright: {own}\n"
             f" and the third-party copyright holders listed in {texts}\n"
             "License: MPL-2.0 and third-party-components\n\n"
+            f"{deb_rules_copyright(m)}"
+            f"Copyright: {own}\n"
+            "License: MPL-2.0\n\n"
             "License: MPL-2.0\n"
             " On Debian systems, the full text of the Mozilla Public License 2.0 is in\n"
             " /usr/share/common-licenses/MPL-2.0.\n\n"
@@ -384,6 +546,9 @@ def gz(data):
 # Lifecycle-test builds with a template revision (the "previous" variant) also ship this file, which
 # the release does not: an upgrade must remove it (dropped-file case of lifecycle.sh).
 TEST_DROPPED_FILE = "/usr/share/imvscan/lifecycle-test-dropped-in-release.txt"
+# Version 0.1.0 shipped its configuration file as a dpkg conffile and as RPM %config(noreplace). The
+# "previous" variant does the same, so an upgrade meets a file that the older package registered.
+TEST_CONFFILE = "/etc/imvscan/imvscan.toml"
 
 
 def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None, template_rev=None):
@@ -400,7 +565,7 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
         "@generated:provenance": open(provenance, "rb").read(),
         "@generated:purge-data": purge_helper(m, target, version, db_schema).encode(),
         "@generated:debian-changelog": deb_changelog(m, version, epoch).encode(),
-        "@generated:debian-copyright": deb_copyright(m).encode(),
+        "@generated:debian-copyright": deb_copyright(m).encode() if target == "deb" else b"",
     }
     es = entries(m, target)
     for e in es:
@@ -419,8 +584,6 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
             data = generated[e["src"]]
         else:
             data = open(os.path.join(REPO, e["src"]), "rb").read()
-            if template_rev and e["config"]:
-                data += f"# template revision: {template_rev} (lifecycle-test build)\n".encode()
         if e["compress"] == "gzip":
             data = gz(data)
         with open(dst, "wb") as fh:
@@ -429,6 +592,10 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     if dropped:
         with open(root + TEST_DROPPED_FILE, "wb") as fh:
             fh.write(b"Shipped only by the lifecycle-test previous build; upgrading to the release removes it.\n")
+        with open(os.path.join(REPO, "packaging/files/imvscan.toml"), "rb") as fh:
+            template = fh.read()
+        with open(root + TEST_CONFFILE, "wb") as fh:
+            fh.write(template + f"# template revision: {template_rev} (lifecycle-test build)\n".encode())
     # Modes: implicit parents 0755, then every manifest entry exactly.
     for dp, dns, fns in os.walk(root):
         for d in dns:
@@ -440,6 +607,8 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     for e in es:
         if not (e["created"] or e["kind"] == "runtime-dir"):
             os.chmod(root + e["path"], e["mode"])
+    if dropped:
+        os.chmod(root + TEST_CONFFILE, 0o640)
     # Package metadata next to the tree (not part of it).
     meta = os.path.join(out, "meta")
     os.makedirs(meta)
@@ -455,6 +624,8 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     if dropped:
         with open(os.path.join(meta, "test-extra-files"), "w", encoding="utf-8") as fh:
             fh.write(TEST_DROPPED_FILE + "\n")
+        with open(os.path.join(meta, "test-conffiles"), "w", encoding="utf-8") as fh:
+            fh.write(TEST_CONFFILE + "\n")
     # Deterministic timestamps.
     for dp, dns, fns in os.walk(out):
         for n in dns + fns:
@@ -477,11 +648,10 @@ def inventory_text(m, target):
         while d not in ("/", ""):
             rows.setdefault(d, ("d", "0755", "-", "payload", d))
             d = os.path.dirname(d)
-    conf = {e["path"] for e in es if e["config"]}
     lines = []
     for p in sorted(rows):
         t, mode, owned, how, _ = rows[p]
-        lines.append("\t".join((t, mode, owned, how + ("+config" if p in conf else ""), p)))
+        lines.append("\t".join((t, mode, owned, how, p)))
     return "\n".join(lines) + "\n"
 
 
@@ -516,14 +686,17 @@ def build_deb(m, stage_dir, version, out):
         + f"Section: {pkg['section']}\nPriority: {pkg['priority']}\nHomepage: {pkg['homepage']}\n"
         f"Description: {pkg['summary']}\n{long}\n"
     )
-    conffiles = [e["path"] for e in entries(m, "deb") if e["config"]]
+    texts = [("control", control), ("md5sums", "\n".join(md5) + "\n")]
+    legacy = os.path.join(meta, "test-conffiles")
+    if os.path.exists(legacy):
+        with open(legacy, encoding="utf-8") as fh:
+            texts.append(("conffiles", fh.read()))
     epoch = int(os.environ["SOURCE_DATE_EPOCH"])
-    for name, text, mode in (("control", control, 0o644), ("md5sums", "\n".join(md5) + "\n", 0o644),
-                             ("conffiles", "\n".join(conffiles) + "\n", 0o644)):
+    for name, text in texts:
         p = os.path.join(ctl, name)
         with open(p, "w", encoding="utf-8") as fh:
             fh.write(text)
-        os.chmod(p, mode)
+        os.chmod(p, 0o644)
         os.utime(p, (epoch, epoch))
     for name in ("preinst", "postinst", "prerm", "postrm"):
         shutil.copy2(os.path.join(meta, name), os.path.join(ctl, name))
@@ -555,8 +728,6 @@ def build_spec(m, stage_dir, version, out):
         attr = f"%attr({e['mode']:04o},root,root)"
         if e["type"] == "d":
             files.append(f"%dir {attr} {e['path']}")
-        elif e["config"]:
-            files.append(f"%config(noreplace) {attr} {e['path']}")
         elif e["cls"] == "license":
             files.append(f"%license {attr} {e['path']}")
         else:
@@ -564,6 +735,7 @@ def build_spec(m, stage_dir, version, out):
     extra = os.path.join(meta, "test-extra-files")
     if os.path.exists(extra):
         files += [f"%attr(0644,root,root) {p}" for p in open(extra, encoding="utf-8").read().split()]
+        files += [f"%config(noreplace) %attr(0640,root,root) {p}" for p in open(os.path.join(meta, "test-conffiles"), encoding="utf-8").read().split()]
 
     def scriptlet(name):
         return open(os.path.join(meta, name), encoding="utf-8").read().replace("%", "%%")
@@ -585,14 +757,18 @@ Name:           {pkg['name']}
 Version:        {rpm_version}
 Release:        1
 Summary:        {pkg['summary']}
-License:        {combined_license()}
+License:        {package_license(m, 'rpm')}
 URL:            {pkg['homepage']}
 Vendor:         {pkg['vendor']}
 Group:          {pkg['rpm_group']}
 ExclusiveArch:  {t['arch']}
 AutoReqProv:    yes
-Requires(pre):  /bin/sh
-Requires(post): /bin/sh
+Requires:       coreutils findutils
+Requires(pre):  /bin/sh coreutils sed
+Requires(post): /bin/sh coreutils sed
+Requires(preun): /bin/sh coreutils
+Requires(postun): /bin/sh coreutils
+Requires(posttrans): /bin/sh coreutils sed
 
 %description
 {desc}

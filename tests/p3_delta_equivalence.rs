@@ -38,6 +38,10 @@ use imvscan::signatures::{Format, Source};
 use md5::{Digest, Md5};
 use proto::{Gen, Policy, Stored};
 
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -86,7 +90,7 @@ struct Spec {
 }
 
 struct World {
-    root: PathBuf,
+    root: PrivateDir,
     corpus: PathBuf,
     pool: Vec<Vec<u8>>,
     files: Vec<Vec<u8>>,
@@ -94,17 +98,10 @@ struct World {
     names: usize,
 }
 
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 impl World {
     fn new(seed: u64) -> (World, Rng) {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let root = std::env::temp_dir().join(format!("imvscan-p3delta-{}-{seed}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = PrivateDir::new("p3delta");
         let corpus = root.join("corpus");
         std::fs::create_dir_all(&corpus).unwrap();
         let pool: Vec<Vec<u8>> = (0..120)

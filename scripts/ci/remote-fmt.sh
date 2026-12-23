@@ -18,6 +18,7 @@
 # =============================================================================
 # Apply rustfmt on the build host and copy only the formatted .rs files back.
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 scripts/ci/remote-check.sh fmt-apply
 HOST=${IMVSCAN_BUILD_HOST:?set IMVSCAN_BUILD_HOST to the build host (ssh destination or alias)}

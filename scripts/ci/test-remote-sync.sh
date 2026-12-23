@@ -20,6 +20,7 @@
 # repository. ssh and rsync are replaced by stubs that act on a local fake build host under the
 # temporary directory: no network, no real host. Needs git, rsync, make, python3.
 set -eu
+unset CDPATH
 cd "$(dirname "$0")/../.."
 SRC=$(pwd)
 LC_ALL=C; export LC_ALL
@@ -127,6 +128,16 @@ check bundled-rules-arrived "[ -f $R/data/signatures/signature-base/a.yar ]"
 setup
 ( cd "$W/repo" && mkdir -p data/signatures/signature-base && printf 'x:0:*:00\n' > data/signatures/signature-base/a.ndb && git add data )
 run refused other-database-in-bundle-dir scripts/ci/remote-check.sh check
+setup
+( cd "$W/repo" && mkdir -p data/signatures/eset-malware-ioc && printf 'rule a { condition: false }\n' > data/signatures/eset-malware-ioc/a.yar && printf '{"files":[{"name":"a.yar"}]}' > data/signatures/eset-malware-ioc/manifest.json && git add data )
+run ok second-bundled-source-sent scripts/ci/remote-check.sh check
+check second-bundled-source-arrived "[ -f $R/data/signatures/eset-malware-ioc/a.yar ]"
+setup
+( cd "$W/repo" && mkdir -p data/signatures/signature-base data/signatures/eset-malware-ioc && printf 'rule a { condition: false }\n' > data/signatures/eset-malware-ioc/a.yar && printf '{"files":[{"name":"a.yar"}]}' > data/signatures/signature-base/manifest.json && printf '{"files":[]}' > data/signatures/eset-malware-ioc/manifest.json && git add data )
+run refused rule-file-listed-by-another-source scripts/ci/remote-check.sh check
+setup
+( cd "$W/repo" && printf '!data/signatures/*.yar\n' >> scripts/ci/sync-deny.pathspec && git add -A )
+run refused exception-for-every-source scripts/ci/remote-check.sh check
 setup
 ( cd "$W/repo" && mkdir -p data/signatures/other && printf 'rule a { condition: false }\n' > data/signatures/other/a.yar && git add data )
 run refused rules-outside-bundle-dir scripts/ci/remote-check.sh check

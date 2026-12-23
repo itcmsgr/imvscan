@@ -63,27 +63,31 @@ complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l max-body-size -
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l yara-timeout -d 'Per-file YARA-X timeout in seconds (config: scan.yara_timeout_s)' -r
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l sparse-hole-base -d 'Sparse-file hole budget base in bytes, or `unlimited` to disable the budget (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data' -r
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l sparse-hole-factor -d 'Sparse-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor)' -r
-complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l format -d 'Report format on stdout (and in --output)' -r -f -a "json\t''
+complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l duplicates-min-size -d 'Smallest file size to compare with --duplicates [default: 1]. Empty files are never duplicates' -r
+complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l format -d 'Report format on stdout or in the --output file. Without it: human on a terminal, json in a pipe, in a file and with --output. Scripts should name the format' -r -f -a "json\t''
 human\t''"
-complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l output -d 'Also write the report to this file atomically' -r -F
+complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l output -d 'Write the report to this file (atomically) instead of stdout' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l full -d 'Ignore cached results (every file is read; fresh results are cached)'
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l no-cache -d 'Do not use the incremental cache at all'
-complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l cross-mounts -d 'Descend into other mounted filesystems (config: scan.cross_mounts)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l cross-mounts -d 'Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config: scan.cross_mounts)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l duplicates -d 'Also report exact duplicate files (report only: nothing is deleted, moved or linked)'
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l all -d 'Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only)'
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -l user -d 'User mode: XDG directories'
 complete -c imvscan -n "__fish_imvscan_using_subcommand scan" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -l user -d 'User mode: XDG directories'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -s h -l help -d 'Print help'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "latest" -d 'Most recent scan report (summary)'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "list" -d 'Recorded scans, newest first'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "show" -d 'Full canonical report of one scan (JSON)'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "detections" -d 'Detections of a scan (default: latest)'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "coverage" -d 'Coverage of a scan: complete / partial / not scanned, with reasons (default: latest)'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "performance" -d 'Performance of a scan: time, throughput, memory, cache (default: latest)'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "feeds" -d 'Signature feeds of the active generation: providers, rules, exclusions'
-complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections coverage performance feeds health" -f -a "health" -d 'Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -l user -d 'User mode: XDG directories'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -s h -l help -d 'Print help'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "latest" -d 'Most recent scan report (summary)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "list" -d 'Recorded scans, newest first'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "show" -d 'Full canonical report of one scan (JSON)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "detections" -d 'Detections of a scan (default: latest)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "compare" -d 'Changes since the previous scan of the same paths: new, still present and gone detections (default: latest)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "html" -d 'Report of a scan as one HTML page (default: latest)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "coverage" -d 'Coverage of a scan: complete / partial / not scanned, with reasons (default: latest)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "performance" -d 'Performance of a scan: time, throughput, memory, cache (default: latest)'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "feeds" -d 'Signature feeds of the active generation: providers, rules, exclusions'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and not __fish_seen_subcommand_from latest list show detections compare html coverage performance feeds health" -f -a "health" -d 'Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from latest" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from latest" -l json -d 'Output JSON instead of human-readable text'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from latest" -l user -d 'User mode: XDG directories'
@@ -96,10 +100,19 @@ complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from show" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from show" -l user -d 'User mode: XDG directories'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from show" -s h -l help -d 'Print help'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from detections" -l limit -d 'Show at most N files (0: all). The number left out is stated; JSON always has all' -r
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from detections" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from detections" -l json -d 'Output JSON instead of human-readable text'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from detections" -l user -d 'User mode: XDG directories'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from detections" -s h -l help -d 'Print help'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from compare" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from compare" -l json -d 'Output JSON instead of human-readable text'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from compare" -l user -d 'User mode: XDG directories'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from compare" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from html" -l output -d 'Write the page to this file atomically (mode 0640) instead of stdout' -r -F
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from html" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from html" -l user -d 'User mode: XDG directories'
+complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from html" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from coverage" -l root -d 'Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)' -r -F
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from coverage" -l json -d 'Output JSON instead of human-readable text'
 complete -c imvscan -n "__fish_imvscan_using_subcommand report; and __fish_seen_subcommand_from coverage" -l user -d 'User mode: XDG directories'

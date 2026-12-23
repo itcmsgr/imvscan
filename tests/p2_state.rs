@@ -22,18 +22,17 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p2-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -71,12 +70,6 @@ impl Root {
     }
     fn db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.p("var/lib/imvscan/db/state.sqlite")).unwrap()
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -625,6 +618,123 @@ fn db_check_is_read_only_and_records_only_on_request() {
     assert_eq!(audits(&r), 1);
     let prom = fs::read_to_string(r.p("var/lib/imvscan/metrics/imvscan.prom")).unwrap();
     assert!(prom.lines().any(|l| l == "imvscan_database_integrity_ok 1"), "{prom}");
+}
+
+/// An interrupted RPM upgrade leaves the administrator's file under its second name: the built-in values are
+/// never used in silence. Exit codes stay, nothing is written, and an existing file ends the warning.
+#[test]
+fn a_configuration_kept_by_an_interrupted_upgrade_is_reported() {
+    let r = Root::new("keptcfg");
+    setup(&r);
+    r.compile();
+    let (clean, _, e) = r.scan(&[]);
+    assert!(!e.contains("WARNING"), "no kept file: {e}");
+    let kept = r.w("etc/imvscan/.imvscan.toml.kept-by-upgrade", b"[scan]\nworkers = 3\n");
+    let conf = r.p("etc/imvscan/imvscan.toml");
+    let _ = fs::remove_file(&conf);
+    let command = format!("mv -n {} {}", kept.display(), conf.display());
+    let configuration = |args: &[&str]| {
+        let (c, v, _) = r.run(args);
+        let ck = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == "configuration").unwrap().clone();
+        (c, ck["level"].as_str().unwrap().to_string(), ck.to_string())
+    };
+    let (c, _, e) = r.scan(&[]);
+    assert_eq!(c, clean, "{e}");
+    assert!(e.contains("imvscan: WARNING: ") && e.contains(&command), "{e}");
+    for args in [&["doctor", "--json"][..], &["report", "health", "--json"]] {
+        let (c, level, text) = configuration(args);
+        assert_eq!((c, level.as_str()), (0, "warn"), "{args:?}: {text}");
+        assert!(text.contains(&command), "{args:?}: {text}");
+    }
+    let (c, v, _) = r.run(&["config", "validate"]);
+    assert!(c == 0 && v["notices"].to_string().contains(&command), "{v:#}");
+    assert!(kept.exists() && !conf.exists(), "a read command moved the file");
+    fs::write(&conf, "[scan]\nworkers = 2\n").unwrap();
+    let (_, _, e) = r.scan(&[]);
+    assert!(!e.contains("WARNING"), "{e}");
+    assert_eq!(configuration(&["doctor", "--json"]).1, "ok");
+}
+
+/// Whatever makes every scan refuse or fail makes `doctor` FAIL, with the check that names it.
+#[test]
+fn doctor_fails_whenever_every_scan_is_refused() {
+    let r = Root::new("drrefuse");
+    setup(&r);
+    r.compile();
+    r.scan(&[]);
+    let chmod = |rel: &str, m: u32| fs::set_permissions(r.p(rel), fs::Permissions::from_mode(m)).unwrap();
+    let mode = |rel: &str| fs::metadata(r.p(rel)).unwrap().permissions().mode() & 0o7777;
+    let tree = r.p("tree").to_str().unwrap().to_string();
+    let probe = |what: &str, scan: &[&str], name: &str, want: i32| {
+        let (c, out, e) = r.raw(scan, &[]);
+        assert_eq!(c, want, "{what}: the scan was not refused: {e} {out}");
+        let (c, v, _) = r.run(&["doctor", "--json"]);
+        let ck = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == name);
+        assert_eq!((c, ck.map(|c| c["level"].clone())), (3, Some("fail".into())), "{what}: {v:#}");
+    };
+    let with_path = ["scan", tree.as_str()];
+    let healthy = |what: &str| {
+        let (c, v, _) = r.run(&["doctor", "--json"]);
+        assert_eq!(c, 0, "{what}: {v:#}");
+    };
+    healthy("before");
+    let db = "var/lib/imvscan/db";
+    let old = mode(db);
+    for m in [0o777, 0o1777, 0o702] {
+        chmod(db, m);
+        probe(&format!("state directory {m:o}"), &with_path, "db_dir", 3);
+    }
+    chmod(db, old);
+    healthy("mode restored");
+    let set_version = |v: i64| r.db().pragma_update(None, "user_version", v).unwrap();
+    let schema: i64 = r.db().pragma_query_value(None, "user_version", |x| x.get(0)).unwrap();
+    set_version(99);
+    probe("newer schema", &with_path, "state_database", 3);
+    set_version(schema);
+    r.w("etc/imvscan/imvscan.toml", b"[scan]\nroots = [\"/proc\"]\n");
+    probe("pseudo filesystem as configured root", &["scan"], "scan_roots", 3);
+    r.w("etc/imvscan/imvscan.toml", b"[scan]\nno_such_key = 1\n");
+    probe("invalid configuration", &with_path, "configuration", 3);
+    fs::remove_file(r.p("etc/imvscan/imvscan.toml")).unwrap();
+    if rustix::process::geteuid().as_raw() != 0 {
+        let old = mode("var/lib/imvscan/reports");
+        chmod("var/lib/imvscan/reports", 0o555);
+        // The detection still decides the exit code; the failure is on stderr.
+        assert!(r.raw(&with_path, &[]).2.contains("cannot persist report"));
+        probe("reports", &with_path, "reports_dir", 1);
+        chmod("var/lib/imvscan/reports", old);
+        // A scan refused at a read-only database at rest leaves nothing beside it that would stop
+        // the scans after the correction.
+        let file = format!("{db}/state.sqlite");
+        let old = mode(&file);
+        chmod(&file, 0o400);
+        probe("database at rest", &with_path, "state_database_access", 4);
+        chmod(&file, old);
+        assert_eq!(r.raw(&with_path, &[]).0, 1, "corrected: scanned, with its detection");
+        // Every file of the state database, with the log and the index that a running or an
+        // interrupted scan leaves: whichever one is read-only, scan and doctor agree.
+        let writer = r.db();
+        writer.execute("INSERT INTO audit(ts, uid, action, detail) VALUES ('2026-12-13T00:00:00.000Z', 0, 'x', '{}')", []).unwrap();
+        let files: Vec<String> =
+            fs::read_dir(r.p(db)).unwrap().map(|e| format!("{db}/{}", e.unwrap().file_name().to_str().unwrap())).collect();
+        for f in ["state.sqlite", "state.sqlite.lock", "state.sqlite-wal", "state.sqlite-shm"] {
+            assert!(files.contains(&format!("{db}/{f}")), "test premise: {f} in {files:?}");
+        }
+        for f in &files {
+            let old = mode(f);
+            chmod(f, 0o400);
+            probe(f, &with_path, "state_database_access", 4);
+            chmod(f, old);
+            assert_eq!(r.raw(&with_path, &[]).0, 1, "{f} corrected: scanned, with its detection");
+        }
+        drop(writer);
+    }
+    // A state directory that scans do not use does not stop them.
+    healthy("all restored");
+    r.w("etc/imvscan/imvscan.toml", b"[state]\nenabled = false\n");
+    chmod(db, 0o777);
+    assert_eq!(r.raw(&with_path, &[]).0, 1, "scanned, with its detection");
+    healthy("state not used");
 }
 
 #[test]

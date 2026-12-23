@@ -21,7 +21,7 @@
 //! a seeded xorshift RNG mutates a seed corpus of valid and edge-case lines
 //! and feeds them to every parser; parsed body signatures are run against
 //! random buffers. Properties: no panic, accounting always reconciles, and the
-//! matcher stays within its work budget (returns Ok or BudgetExceeded).
+//! matcher stays within its work budget (returns Ok or Unfinished).
 //!
 //! Iterations: `IMVSCAN_FUZZ_ITERS` (default 20 000 — CI smoke). Seed:
 //! `IMVSCAN_FUZZ_SEED` (default 20261205). This demonstrates the absence of
@@ -29,9 +29,9 @@
 
 use std::path::Path;
 
-use imvscan::signatures::body::{BodyBuilder, Offset, parse_content, parse_offset};
+use imvscan::signatures::body::{BodyBuilder, BodyBuilders, Offset, parse_content, parse_offset};
 use imvscan::signatures::hashdb::{self, Family, HashBuilder};
-use imvscan::signatures::{Format, SourceCoverage, ndb};
+use imvscan::signatures::{Format, SourceCoverage, ndb, normalize};
 
 struct Rng(u64);
 impl Rng {
@@ -177,12 +177,12 @@ fn fuzz_parsers_and_matcher() {
             hashdb::parse(&file, fam, &mut c, &mut HashBuilder::default(), &mut meta, &mut keep);
             assert!(c.reconciles(), "hash accounting must reconcile: {c:?}");
         }
-        let mut bb = BodyBuilder::default();
+        let mut bb = BodyBuilders::default();
         let mut c = cov(Format::Ndb);
         ndb::parse_ndb(&file, &mut c, &mut bb, &mut meta, &mut keep);
         assert!(c.reconciles(), "ndb accounting must reconcile: {c:?}");
         let mut c = cov(Format::LmdHex);
-        ndb::parse_lmd_hex(&file, &mut c, &mut bb, &mut meta, &mut keep);
+        ndb::parse_lmd_hex(&file, &mut c, &mut bb.raw, &mut meta, &mut keep);
         assert!(c.reconciles(), "lmd hex accounting must reconcile: {c:?}");
 
         // Direct grammar fuzzing + matching on random / adversarial buffers.
@@ -212,4 +212,81 @@ fn fuzz_parsers_and_matcher() {
     eprintln!("fuzz smoke: seed {seed}, {iters} iterations, {parsed_body} body signatures parsed, {matched} matched");
     assert!(parsed_body > 0, "the fuzzer must reach the matcher");
     assert!(matched > 0, "the fuzzer must exercise the verification path (some matches expected)");
+}
+
+/// Content for the normalisers: bytes that change their state, plus arbitrary ones.
+const CONTENT: &[&[u8]] = &[
+    b"A",
+    b"z",
+    b" ",
+    b"\t",
+    b"\r\n",
+    b"\x00",
+    b"\x7f",
+    b"\xce\xb1",
+    b"\xff",
+    b"<!--",
+    b"-->",
+    b"<a ",
+    b"</B>",
+    b"<script>",
+    b"</Script>",
+    b"<!doctype html>",
+    b">",
+    b"=\"",
+    b"'",
+    b"&#102;",
+    b"&#x4",
+];
+
+fn content(r: &mut Rng) -> Vec<u8> {
+    let mut v = Vec::new();
+    for _ in 0..r.below(80) {
+        match r.below(8) {
+            0 => v.push(r.next() as u8),
+            _ => v.extend_from_slice(CONTENT[r.below(CONTENT.len())]),
+        }
+    }
+    v
+}
+
+/// A view is made of its own alphabet only and is never longer than the content.
+fn check_view(raw: &[u8], view: &[u8]) {
+    assert!(view.len() <= raw.len(), "longer than the content: {raw:?} -> {view:?}");
+    assert!(!view.iter().any(|b| b.is_ascii_uppercase() || b.is_ascii_control()), "{raw:?} -> {view:?}");
+    assert!(!view.windows(2).any(|w| w == b"  "), "{raw:?} -> {view:?}");
+}
+
+#[test]
+fn fuzz_normalised_views() {
+    let iters: u64 = std::env::var("IMVSCAN_FUZZ_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
+    let seed: u64 = std::env::var("IMVSCAN_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(20_261_205);
+    let mut r = Rng(seed | 1);
+    let (mut view, mut again) = (Vec::new(), Vec::new());
+    for _ in 0..iters {
+        let raw = content(&mut r);
+        // One budget for everything done with a file, as in a scan.
+        let mut work = normalize::Work::new(raw.len(), Default::default());
+        normalize::has_view(&raw, &mut work).unwrap();
+        normalize::text(&raw, &mut view, &mut work).unwrap();
+        check_view(&raw, &view);
+        normalize::looks_like_html(&raw, &mut work).unwrap();
+        for tags in [normalize::Tags::Keep, normalize::Tags::Remove] {
+            normalize::html(&raw, tags, &mut again, &mut work).unwrap();
+            check_view(&raw, &again);
+        }
+        // The buffer of the file before leaves no trace, and a text view is its own view.
+        normalize::text(&view, &mut again, &mut normalize::Work::new(view.len(), Default::default())).unwrap();
+        assert_eq!(view, again, "{raw:?}");
+        // Accepted rules can match: a rule made of the view itself is never refused.
+        if view.len() >= 2 {
+            let hex: String = view.iter().map(|b| format!("{b:02x}")).collect();
+            assert!(!normalize::unmatchable(&parse_content(hex.as_bytes(), Offset::Any).unwrap()), "{view:?}");
+        }
+    }
+    // One large buffer keeps its bound: no growth beyond the largest content.
+    let big = b"A \n".repeat(1 << 20);
+    let mut buf = Vec::new();
+    normalize::text(&big, &mut buf, &mut normalize::Work::new(big.len(), Default::default())).unwrap();
+    assert!(buf.capacity() <= big.len(), "{} for {}", buf.capacity(), big.len());
 }

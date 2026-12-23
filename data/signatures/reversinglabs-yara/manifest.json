@@ -1,0 +1,133 @@
+{
+  "provider": "reversinglabs-yara",
+  "id": "bundled-20251103-e0a0be54aa1e-1711856a",
+  "imported_at": "2025-11-03T15:00:02Z",
+  "files": [
+    {
+      "name": "Linux.Backdoor.AutoColor.yara",
+      "format": "yara",
+      "size": 12474,
+      "sha256": "ea5910563d78c6c6371fa8b05a550596dab18f92948ae2f72b187903d1a71e6f"
+    },
+    {
+      "name": "Linux.Backdoor.BPFDoor.yara",
+      "format": "yara",
+      "size": 23880,
+      "sha256": "e9842659f6226bab6da5b46a8dd3fc85cc6ec536ba1499ccbc998c06e13aaf17"
+    },
+    {
+      "name": "Linux.Backdoor.ChaosRAT.yara",
+      "format": "yara",
+      "size": 18641,
+      "sha256": "a6b2f6de153bc135a88c0053fc24812b2b757bc9a5e5f1b68d3bfbfed6a8d55d"
+    },
+    {
+      "name": "Linux.Backdoor.GTPDOOR.yara",
+      "format": "yara",
+      "size": 18621,
+      "sha256": "0151ee1a8d9fced85f5a863d2d110c28354f12062460b62e7b31b3f529e3fd96"
+    },
+    {
+      "name": "Linux.Backdoor.GobRAT.yara",
+      "format": "yara",
+      "size": 11633,
+      "sha256": "6baa9aad35ae4c2424a6c9f8d86936e4a4345d5be4bcc7c8ddcdb00521ef34f0"
+    },
+    {
+      "name": "Linux.Backdoor.Krasue.yara",
+      "format": "yara",
+      "size": 7525,
+      "sha256": "d85f8ab809708e2bbe5b91245f15fcb94eddbf9a5fc40a533a7fbcdb2ed3d954"
+    },
+    {
+      "name": "Linux.Backdoor.Linodas.yara",
+      "format": "yara",
+      "size": 14536,
+      "sha256": "336d0396c0aaa00670a518e69dd325c0de49e4b49e00874649858f69a95922e2"
+    },
+    {
+      "name": "Linux.Backdoor.NoodRAT.yara",
+      "format": "yara",
+      "size": 11152,
+      "sha256": "09119abfffbd3faa4240a603128718820b6611d79fddad08ac1ffdc10068ebec"
+    },
+    {
+      "name": "Linux.Backdoor.PondRAT.yara",
+      "format": "yara",
+      "size": 6126,
+      "sha256": "f5bff4eda87a25e038ed6edcd9321a1d989b6529fff7e0d041e9dd76116d11f1"
+    },
+    {
+      "name": "Linux.Backdoor.PygmyGoat.yara",
+      "format": "yara",
+      "size": 8941,
+      "sha256": "c51f0a22516d7f8da42cb6b6e6c187024debdf00e4e03b1ddef4c9cd53b02daf"
+    },
+    {
+      "name": "Linux.Backdoor.Sshdinjector.yara",
+      "format": "yara",
+      "size": 14196,
+      "sha256": "79829c936d3991ff80317593ca4b1b30caaf16d5d408c71c0749eb9c6a5098db"
+    },
+    {
+      "name": "Linux.Backdoor.WolfsBane.yara",
+      "format": "yara",
+      "size": 8356,
+      "sha256": "1dc1ae5f2dc3713a2a89ed38f154b0809c37c6d574c12bab8e237b052c7b0082"
+    },
+    {
+      "name": "Linux.Ransomware.GwisinLocker.yara",
+      "format": "yara",
+      "size": 25284,
+      "sha256": "c621f649439429a5309636cab076f5d9e1cb0d3ef046336ab61e434549308873"
+    },
+    {
+      "name": "Linux.Ransomware.Helldown.yara",
+      "format": "yara",
+      "size": 8088,
+      "sha256": "2da849b584be3feac589b05bb6c2004b9198db7f17d28a9e966a98f4b58d01a2"
+    },
+    {
+      "name": "Linux.Ransomware.KillDisk.yara",
+      "format": "yara",
+      "size": 10581,
+      "sha256": "fcd856deff980bf45269cc800eef0aecf63ba85afcf6dfa7fc372f051238a3ff"
+    },
+    {
+      "name": "Linux.Ransomware.LuckyJoe.yara",
+      "format": "yara",
+      "size": 10088,
+      "sha256": "222bc37c7054891a8122ce6998512159ff04a5e77711d863e12fb89e082f4f32"
+    },
+    {
+      "name": "Linux.Ransomware.RedAlert.yara",
+      "format": "yara",
+      "size": 10002,
+      "sha256": "a6b67e0ce0d93be4a77627508e3699a8f1d282e449f246c57b12af322d19e949"
+    },
+    {
+      "name": "Linux.Rootkit.Pumakit.yara",
+      "format": "yara",
+      "size": 11243,
+      "sha256": "6ea76909e7b8a126b17be584050f7a892123cc892148bb59ab4638dde1185bab"
+    },
+    {
+      "name": "Linux.Trojan.AcidRain.yara",
+      "format": "yara",
+      "size": 3421,
+      "sha256": "33416451fa8920e3a17f9844843dfb5173732c040a139f875558a0e8ab27024c"
+    },
+    {
+      "name": "Linux.Trojan.BiBiWiper.yara",
+      "format": "yara",
+      "size": 4777,
+      "sha256": "2aea081a3ae0ce196a891d88cb7a328e8fcfd854a835641657049748e2b824af"
+    },
+    {
+      "name": "Linux.Trojan.ChinaZ.yara",
+      "format": "yara",
+      "size": 16835,
+      "sha256": "9b2adf035601910953d70d9a3e5d6069c1c5c14f065d4b4910a54394ed5b546a"
+    }
+  ]
+}

@@ -14,6 +14,7 @@
 // meta:mutates="none"
 //
 // Assisted-by: Claude Code (Anthropic) — reader implementation and file-mutation regression tests
+// Assisted-by: Claude Code (Anthropic) — partial digests and identity re-check for reads after the walk
 // =============================================================================
 //! Bounded, single-pass file reader (D-04 / ADR-012).
 //!
@@ -92,18 +93,30 @@
 //!
 //! A digest the caller already holds for the identical file identity (see
 //! [`ReadControl::known`]) is reused instead of recomputed.
+//!
+//! # Reads after the walk
+//!
+//! The duplicate comparison reads some files again once the walk is over and its directory
+//! descriptors are closed. [`candidate_at`] rebuilds a candidate from its path: the parent
+//! directory is opened component by component, never through a symlink, and the file then
+//! goes through the same open sequence and identity checks as any other. A path that now
+//! leads to another file is [`Reason::ChangedDuringScan`]; one that is gone is an I/O error.
 
+use std::ffi::CString;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path};
+use std::sync::Arc;
 use std::time::Instant;
 
 use md5::Md5;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, SeekFrom, StatxFlags, openat, seek, statx};
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, SeekFrom, StatxFlags, fstatfs, openat, seek, statx};
 use rustix::io::{Errno, pread};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use super::Identity;
 use super::walker::{Candidate, errno_reason};
+use super::{Identity, Storage};
 use crate::model::Reason;
 use crate::platform::CancelToken;
 
@@ -480,14 +493,99 @@ pub fn read_candidate_with(
     Ok(ReadOutcome { body_complete: !oversized && !stopped, size, bytes_read: p.bytes_read, hole_bytes: p.holes, hashed, digests, reasons })
 }
 
+/// Bytes at each end of a file that a partial digest covers.
+pub const PARTIAL_EDGE: usize = CHUNK;
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// SHA-256 over the size (8 bytes, little endian), the first and the last [`PARTIAL_EDGE`]
+/// bytes of a file. It can prove two files different, never equal.
+pub fn partial_digest(size: u64, head: &[u8], tail: &[u8]) -> [u8; 32] {
+    Sha256::new().chain_update(size.to_le_bytes()).chain_update(head).chain_update(tail).finalize().into()
+}
+
+/// The candidate at `path` with the identity seen at discovery (see
+/// [reads after the walk](self#reads-after-the-walk)).
+pub fn candidate_at(path: &Path, ident: Identity, storage: Storage) -> Result<Candidate, Reason> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let bad_name = || Reason::IoError("invalid file name".into());
+    let name = path.file_name().and_then(|n| CString::new(n.as_bytes()).ok()).ok_or_else(bad_name)?;
+    let start = if path.is_absolute() { c"/" } else { c"." };
+    let mut dir = openat(CWD, start, flags, Mode::empty()).map_err(errno_reason)?;
+    for c in path.parent().into_iter().flat_map(Path::components) {
+        if let Component::Normal(_) | Component::ParentDir = c {
+            dir = openat(&dir, c.as_os_str(), flags, Mode::empty()).map_err(errno_reason)?;
+        }
+    }
+    Ok(Candidate { dir: Arc::new(dir), name, path: path.to_path_buf(), ident, storage, owner: None })
+}
+
+/// The partial digest of `c` (larger than two edges) and the bytes read for it. Fails with
+/// [`Reason::ChangedDuringScan`] unless the file has the identity of `c` before the first
+/// and after the last read.
+pub fn read_partial(c: &Candidate) -> Result<([u8; 32], u64), (Reason, u64)> {
+    let fd = open_regular(c)?;
+    check_identity(&fd, c).map_err(|r| (r, 0))?;
+    let mut edges = vec![0u8; 2 * PARTIAL_EDGE];
+    let mut read = 0;
+    for (i, edge) in edges.chunks_mut(PARTIAL_EDGE).enumerate() {
+        let start = if i == 0 { 0 } else { c.ident.size.saturating_sub(PARTIAL_EDGE as u64) };
+        let mut done = 0;
+        while done < edge.len() {
+            match pread(&fd, &mut edge[done..], start + done as u64) {
+                Ok(0) => return Err((Reason::ChangedDuringScan, read)),
+                Ok(n) => {
+                    done += n;
+                    read += n as u64;
+                }
+                Err(Errno::INTR) => {}
+                Err(e) => return Err((errno_reason(e), read)),
+            }
+        }
+    }
+    check_identity(&fd, c).map_err(|r| (r, read))?;
+    let (head, tail) = edges.split_at(PARTIAL_EDGE);
+    Ok((partial_digest(c.ident.size, head, tail), read))
+}
+
+fn check_identity(fd: &OwnedFd, c: &Candidate) -> Result<(), Reason> {
+    let st = statx(fd, c"", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS).map_err(errno_reason)?;
+    if Identity::from_statx(&st) == c.ident { Ok(()) } else { Err(Reason::ChangedDuringScan) }
+}
+
+fn open_path(c: &Candidate) -> Result<OwnedFd, Reason> {
+    openat(c.dir.as_ref(), c.name.as_c_str(), OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(errno_reason)
+}
+
+/// Whether `c` still is the file that was discovered, without opening it for reading.
+pub fn still_identical(c: &Candidate) -> Result<(), Reason> {
+    check_identity(&open_path(c)?, c)
+}
+
+/// Whether files on the filesystem of `c` can share extents (reflinks, snapshots,
+/// deduplication). Only filesystems known not to are answered with `false`.
+pub fn may_share_extents(c: &Candidate) -> bool {
+    const EXT: u32 = 0xEF53;
+    const TMPFS: u32 = 0x0102_1994;
+    const RAMFS: u32 = 0x8584_58F6;
+    const VFAT: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    let kind = open_path(c).ok().and_then(|fd| fstatfs(&fd).ok()).and_then(|s| u32::try_from(s.f_type).ok());
+    !matches!(kind, Some(EXT | TMPFS | RAMFS | VFAT | EXFAT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private_dir::PrivateDir;
 
     /// Without `/proc/self/fd` the file is not opened at all and the reason says why.
     #[test]
     fn without_proc_the_file_is_skipped_with_an_explicit_reason() {
-        let f = std::env::temp_dir().join(format!("imvscan-reader-noproc-{}", std::process::id()));
+        let d = PrivateDir::new("reader");
+        let f = d.join("noproc");
         std::fs::write(&f, b"data").unwrap();
         let opath = rustix::fs::open(&f, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let r = reopen(&opath, "/nonexistent-imvscan-proc/fd");
@@ -497,7 +595,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // With /proc the same descriptor reopens for reading.
-        let f2 = std::env::temp_dir().join(format!("imvscan-reader-proc-{}", std::process::id()));
+        let f2 = d.join("proc");
         std::fs::write(&f2, b"data").unwrap();
         let opath = rustix::fs::open(&f2, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let fd = reopen(&opath, PROC_SELF_FD).unwrap();

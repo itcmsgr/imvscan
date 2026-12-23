@@ -24,22 +24,21 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use imvscan::state::DB_SCHEMA_VERSION;
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 /// id, status, started_unix, result, exit_code, files_scanned, files_incomplete, proc_start.
 type V3Row = (String, String, i64, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p3mig-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         let r = Root(r);
         r.w("etc/imvscan/rules.d/local.ndb", b"P3.Mig.Marker:0:*:494d565343414e2d4d49472d4d41524b4552\n");
         r.w("tree/a.txt", b"nothing to see here");
@@ -159,12 +158,6 @@ impl Root {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .unwrap()
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

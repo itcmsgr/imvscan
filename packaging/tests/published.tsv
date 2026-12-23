@@ -1,0 +1,15 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: SHA-256 of the published packages that the real upgrade test starts from
+# Assisted-by: Claude Code (Anthropic) — record of the published 0.1.0 files
+# =============================================================================
+# Files of https://github.com/itcmsgr/imvscan/releases/download/v<version>/. The digests are fixed here and
+# never taken from the download itself.
+# version	file	sha256
+0.1.0	SHA256SUMS	f5a85e0ef5b3f5d32cf70a49e2268fff0314dd18ece823c26b6e55e35bcc5753
+0.1.0	imvscan_0.1.0_amd64.deb	d50a6b7fc10a7c3de899d4dfc46464719ff9b251f85ee9bcea5ece1a9e7a8702
+0.1.0	imvscan-0.1.0-1.x86_64.rpm	a27fed5de79c9757513a56fd0c38eb901a02da868a68a9218e32f7fb98ad7741

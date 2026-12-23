@@ -100,6 +100,9 @@ _imvscan() {
             imvscan__subcmd__metrics,validate)
                 cmd="imvscan__subcmd__metrics__subcmd__validate"
                 ;;
+            imvscan__subcmd__report,compare)
+                cmd="imvscan__subcmd__report__subcmd__compare"
+                ;;
             imvscan__subcmd__report,coverage)
                 cmd="imvscan__subcmd__report__subcmd__coverage"
                 ;;
@@ -111,6 +114,9 @@ _imvscan() {
                 ;;
             imvscan__subcmd__report,health)
                 cmd="imvscan__subcmd__report__subcmd__health"
+                ;;
+            imvscan__subcmd__report,html)
+                cmd="imvscan__subcmd__report__subcmd__html"
                 ;;
             imvscan__subcmd__report,latest)
                 cmd="imvscan__subcmd__report__subcmd__latest"
@@ -556,8 +562,26 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__report)
-            opts="-h --root --user --help latest list show detections coverage performance feeds health"
+            opts="-h --root --user --help latest list show detections compare html coverage performance feeds health"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__report__subcmd__compare)
+            opts="-h --json --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -592,12 +616,16 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__report__subcmd__detections)
-            opts="-h --json --root --user --help"
+            opts="-h --limit --json --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -634,6 +662,28 @@ _imvscan() {
                 return 0
             fi
             case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__report__subcmd__html)
+            opts="-h --output --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --output)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -758,7 +808,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__scan)
-            opts="-h --rules --generation --full --no-cache --workers --max-body-size --yara-timeout --cross-mounts --sparse-hole-base --sparse-hole-factor --all --format --output --root --user --help"
+            opts="-h --rules --generation --full --no-cache --workers --max-body-size --yara-timeout --cross-mounts --sparse-hole-base --sparse-hole-factor --duplicates --duplicates-min-size --all --format --output --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -789,6 +839,10 @@ _imvscan() {
                     return 0
                     ;;
                 --sparse-hole-factor)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --duplicates-min-size)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

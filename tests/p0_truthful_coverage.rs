@@ -16,6 +16,7 @@
 // Assisted-by: Claude Code (Anthropic) — coverage-truthfulness test implementation with synthetic fixtures
 // Assisted-by: Claude Code (Anthropic) — incomplete-reason count and health warning tests
 // Assisted-by: Claude Code (Anthropic) — coverage-versus-verdict, exit-code and operator report tests
+// Assisted-by: Claude Code (Anthropic) — report and process exit-code equality tests
 // =============================================================================
 //! A scan never claims more coverage than it achieved. Scope coverage, detection coverage,
 //! rule coverage and the verdict are separate dimensions of the report:
@@ -28,7 +29,9 @@
 //! * `report health` shows DETECTED and PARTIAL coverage together;
 //! * a rule set with no executable rule is refused (exit 3) instead of reporting clean;
 //! * containers whose members are not unpacked are a separate category, NOT_UNPACKED
-//!   (`container_not_unpacked`), counted and cached, without changing the exit code.
+//!   (`container_not_unpacked`), counted and cached, without changing the exit code; so are
+//!   packages (deb, rpm), ar and cpio archives and ELF files with compressed sections, and a
+//!   COMPLETE result cached for them by an older binary is not reused.
 //!
 //! Portable mode, synthetic data; the EICAR test string is assembled at run time.
 
@@ -36,11 +39,12 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 /// The EICAR anti-malware test string, assembled at run time so it never appears whole in
 /// the repository.
@@ -56,13 +60,11 @@ fn eicar_rule() -> String {
     format!("Test.EICAR:0:*:{}\n", hex(b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"))
 }
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-tc-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
-        Root(fs::canonicalize(&r).unwrap())
+        let r = PrivateDir::new(tag);
+        Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
@@ -99,12 +101,6 @@ impl Root {
         let t = self.s(tree);
         a.push(&t);
         self.run(&a)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -441,6 +437,149 @@ fn container_results_are_cached_and_reused_as_not_unpacked() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Packages, ar, cpio and ELF compressed sections: NOT_UNPACKED, like containers
+// ---------------------------------------------------------------------------------------------
+
+fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut b = b"!<arch>\n".to_vec();
+    for (name, data) in members {
+        b.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, data.len()).into_bytes());
+        b.extend_from_slice(data);
+        if !data.len().is_multiple_of(2) {
+            b.push(b'\n');
+        }
+    }
+    b
+}
+
+/// Minimal little-endian ELF64 with one section (`name`, `flags`, 16 bytes of content)
+/// plus the null section and `.shstrtab`; the section header table is last.
+fn elf64(name: &str, flags: u64) -> Vec<u8> {
+    let names = [b"\0".as_slice(), name.as_bytes(), b"\0.shstrtab\0"].concat();
+    let mut b = vec![0u8; 64];
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    let strtab = b.len();
+    b.extend_from_slice(&names);
+    let content = b.len();
+    b.extend_from_slice(&[0xaa; 16]);
+    while !b.len().is_multiple_of(8) {
+        b.push(0);
+    }
+    let shoff = b.len();
+    b.resize(shoff + 3 * 64, 0);
+    let put = |b: &mut Vec<u8>, off: usize, v: &[u8]| b[off..off + v.len()].copy_from_slice(v);
+    put(&mut b, 0x28, &(shoff as u64).to_le_bytes());
+    put(&mut b, 0x3a, &64u16.to_le_bytes());
+    put(&mut b, 0x3c, &3u16.to_le_bytes());
+    put(&mut b, 0x3e, &2u16.to_le_bytes());
+    // (sh_name, sh_type, sh_flags, sh_offset, sh_size) of sections 1 and 2.
+    for (i, (nm, ty, fl, off, size)) in
+        [(1u32, 1u32, flags, content, 16usize), (2 + name.len() as u32, 3, 0, strtab, names.len())].into_iter().enumerate()
+    {
+        let o = shoff + (i + 1) * 64;
+        put(&mut b, o, &nm.to_le_bytes());
+        put(&mut b, o + 4, &ty.to_le_bytes());
+        put(&mut b, o + 8, &fl.to_le_bytes());
+        put(&mut b, o + 24, &(off as u64).to_le_bytes());
+        put(&mut b, o + 32, &(size as u64).to_le_bytes());
+    }
+    b
+}
+
+fn packages(r: &Root) -> Vec<(&'static str, &'static str)> {
+    let mut rpm = b"\xed\xab\xee\xdb\x03\x00\x00\x00".to_vec();
+    rpm.resize(96, 0);
+    rpm.extend_from_slice(b"\x8e\xad\xe8\x01payload");
+    let mut cpio = b"070701".to_vec();
+    cpio.extend_from_slice(&[b'0'; 104]);
+    cpio.extend_from_slice(b"TRAILER!!!\0");
+    let items: Vec<(&str, &str, Vec<u8>)> = vec![
+        (
+            "tree/p.deb",
+            "deb",
+            ar(&[("debian-binary", b"2.0\n"), ("control.tar.xz", b"\xfd7zXZ\x00ctl"), ("data.tar.zst", b"\x28\xb5\x2f\xfddata")]),
+        ),
+        ("tree/p.rpm", "rpm", rpm),
+        ("tree/libx.a", "ar", ar(&[("/", b"\0\0\0\0"), ("x.o/", &elf64(".text", 0x6))])),
+        ("tree/initrd.cpio", "cpio", cpio),
+        ("tree/shf.so", "elf-compressed-sections", elf64(".debug_info", 0x800)),
+        ("tree/zdebug.o", "elf-compressed-sections", elf64(".zdebug_info", 0)),
+    ];
+    items
+        .into_iter()
+        .map(|(p, f, d)| {
+            r.w(p, &d);
+            (p, f)
+        })
+        .collect()
+}
+
+#[test]
+fn packages_archives_and_compressed_elf_sections_are_not_unpacked() {
+    let r = Root::new("packages");
+    r.w("rules/local.ndb", eicar_rule().as_bytes());
+    r.w("tree/plain.elf", &elf64(".debug_info", 0));
+    let items = packages(&r);
+
+    let (c, v, e) = r.scan_dev(&["--all"], "tree");
+    assert_eq!(c, 0, "not-unpacked content does not change the exit code: {e} {v:#}");
+    assert_eq!(v["result"], "COMPLETE_NO_MATCH");
+    for (p, format) in &items {
+        let f = file(&v, p.trim_start_matches("tree"));
+        assert_eq!(f["coverage"], "NOT_UNPACKED", "{p}: never COMPLETE: {f}");
+        assert_eq!(f["verdict"], "NOT_EVALUATED", "{p}: never NO_MATCH: {f}");
+        assert_eq!(f["reasons"], json!([{ "container_not_unpacked": format }]), "{p}: {f}");
+    }
+    let f = file(&v, "/plain.elf");
+    assert_eq!((f["verdict"].clone(), f["coverage"].clone()), (json!("NO_MATCH"), json!("COMPLETE")), "a normal ELF stays COMPLETE: {f}");
+    assert!(f.get("reasons").is_none(), "{f}");
+    let dc = &v["detection_coverage"];
+    assert_eq!(dc["containers_not_unpacked"], 6, "{dc:#}");
+    assert_eq!(dc["containers_by_format"], json!({ "deb": 1, "rpm": 1, "ar": 1, "cpio": 1, "elf-compressed-sections": 2 }), "{dc:#}");
+}
+
+/// The detection change is a result-semantics change: a COMPLETE result that a binary with
+/// the previous result semantics stored for a .deb or an ELF with compressed sections is not
+/// reused after the upgrade; the file is read again and reported NOT_UNPACKED.
+#[test]
+fn complete_results_from_the_previous_semantics_are_not_reused_for_newly_recognised_files() {
+    let r = Root::new("upgrade");
+    r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
+    let items = packages(&r);
+    let (c, _, e) = r.run(&["signatures", "compile"]);
+    assert_eq!(c, 0, "{e}");
+    let (c, v, e) = r.run(&["scan", "--all", &r.s("tree")]);
+    assert_eq!(c, 0, "{e}");
+    for (p, _) in &items {
+        assert_eq!(file(&v, p.trim_start_matches("tree"))["coverage"], "NOT_UNPACKED", "{v:#}");
+    }
+
+    // Rewrite every record as the previous binary ("<version>+rs3") stored it: a plain
+    // findings array (COMPLETE) under that binary's fingerprints.
+    let m: imvscan::generation::GenManifest =
+        serde_json::from_slice(&fs::read(r.p("var/lib/imvscan/signatures/generations/000001/manifest.json")).unwrap()).unwrap();
+    let old = imvscan::generation::fingerprints_for(&m, 8 * 1024 * 1024, &format!("{}+rs3", env!("CARGO_PKG_VERSION")));
+    let db = rusqlite::Connection::open(r.p("var/lib/imvscan/db/state.sqlite")).unwrap();
+    let n = db
+        .execute(
+            "UPDATE cache SET hash_fp = ?1, body_fp = ?2, yara_fp = ?3, findings = '[]'",
+            rusqlite::params![old.hash, old.body, old.yara],
+        )
+        .unwrap();
+    assert_eq!(n, items.len());
+    drop(db);
+
+    let (c, v, e) = r.run(&["scan", "--all", &r.s("tree")]);
+    assert_eq!(c, 0, "{e}");
+    for (p, format) in &items {
+        let f = file(&v, p.trim_start_matches("tree"));
+        assert!(f.get("cache").is_none(), "{p}: an old COMPLETE record is never reused: {f}");
+        assert_eq!(f["coverage"], "NOT_UNPACKED", "{p}: {f}");
+        assert_eq!(f["reasons"], json!([{ "container_not_unpacked": format }]), "{p}: {f}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // report health: verdict and coverage together
 // ---------------------------------------------------------------------------------------------
 
@@ -525,7 +664,7 @@ fn incomplete_reasons_are_counted_and_health_warns_only_on_change() {
     // 1. First scan: one size_limit file. Every reason key is present in the report.
     let (_, v) = scan(&r, "1024");
     let by = &v["counts"]["incomplete_by_reason"];
-    assert_eq!(by.as_object().map(|m| m.len()), Some(9), "fixed reason set, zeros included: {by}");
+    assert_eq!(by.as_object().map(|m| m.len()), Some(imvscan::model::INCOMPLETE_REASONS.len()), "fixed reason set, zeros included: {by}");
     assert_eq!((by["size_limit"].clone(), by["permission_denied"].clone()), (json!(1), json!(0)), "{by}");
     assert_eq!(v["schema_version"], imvscan::reporting::REPORT_SCHEMA_VERSION);
     let first = v["scan_id"].as_str().unwrap().to_string();
@@ -749,11 +888,84 @@ fn every_exit_code_has_its_documented_meaning() {
     for f in ["-wal", "-shm"] {
         let _ = fs::remove_file(r.p(&format!("var/lib/imvscan/db/state.sqlite{f}")));
     }
-    assert_eq!(scan(&[]).0, 4);
+    // The JSON report holds the exit code of the process; the result still says what was found.
+    let (c, v) = scan(&[]);
+    assert_eq!((c, v["exit_code"].clone(), v["result"].clone()), (4, json!(4), json!("COMPLETE_NO_MATCH")));
     let (c, out, e) = r.raw(&["scan", "--format", "human", &tree]);
     assert_eq!(c, 4, "{e}");
     assert!(out.contains("(exit 4)") && !out.contains("(exit 0)"), "{out}");
     assert!(e.contains("OPERATIONAL FAILURE"), "{e}");
+    // Incomplete, unrecorded: 4 in both. A detection keeps 1 in both.
+    let (c, v) = scan(&["--max-body-size", "1024"]);
+    assert_eq!((c, v["exit_code"].clone(), v["result"].clone()), (4, json!(4), json!("INCOMPLETE")));
+    r.w("tree/eicar.com", &eicar());
+    let (c, v) = scan(&[]);
+    assert_eq!((c, v["exit_code"].clone(), v["result"].clone()), (1, json!(1), json!("DETECTED")));
+    assert!(v["state_unavailable"].is_object(), "{v:#}");
+}
+
+#[test]
+fn a_record_that_cannot_be_committed_gives_the_same_exit_code_in_the_report_and_the_process() {
+    let r = Root::new("commit");
+    r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
+    r.w("tree/clean.txt", b"clean");
+    let (c, _, e) = r.run(&["signatures", "compile"]);
+    assert_eq!(c, 0, "{e}");
+    let (c, v, _) = r.run(&["scan", &r.s("tree")]);
+    assert_eq!((c, v["exit_code"].clone()), (0, json!(0)), "recorded: unchanged");
+    // The database opens, but refuses every completion.
+    let db = rusqlite::Connection::open(r.p("var/lib/imvscan/db/state.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON scans WHEN NEW.status = 'complete' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    )
+    .unwrap();
+    drop(db);
+    let (c, v, e) = r.run(&["scan", &r.s("tree")]);
+    assert_eq!((c, v["exit_code"].clone(), v["result"].clone()), (4, json!(4), json!("COMPLETE_NO_MATCH")), "{e}");
+    r.w("tree/eicar.com", &eicar());
+    let (c, v, e) = r.run(&["scan", &r.s("tree")]);
+    assert_eq!((c, v["exit_code"].clone(), v["result"].clone()), (1, json!(1), json!("DETECTED")), "{e}");
+    assert!(e.contains("OPERATIONAL FAILURE"), "{e}");
+}
+
+/// The third way to an unrecorded result: an interrupted scan whose record is refused.
+#[test]
+fn an_interruption_that_cannot_be_recorded_gives_the_same_exit_code_in_the_report_and_the_process() {
+    let r = Root::new("interrupt");
+    r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
+    r.w("tree/clean.txt", b"clean");
+    let (c, _, e) = r.run(&["signatures", "compile"]);
+    assert_eq!(c, 0, "{e}");
+    assert_eq!(r.run(&["scan", &r.s("tree")]).0, 0);
+    let paths = imvscan::platform::paths::Paths::resolve(Some(&r.0), false).unwrap();
+    let config = imvscan::config::Config::default();
+    // Cancelled before the first file: deterministic, no signal needed.
+    let scan = || {
+        let cancel = imvscan::platform::CancelToken::new();
+        cancel.request(15);
+        let rules = imvscan::scanjob::Rules::Generation(None);
+        let roots = vec![r.p("tree")];
+        let req = imvscan::scanjob::Request {
+            paths: Some(&paths),
+            config: &config,
+            rules,
+            roots,
+            full: false,
+            all_files: false,
+            duplicates: None,
+            cancel,
+        };
+        let o = imvscan::scanjob::run(req).unwrap();
+        (o.exit_code, o.report.exit_code, o.report.result, o.operational_failures.len())
+    };
+    assert_eq!(scan(), (2, 2, "INCOMPLETE", 0), "recorded: unchanged");
+    let db = rusqlite::Connection::open(paths.db_file()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON scans WHEN NEW.status = 'interrupted' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(scan(), (4, 4, "INCOMPLETE", 1));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -794,9 +1006,9 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
     assert_eq!(
         sg["providers"],
         json!([
-            { "provider": "local", "revision": null, "imported_at": null, "rules_received": 1, "rules_active": 1,
+            { "provider": "local", "version": null, "version_date": null, "revision": null, "imported_at": null, "rules_received": 1, "rules_active": 1,
               "rules_suppressed": 0, "rules_unsupported": 0, "rules_invalid": 0 },
-            { "provider": "synth-test", "revision": snap["id"], "imported_at": snap["imported_at"], "rules_received": 2,
+            { "provider": "synth-test", "version": null, "version_date": null, "revision": snap["id"], "imported_at": snap["imported_at"], "rules_received": 2,
               "rules_active": 1, "rules_suppressed": 0, "rules_unsupported": 1, "rules_invalid": 0 },
         ]),
         "{sg:#}"
@@ -809,7 +1021,9 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
     );
 
     let (_, out, _) = r.raw(&["scan", "--format", "human", &r.s("tree")]);
-    let top: Vec<&str> = out.lines().skip(1).take(4).collect();
+    // The plain summary comes first, then the detected files, then the technical details.
+    let details: Vec<&str> = out.lines().skip_while(|l| *l != "DETAILS").collect();
+    let top: Vec<&str> = details.iter().skip(1).take(4).copied().collect();
     assert_eq!(
         top,
         [
@@ -820,9 +1034,12 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
         ],
         "{out}"
     );
-    assert!(out.contains("  Provider   : local  revision unknown  imported unknown  rules active 1 of 1 received\n"), "{out}");
+    assert!(
+        out.contains("  Provider   : local  version unknown  revision unknown  imported unknown  rules active 1 of 1 received\n"),
+        "{out}"
+    );
     let synth = format!(
-        "  Provider   : synth-test  revision {}  imported {}  rules active 1 of 2 received\n",
+        "  Provider   : synth-test  version unknown  revision {}  imported {}  rules active 1 of 2 received\n",
         snap["id"].as_str().unwrap(),
         snap["imported_at"].as_str().unwrap()
     );

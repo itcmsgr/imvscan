@@ -9,7 +9,7 @@ directory. It installs nothing, runs nothing and enables nothing.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing          # next to the archive
-tar -xzf imvscan-<version>-x86_64-linux-musl.tar.gz
+tar -xzf imvscan-linux-x86_64.tar.gz              # the same file also has a name with the version
 cd imvscan-<version>-x86_64-linux-musl
 ./usr/bin/imvscan --root "$PWD" version --json
 ./usr/bin/imvscan --root "$PWD" scan --format human /path/to/scan
@@ -26,11 +26,11 @@ portable root.
 |---|---|
 | `usr/bin/imvscan` | the program (static, x86_64 musl) |
 | `usr/share/imvscan/feeds/` | provider definitions; only the bundled free rules are on |
-| `usr/share/imvscan/signatures/signature-base/` | bundled detection rules (Detection Rule License 1.1); the first scan compiles them |
-| `usr/share/imvscan/examples/imvscan.toml` | pristine configuration template |
+| `usr/share/imvscan/signatures/` | bundled detection rules, one directory per source with its licence; the first scan compiles them |
+| `usr/share/imvscan/examples/imvscan.toml` | configuration template; the program works without a configuration file |
 | `usr/share/man/man1/`, `usr/share/{bash-completion,zsh,fish}/` | manual pages and completions |
 | `usr/share/doc/imvscan/` | README, licence, third-party notices and licence texts, `BUILD-PROVENANCE`, reference |
-| `etc/imvscan/imvscan.toml` | administrator configuration (yours to edit) |
+| `etc/imvscan/imvscan.toml` | your configuration: not in the archive, create it from the template when you need it |
 | `etc/imvscan/{conf.d,feeds.d,rules.d}/` | administrator fragments, feed settings, local rules |
 | `etc/imvscan/secrets.d/` | credential files (mode 0700) |
 | `var/lib/imvscan/{db,reports,metrics,signatures,feeds}/` | operational state |

@@ -24,11 +24,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,12 +40,10 @@ fn bin(args: &[&str]) -> (i32, String, String) {
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
 }
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p3-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -63,12 +62,6 @@ impl Root {
         a.extend_from_slice(args);
         let (c, o, e) = bin(&a);
         (c, serde_json::from_str(&o).unwrap_or(Value::Null), e)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -310,6 +303,18 @@ fn every_json_output_validates_against_its_schema() {
     assert_eq!(rep["counts"]["files_detected"], 2);
     let id = rep["scan_id"].as_str().unwrap().to_string();
     check("scan-report", &["report", "show", &id], &[0]);
+    // A scan with a rule directory instead of an installation.
+    let rd = check("scan-report", &["scan", "--rules", &r.s("etc/imvscan/rules.d"), &r.s("tree")], &[1]);
+    assert_eq!(rd["options"]["mode"], "rules-dir", "{rd}");
+    // The duplicate block: a confirmed group, a hardlink, an unresolved group.
+    for (n, d) in [("d1", "same"), ("d2", "same"), ("u1", "unread"), ("u2", "unread")] {
+        r.w(&format!("dups/{n}"), d.as_bytes());
+    }
+    fs::hard_link(r.p("dups/d1"), r.p("dups/d3")).unwrap();
+    fs::set_permissions(r.p("dups/u1"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let dup = check("scan-report", &["scan", "--duplicates", &r.s("dups")], &[0, 2]);
+    let n = |k: &str| dup["duplicates"][k].as_array().unwrap().len();
+    assert_eq!((n("groups"), n("hardlinks")), (if rustix::process::geteuid().as_raw() != 0 { 1 } else { 2 }, 1), "{dup}");
     // A second scan with an unreadable file: coverage reasons, cache use, INCOMPLETE accounting.
     fs::set_permissions(r.p("tree/clean.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let rep2 = check("scan-report", &["scan", "--all", "--full", &r.s("tree")], &[1]);
@@ -318,6 +323,11 @@ fn every_json_output_validates_against_its_schema() {
         assert!(rep2["counts"]["files_incomplete"].as_u64().unwrap() >= 1, "{rep2}");
     }
     check("report-latest", &["report", "latest", "--json"], &[0]);
+    // With a previous comparable scan, and without one.
+    let cmp = check("report-compare", &["report", "compare", "--json"], &[0]);
+    assert_eq!(cmp["comparison"]["changes"]["still_present"]["count"], 2, "{cmp}");
+    let cmp = check("report-compare", &["report", "compare", &id, "--json"], &[0]);
+    assert_eq!(cmp["comparison"]["baseline"], "NO_BASELINE", "{cmp}");
     check("report-list", &["report", "list", "--json"], &[0]);
     check("report-detections", &["report", "detections", "--json"], &[0]);
     let cov = check("report-coverage", &["report", "coverage", "--json"], &[0]);
@@ -459,7 +469,7 @@ fn bash_completion_is_valid_and_offers_the_command_tree() {
     }
     assert!(!top.iter().any(|w| w.starts_with("__")), "{top:?}");
     let rep = complete(&["imvscan", "report", ""]);
-    for w in ["latest", "list", "show", "detections", "coverage", "performance", "feeds", "health"] {
+    for w in ["latest", "compare", "html", "list", "show", "detections", "coverage", "performance", "feeds", "health"] {
         assert!(rep.contains(w), "report lacks {w}: {rep:?}");
     }
     let sig = complete(&["imvscan", "signatures", ""]);
