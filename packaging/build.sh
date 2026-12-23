@@ -87,9 +87,11 @@ if [ "$build" -eq 1 ]; then
 fi
 [ -f "$gnu" ] || die "no gnu binary (--build or --gnu-bin)"
 [ -f "$musl" ] || die "no musl binary (--build or --musl-bin)"
-# Debug sections carry build paths and are not shipped; symbols stay for backtraces.
-strip --strip-debug -o "$work/bin/imvscan-gnu" "$gnu"
-strip --strip-debug -o "$work/bin/imvscan-musl" "$musl"
+# Debug sections carry build paths and are not shipped; symbols stay for backtraces. Except the names
+# __anon_NUMBER from zig's compiler_rt: the number has the compiler thread in it and changes between builds.
+for b in "gnu $gnu" "musl $musl"; do
+    strip --strip-debug --wildcard --strip-symbol='__anon_[0-9]*' -o "$work/bin/imvscan-${b%% *}" "${b#* }"
+done
 chmod 0755 "$work/bin/imvscan-gnu" "$work/bin/imvscan-musl"
 
 info=$("$work/bin/imvscan-gnu" version --json) || die "the gnu binary does not run on this build host"
