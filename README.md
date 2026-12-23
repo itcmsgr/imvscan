@@ -170,7 +170,7 @@ The Preview includes 906 rules in 66 files, from [signature-base](https://github
 
 You can add your own YARA rules or import supported files that you are authorized to use. Optional providers start disabled. This version cannot read ClamAV CVD or CLD databases or execute LDB logical signatures.
 
-[Rule authors and exceptions](docs/operations/DETECTION_RULES.md) · [Provider terms and BYOL](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md)
+[Rule authors](https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md) · [Sources, licences and known false positives](docs/operations/DETECTION_RULES.md) · [Provider terms and BYOL](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md)
 
 ## Frequently asked questions
 
@@ -205,7 +205,7 @@ Do not attach malware or customer files: a SHA-256 digest is enough. See [Suppor
 |---|---|
 | Administrators | [Installation](docs/operations/INSTALLATION.md) · [Reports](docs/operations/REPORTS.md) · [CLI](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/config.md) · [Monitoring](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/MONITORING.md) |
 | Security teams | [Report a vulnerability privately](https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md) · [Known limitations](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md) · [License notices](THIRD_PARTY_NOTICES.md) |
-| Contributors | [Contributing](https://github.com/itcmsgr/imvscan/blob/main/CONTRIBUTING.md) · [Local checks](https://github.com/itcmsgr/imvscan/blob/main/docs/development/VALIDATION.md) · [Header policy](https://github.com/itcmsgr/imvscan/blob/main/docs/development/HEADER_POLICY.md) |
+| Contributors | [Contributing](https://github.com/itcmsgr/imvscan/blob/main/CONTRIBUTING.md) · [Collaboration for rule authors and providers](https://github.com/itcmsgr/imvscan/blob/main/docs/community/TECHNICAL_COLLABORATION.md) · [Local checks](https://github.com/itcmsgr/imvscan/blob/main/docs/development/VALIDATION.md) · [Header policy](https://github.com/itcmsgr/imvscan/blob/main/docs/development/HEADER_POLICY.md) |
 | Engineering | [Architecture](https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md) · [Roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md) · [Decision index](https://github.com/itcmsgr/imvscan/blob/main/docs/IDS.md) · [Actions](https://github.com/itcmsgr/imvscan/actions) |
 
 ## Contributors and credits
@@ -221,10 +221,10 @@ The scanner runs without AI or machine learning. Our [AI-assisted development po
 
 ### Community acknowledgements
 
-Every bundled detection rule represents someone’s research. We name rule authors alongside matches and thank the researchers, developers and maintainers who share their work freely. [Meet the people and projects behind iMVScan](https://github.com/itcmsgr/imvscan/blob/main/CREDITS.md).
+Every bundled detection rule represents someone’s research. We name rule authors alongside matches and thank the researchers, developers and maintainers who share their work freely. Meet [the people behind the free detection rules](https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md) and [all projects that helped iMVScan](https://github.com/itcmsgr/imvscan/blob/main/CREDITS.md).
 
 ## License
 
-iMVScan is licensed under the [Mozilla Public License 2.0](https://github.com/itcmsgr/imvscan/blob/main/LICENSE). Third-party software and rules retain their own [licenses and copyright notices](https://github.com/itcmsgr/imvscan/blob/main/THIRD_PARTY_LICENSES.txt).
+iMVScan is licensed under the [Mozilla Public License 2.0](https://github.com/itcmsgr/imvscan/blob/main/LICENSE). Third-party software retains its own [licenses and copyright notices](https://github.com/itcmsgr/imvscan/blob/main/THIRD_PARTY_LICENSES.txt). The detection rules retain [their own licenses](THIRD_PARTY_NOTICES.md#detection-rules).
 
 Trademark clearance is pending. iMVScan is independent of Cisco/ClamAV, R-fx Networks and the rule authors. No affiliation or endorsement is implied.

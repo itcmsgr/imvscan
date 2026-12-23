@@ -15,7 +15,7 @@ on the machine after installation; nothing is downloaded. A subscription or an o
 |---|---|
 | Installed files | `/usr/share/imvscan/signatures/`, one directory per source with its licence text (`LICENSE`) |
 | Revision, file list, digests | `bundle.toml` and `manifest.json` in the directory of the source |
-| Author and source | every match shows both (`author` and `provider` in JSON) |
+| Author and source | the report shows both for each rule that it lists (`author` and `provider` in JSON). Text lists up to 10 rules for each file, JSON lists all. [All authors](https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md) |
 
 ## Use
 
