@@ -849,6 +849,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — link, table and publication checks with negative tests"]
 
+[files."scripts/release/check-rule-credits.py"]
+purpose = "Author page and licence tables against the included rule files"
+implements = ["ADR-037", "ADR-048"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — comparison of credits and rule files with negative tests"]
+
 [files."scripts/release/third-party-licenses.py"]
 purpose = "Third-party inventory over all targets, licence texts, completeness and staleness checks"
 implements = ["ADR-048"]

@@ -99,6 +99,8 @@ notices:
 notices-check:
 	python3 -I scripts/release/signature-bundle.py self-test
 	python3 -I scripts/release/signature-bundle.py check
+	python3 -I scripts/release/check-rule-credits.py self-test
+	python3 -I scripts/release/check-rule-credits.py check
 	python3 -I scripts/release/third-party-licenses.py self-test
 	scripts/release/third-party-notices.sh --check
 
