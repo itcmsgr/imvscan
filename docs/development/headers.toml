@@ -1243,6 +1243,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — data policy gate moved out of the workflow, with self-test"]
 
+[files."scripts/ci/check-docs.py"]
+purpose = "Public documentation: commands and options against the program, internal links, versions, sample reports without private data"
+implements = ["ADR-028", "ADR-043"]
+type = "ci-gate"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — documentation checks with negative tests"]
+
 [files."scripts/ci/check-shell-rules.py"]
 purpose = "Shell rules that ShellCheck does not cover: reasons for suppressions, no early-exit reader under pipefail"
 implements = ["ADR-008"]

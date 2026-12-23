@@ -26,6 +26,8 @@ make check RANGE=main..HEAD   # the same, commit attribution limited to the new 
 | Release | - | `make release-check NOTES=...`, then the package tests |
 | Published release | - | After publication: `make published-check VERSION=... DIGEST=...` (read-only, needs the network) |
 
+`make docs-check` compares the documents with the program and the repository: commands and options, internal links, download names, versions, generated pages and the sample reports. When `docs/ROADMAP.md` marks a new version as published, it fails until the user pages name that version and `docs/samples` has reports of it. `make docs-links-report` lists links to other sites that do not answer; it needs the network and is not a gate.
+
 Checked only on GitHub: RPM build, package lifecycle on fifteen distribution versions with a real root, full disk, lintian. The run prints them by name.
 
 ## Evidence

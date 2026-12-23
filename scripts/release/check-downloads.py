@@ -55,7 +55,8 @@ SUMS = "SHA256SUMS"
 INSTALLER = "install.sh"
 README = "README.md"
 # Documents for users: every file name in them is checked, not only the links.
-USER_DOCS = [README, "docs/operations/INSTALLATION.md", "packaging/files/README.portable.md"]
+USER_DOCS = [README, "docs/operations/INSTALLATION.md", "packaging/files/README.portable.md", "docs/operations/FIRST_SCAN.md",
+             "docs/operations/HOSTING_GUIDE.md"]
 # Container image of the lifecycle matrix -> name in the README table, package type.
 DISTRIBUTIONS = {"debian": ("Debian", ".deb"), "ubuntu": ("Ubuntu", ".deb"), "rockylinux": ("Rocky Linux", ".rpm"),
                  "rockylinux/rockylinux": ("Rocky Linux", ".rpm"), "almalinux": ("AlmaLinux", ".rpm"), "opensuse/leap": ("openSUSE Leap", ".rpm")}

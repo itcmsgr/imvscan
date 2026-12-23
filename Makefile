@@ -50,7 +50,8 @@ deny:
 
 # Generated documentation (ADR-043): docs/{man,completions,reference,schemas} from the clap tree,
 # COMMAND_STATUS and the code authorities. docs-check fails on any drift (ci/quality), also when a download
-# link or the table of tested distributions in README.md does not match the release step and its tests.
+# link or the table of tested distributions in README.md does not match the release step and its tests, and when
+# a documented command, an internal link, a version or a sample report is wrong (scripts/ci/check-docs.py).
 IMVSCAN_BIN = $(or $(CARGO_TARGET_DIR),target)/debug/imvscan
 docs:
 	$(CARGO) build --locked --quiet
@@ -60,6 +61,12 @@ docs-check:
 	scripts/ci/gen-docs.sh check $(IMVSCAN_BIN)
 	python3 -I scripts/release/check-downloads.py self-test
 	python3 -I scripts/release/check-downloads.py docs
+	python3 -I scripts/ci/check-docs.py self-test
+	python3 -I scripts/ci/check-docs.py check $(IMVSCAN_BIN)
+# Report of links to other sites that do not answer. Needs the network, never fails, no gate.
+.PHONY: docs-links-report
+docs-links-report:
+	python3 -I scripts/ci/check-docs.py external
 # The fuzz crate has its own lockfile: it must resolve against this version and be free of advisories too.
 audit:
 	$(CARGO) audit
