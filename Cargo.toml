@@ -18,11 +18,11 @@
 # =============================================================================
 [package]
 name = "imvscan"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
-description = "iMVScan — Intelligent Malware & Virus Scanner (P0 feasibility prototype)"
+description = "iMVScan — Intelligent Malware & Virus Scanner (offline, report-only malware scanner for Linux)"
 repository = "https://github.com/itcmsgr/imvscan"
 publish = false
 

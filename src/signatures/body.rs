@@ -65,6 +65,8 @@ use std::hash::{Hash, Hasher};
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use serde::Serialize;
 
+use crate::platform::Stop;
+
 /// Maximum width (max − min) of a bounded gap. Wider ranges are unsupported in P1.
 pub const MAX_RANGE_WIDTH: usize = 65_536;
 /// Maximum decoded length of one part (ClamAV: UINT16_MAX).
@@ -480,7 +482,7 @@ impl BodySig {
     }
 
     /// Single-part signature with its anchor at `h`: does an occurrence start in the window?
-    fn single_at(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<bool, BudgetExceeded> {
+    fn single_at(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<bool, Unfinished> {
         let Some((lo, hi)) = self.window(buf.len()) else { return Ok(false) };
         let part = &self.parts[0];
         // The part starts at or before its anchor and at most lead_max before it.
@@ -513,6 +515,19 @@ pub struct AnchorQuality {
 }
 
 impl AnchorQuality {
+    /// Add the counts of another set.
+    pub fn add(&mut self, o: &AnchorQuality) {
+        self.signatures += o.signatures;
+        self.multi_part += o.multi_part;
+        self.anchor_2 += o.anchor_2;
+        self.anchor_3 += o.anchor_3;
+        self.anchor_4_8 += o.anchor_4_8;
+        self.anchor_9_plus += o.anchor_9_plus;
+        self.reanchored += o.reanchored;
+        self.weak_offset_bounded += o.weak_offset_bounded;
+        self.weak_unbounded += o.weak_unbounded;
+    }
+
     fn of(sigs: &[BodySig]) -> AnchorQuality {
         let mut q = AnchorQuality { signatures: sigs.len() as u64, ..Default::default() };
         for s in sigs {
@@ -616,6 +631,15 @@ pub struct BodyBuilder {
     /// the same hash (no clone of a signature is retained).
     index: HashMap<u64, u32>,
     chain: Vec<u32>,
+}
+
+/// One builder per kind of content. A rule goes into exactly one of them, so a rule written
+/// for normalised content is never tried on the bytes of the file, nor the other way round.
+#[derive(Default)]
+pub struct BodyBuilders {
+    pub raw: BodyBuilder,
+    pub text: BodyBuilder,
+    pub html: BodyBuilder,
 }
 
 const NONE: u32 = u32::MAX;
@@ -801,6 +825,16 @@ fn key_at(buf: &[u8], p: usize, w: usize) -> u32 {
     }
 }
 
+/// Positions of a pass between two looks at the stop request, also without any hit.
+const STOP_BLOCK: usize = 1 << 16;
+
+/// Runs `f` on `0..n` in blocks of positions. The content itself is not cut: an anchor that starts
+/// in one block is compared across its end, so no hit is lost or seen twice. False: `f` returned
+/// false, or `stop` was requested.
+fn blocks(n: usize, stop: &Stop, f: &mut dyn FnMut(std::ops::Range<usize>) -> bool) -> bool {
+    (0..n).step_by(STOP_BLOCK).all(|p| !stop.requested() && f(p..n.min(p + STOP_BLOCK)))
+}
+
 impl PrefixIndex {
     /// `rare_key`: probe each anchor on its rarest 4-byte window instead of its prefix
     /// (same hit set; occurrences are then reported out of start order, so `scan` only).
@@ -850,35 +884,20 @@ impl PrefixIndex {
     }
 
     /// Call `f(anchor_id, start)` for every occurrence of every anchor, one pass per
-    /// window length. `false` from `f` stops the scan.
-    fn scan(&self, buf: &[u8], f: &mut dyn FnMut(u32, usize) -> bool) -> bool {
-        for win in &self.windows {
-            if buf.len() < win.w {
-                continue;
-            }
-            for p in 0..=buf.len() - win.w {
-                if !self.hits_at(win, buf, p, f) {
-                    return false;
-                }
-            }
-        }
-        true
+    /// window length. False: `f` returned false, or `stop` was requested (see [`blocks`]).
+    fn scan(&self, buf: &[u8], stop: &Stop, f: &mut dyn FnMut(u32, usize) -> bool) -> bool {
+        self.windows
+            .iter()
+            .filter(|win| buf.len() >= win.w)
+            .all(|win| blocks(buf.len() - win.w + 1, stop, &mut |mut positions| positions.all(|p| self.hits_at(win, buf, p, f))))
     }
 
     /// As `scan`, in one merged pass: occurrences are reported in ascending start position
     /// (index built without `rare_key`).
-    fn scan_ordered(&self, buf: &[u8], f: &mut dyn FnMut(u32, usize) -> bool) -> bool {
-        for p in 0..buf.len() {
-            for win in &self.windows {
-                if buf.len() - p < win.w {
-                    break;
-                }
-                if !self.hits_at(win, buf, p, f) {
-                    return false;
-                }
-            }
-        }
-        true
+    fn scan_ordered(&self, buf: &[u8], stop: &Stop, f: &mut dyn FnMut(u32, usize) -> bool) -> bool {
+        blocks(buf.len(), stop, &mut |mut positions| {
+            positions.all(|p| self.windows.iter().take_while(|win| buf.len() - p >= win.w).all(|win| self.hits_at(win, buf, p, f)))
+        })
     }
 
     fn heap_bytes(&self) -> usize {
@@ -889,30 +908,56 @@ impl PrefixIndex {
     }
 }
 
-/// Verification could not complete within the work budget.
-#[derive(Debug)]
-pub struct BudgetExceeded;
+/// Why work on the content of a file ended before it was finished: the result is partial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfinished {
+    /// The work budget of the file is used up.
+    Budget,
+    /// The scan was stopped or its deadline passed.
+    Stopped,
+}
 
 /// Per-file verification budget. `used`: positions examined by verification (WORK_BUDGET).
 /// `first` / `second`: (sig, part, position) hits handled by the default matcher's first and
 /// second pass (HIT_BUDGET each). Each count is a subset of the hits the reference stores,
-/// so the default matcher reports BudgetExceeded only where the reference would too.
+/// so the default matcher reports [`Unfinished::Budget`] only where the reference would too.
 #[derive(Default)]
 struct Work {
     used: u64,
     first: u64,
     second: u64,
+    /// Units since the last look at `stop`.
+    unasked: u64,
+    stop: Stop,
 }
+
+/// Units of matching work between two looks at the stop request (well below a millisecond).
+const STOP_INTERVAL: u64 = 1 << 14;
+
 impl Work {
     #[inline]
-    fn spend(&mut self, n: u64) -> Result<(), BudgetExceeded> {
+    fn spend(&mut self, n: u64) -> Result<(), Unfinished> {
         self.used += n;
-        if self.used > WORK_BUDGET { Err(BudgetExceeded) } else { Ok(()) }
+        if self.used > WORK_BUDGET { Err(Unfinished::Budget) } else { self.ask(n) }
     }
     #[inline]
-    fn hit(counter: &mut u64, n: usize) -> Result<(), BudgetExceeded> {
-        *counter += n as u64;
-        if *counter > HIT_BUDGET as u64 { Err(BudgetExceeded) } else { Ok(()) }
+    fn hit_first(&mut self) -> Result<(), Unfinished> {
+        self.first += 1;
+        if self.first > HIT_BUDGET as u64 { Err(Unfinished::Budget) } else { self.ask(1) }
+    }
+    #[inline]
+    fn hit_second(&mut self, n: usize) -> Result<(), Unfinished> {
+        self.second += n as u64;
+        if self.second > HIT_BUDGET as u64 { Err(Unfinished::Budget) } else { self.ask(n as u64) }
+    }
+    #[inline]
+    fn ask(&mut self, n: u64) -> Result<(), Unfinished> {
+        self.unasked += n;
+        if self.unasked < STOP_INTERVAL {
+            return Ok(());
+        }
+        self.unasked = 0;
+        if self.stop.requested() { Err(Unfinished::Stopped) } else { Ok(()) }
     }
 }
 
@@ -944,7 +989,7 @@ fn seg_at(buf: &[u8], p: usize, bytes: &[u8], mask: Option<&[u8]>) -> bool {
 
 impl Part {
     /// Given the anchor matched at `h`, return (possible starts, possible ends).
-    fn occurrence(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<Option<(Iv, Iv)>, BudgetExceeded> {
+    fn occurrence(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<Option<(Iv, Iv)>, Unfinished> {
         let s = match h.checked_sub(self.anchor_off as usize) {
             Some(s) => s,
             None => return Ok(None),
@@ -1016,7 +1061,7 @@ fn first_at_least(iv: &Iv, lo: usize, hi: usize) -> bool {
 
 impl BodySig {
     /// Reference verification. `hits[i]` = sorted anchor positions for part i.
-    fn matches(&self, buf: &[u8], hits: &[&[usize]], w: &mut Work) -> Result<bool, BudgetExceeded> {
+    fn matches(&self, buf: &[u8], hits: &[&[usize]], w: &mut Work) -> Result<bool, Unfinished> {
         let Some((mut lo, hi0)) = self.window(buf.len()) else { return Ok(false) };
         for (pi, part) in self.parts.iter().enumerate() {
             let hi = if pi == 0 { hi0 } else { usize::MAX };
@@ -1080,6 +1125,8 @@ pub struct MatchScratch {
     /// Per armed signature and part: earliest end of a valid in-order occurrence.
     ends: Vec<usize>,
     matched: Vec<u32>,
+    /// Budget used for the current file, over all of its views.
+    work: Work,
     stats: MatchStats,
 }
 
@@ -1088,6 +1135,12 @@ impl MatchScratch {
     #[doc(hidden)]
     pub fn stats(&self) -> MatchStats {
         self.stats
+    }
+
+    /// Start the budget of another file; matching ends early with [`Unfinished::Stopped`] when
+    /// `stop` says so.
+    pub fn begin_file(&mut self, stop: Stop) {
+        self.work = Work { stop, ..Work::default() };
     }
 
     fn begin(&mut self, nsigs: usize) {
@@ -1152,7 +1205,7 @@ impl BodySet {
     /// anchor per signature for the default matcher, every part anchor for the reference.
     /// Diagnostic; `Err` above `HIT_BUDGET` hits.
     #[doc(hidden)]
-    pub fn anchor_hits(&self, buf: &[u8]) -> Result<Vec<(u32, u16, usize)>, BudgetExceeded> {
+    pub fn anchor_hits(&self, buf: &[u8]) -> Result<Vec<(u32, u16, usize)>, Unfinished> {
         let mut hits: Vec<(u32, u16, usize)> = Vec::new();
         let mut collect = |users: &AnchorUsers, id: u32, pos: usize| {
             for &(s, p) in users.of(id) {
@@ -1162,33 +1215,47 @@ impl BodySet {
         };
         let complete = match &self.matcher {
             Matcher::Default { primary: None, .. } | Matcher::Reference { ac: None, .. } => true,
-            Matcher::Default { primary: Some((ix, users)), .. } => ix.scan(buf, &mut |id, pos| collect(users, id, pos)),
+            Matcher::Default { primary: Some((ix, users)), .. } => ix.scan(buf, &Stop::default(), &mut |id, pos| collect(users, id, pos)),
             Matcher::Reference { ac: Some(ac), users } => {
                 ac.find_overlapping_iter(buf).all(|m| collect(users, m.pattern().as_usize() as u32, m.start()))
             }
         };
         if !complete {
-            return Err(BudgetExceeded);
+            return Err(Unfinished::Budget);
         }
         hits.sort_unstable();
         Ok(hits)
     }
 
     /// Append the rule indices of every matching signature to `out` (signature order).
-    pub fn matches(&self, buf: &[u8], out: &mut Vec<u32>) -> Result<(), BudgetExceeded> {
+    pub fn matches(&self, buf: &[u8], out: &mut Vec<u32>) -> Result<(), Unfinished> {
         self.matches_with(buf, out, &mut MatchScratch::default())
     }
 
     /// As `matches`, reusing the caller's per-worker scratch. On `Err` (work budget
     /// exhausted) `out` holds the signatures verified so far; the result is partial.
-    pub fn matches_with(&self, buf: &[u8], out: &mut Vec<u32>, sc: &mut MatchScratch) -> Result<(), BudgetExceeded> {
+    pub fn matches_with(&self, buf: &[u8], out: &mut Vec<u32>, sc: &mut MatchScratch) -> Result<(), Unfinished> {
+        let stop = std::mem::take(&mut sc.work.stop);
+        sc.begin_file(stop);
+        self.matches_more(buf, out, sc)
+    }
+
+    /// As `matches_with`, for a further view of the same file: the budget continues where the
+    /// call before stopped, so views do not raise the work allowed for one file.
+    pub fn matches_more(&self, buf: &[u8], out: &mut Vec<u32>, sc: &mut MatchScratch) -> Result<(), Unfinished> {
         let Matcher::Default { primary, parts } = &self.matcher else {
             return self.matches_reference(buf, out);
         };
+        if self.sigs.is_empty() {
+            return Ok(());
+        }
+        if sc.work.stop.requested() {
+            return Err(Unfinished::Stopped);
+        }
         sc.begin(self.sigs.len());
         sc.stats.calls += 1;
         sc.stats.bytes += buf.len() as u64;
-        let mut w = Work::default();
+        let mut w = std::mem::take(&mut sc.work);
         let mut res = self.first_pass(primary.as_ref(), buf, sc, &mut w);
         if res.is_ok()
             && !sc.armed.is_empty()
@@ -1196,6 +1263,7 @@ impl BodySet {
         {
             res = self.second_pass(parts, buf, sc, &mut w);
         }
+        sc.work = w;
         sc.matched.sort_unstable();
         for &s in &sc.matched {
             out.push(self.rules[s as usize]);
@@ -1214,18 +1282,19 @@ impl BodySet {
         buf: &[u8],
         sc: &mut MatchScratch,
         w: &mut Work,
-    ) -> Result<(), BudgetExceeded> {
+    ) -> Result<(), Unfinished> {
         let Some((ix, users)) = primary else { return Ok(()) };
         let nsigs = self.sigs.len();
+        let stop = w.stop.clone();
         let mut res = Ok(());
-        ix.scan(buf, &mut |id, pos| {
+        let done = ix.scan(buf, &stop, &mut |id, pos| {
             let users = users.of(id);
             sc.stats.primary_hits += users.len() as u64;
             for &(s, p) in users {
                 if sc.flagged(s) {
                     continue;
                 }
-                if let Err(e) = Work::hit(&mut w.first, 1) {
+                if let Err(e) = w.hit_first() {
                     res = Err(e);
                     return false;
                 }
@@ -1250,7 +1319,7 @@ impl BodySet {
             }
             true
         });
-        res
+        res.and(if done { Ok(()) } else { Err(Unfinished::Stopped) })
     }
 
     /// Ordered pass over the part anchors of the armed signatures. Positions ascend, so the
@@ -1264,14 +1333,15 @@ impl BodySet {
         buf: &[u8],
         sc: &mut MatchScratch,
         w: &mut Work,
-    ) -> Result<(), BudgetExceeded> {
+    ) -> Result<(), Unfinished> {
         sc.stats.second_passes += 1;
         let mut pending = sc.armed.len();
+        let stop = w.stop.clone();
         let mut res = Ok(());
-        ix.scan_ordered(buf, &mut |id, pos| {
+        let done = ix.scan_ordered(buf, &stop, &mut |id, pos| {
             let users = users.of(id);
             sc.stats.part_hits += users.len() as u64;
-            if let Err(e) = Work::hit(&mut w.second, users.len()) {
+            if let Err(e) = w.hit_second(users.len()) {
                 res = Err(e);
                 return false;
             }
@@ -1319,11 +1389,12 @@ impl BodySet {
             }
             true
         });
-        res
+        // Without a pending signature the pass ended early because it was finished.
+        res.and(if done || pending == 0 { Ok(()) } else { Err(Unfinished::Stopped) })
     }
 
     /// Reference: collect and sort every part-anchor hit, then verify per signature.
-    fn matches_reference(&self, buf: &[u8], out: &mut Vec<u32>) -> Result<(), BudgetExceeded> {
+    fn matches_reference(&self, buf: &[u8], out: &mut Vec<u32>) -> Result<(), Unfinished> {
         let hits = self.anchor_hits(buf)?;
         if hits.is_empty() {
             return Ok(());
@@ -1544,6 +1615,92 @@ mod tests {
     }
 
     #[test]
+    fn matching_notices_a_stop_request_between_units_of_work() {
+        let cancel = crate::platform::CancelToken::new();
+        let mut w = Work { stop: Stop { cancel: Some(cancel.clone()), deadline: None }, ..Work::default() };
+        assert_eq!(w.spend(STOP_INTERVAL), Ok(()));
+        cancel.request(15);
+        let mut n = 0;
+        while w.hit_first().is_ok() && w.hit_second(1).is_ok() && w.spend(1).is_ok() {
+            n += 1;
+        }
+        assert!(n <= STOP_INTERVAL && w.spend(STOP_INTERVAL) == Err(Unfinished::Stopped), "{n}");
+        // A stop requested before the call: nothing is matched.
+        let mut b = BodyBuilder::default();
+        b.add(parse_content(b"6162", Offset::Any).unwrap(), 0);
+        let mut sc = MatchScratch::default();
+        sc.begin_file(w.stop.clone());
+        assert_eq!(b.build().unwrap().matches_more(b"ab", &mut Vec::new(), &mut sc), Err(Unfinished::Stopped));
+    }
+
+    /// Content without any hit gives the matcher no other occasion to look.
+    #[test]
+    fn a_pass_without_hits_notices_a_stop_request() {
+        let set = set_of(&[("4142", "*"), ("51525354*55565758", "*")], false);
+        let Matcher::Default { primary, parts } = &set.matcher else { unreachable!() };
+        let cancel = crate::platform::CancelToken::new();
+        cancel.request(15);
+        let buf = vec![b'.'; 1 << 20];
+        let mut sc = MatchScratch::default();
+        sc.begin(set.sigs.len());
+        let mut w = Work { stop: Stop { cancel: Some(cancel), deadline: None }, ..Work::default() };
+        assert_eq!(set.first_pass(primary.as_ref(), &buf, &mut sc, &mut w), Err(Unfinished::Stopped));
+        let two_parts = set.sigs.iter().position(|s| s.parts.len() == 2).unwrap();
+        sc.arm(two_parts as u32, 2, set.sigs.len());
+        assert_eq!(set.second_pass(parts.as_ref().unwrap(), &buf, &mut sc, &mut w), Err(Unfinished::Stopped));
+    }
+
+    /// Anchors around every block border are found once each, and a stop ends the pass at the next one.
+    #[test]
+    fn blocks_of_positions_lose_and_repeat_nothing() {
+        let anchors: Vec<Vec<u8>> = [&b"AB"[..], b"ABC", b"ABCDEFGH"].iter().map(|a| a.to_vec()).collect();
+        let len = 2 * STOP_BLOCK + 40;
+        for border in [STOP_BLOCK, 2 * STOP_BLOCK, len] {
+            for start in border - 10..=(border + 1).min(len - 2) {
+                let mut buf = vec![b'.'; len];
+                let n = 8.min(len - start);
+                buf[start..start + n].copy_from_slice(&b"ABCDEFGH"[..n]);
+                let want: Vec<(u32, usize)> = (0u32..3).filter(|&i| anchors[i as usize].len() <= n).map(|i| (i, start)).collect();
+                for rare in [false, true] {
+                    let ix = PrefixIndex::new(&anchors, rare);
+                    let mut got = Vec::new();
+                    assert!(ix.scan(&buf, &Stop::default(), &mut |id, p| {
+                        got.push((id, p));
+                        true
+                    }));
+                    got.sort_unstable();
+                    assert_eq!(got, want, "start {start}, rare {rare}");
+                }
+                let mut got = Vec::new();
+                assert!(PrefixIndex::new(&anchors, false).scan_ordered(&buf, &Stop::default(), &mut |id, p| {
+                    got.push((id, p));
+                    true
+                }));
+                got.sort_unstable();
+                assert_eq!(got, want, "start {start}, ordered");
+            }
+        }
+        // Stopped at the first hit: hits of the same block still arrive, none of the next.
+        let mut buf = vec![b'.'; len];
+        for p in [0, STOP_BLOCK - 2, STOP_BLOCK, len - 2] {
+            buf[p..p + 2].copy_from_slice(b"AB");
+        }
+        let ix = PrefixIndex::new(&anchors[..1], false);
+        for ordered in [false, true] {
+            let cancel = crate::platform::CancelToken::new();
+            let stop = Stop { cancel: Some(cancel.clone()), deadline: None };
+            let mut got = Vec::new();
+            let mut f = |_: u32, p: usize| {
+                cancel.request(15);
+                got.push(p);
+                true
+            };
+            assert!(!if ordered { ix.scan_ordered(&buf, &stop, &mut f) } else { ix.scan(&buf, &stop, &mut f) });
+            assert_eq!(got, [0, STOP_BLOCK - 2]);
+        }
+    }
+
+    #[test]
     fn weak_single_part_signature_respects_offset_window_and_budget() {
         // Offset-bounded weak signatures: only hits inside the window are verified.
         let sigs = [("4142??43", "9,2"), ("4142??43", "10,2")];
@@ -1594,19 +1751,19 @@ mod tests {
             let rare = PrefixIndex::new(&uniq, true);
             let ac = AhoCorasick::builder().match_kind(MatchKind::Standard).build(&uniq).unwrap();
             let mut got = Vec::new();
-            ix.scan_ordered(&buf, &mut |id, p| {
+            ix.scan_ordered(&buf, &Stop::default(), &mut |id, p| {
                 got.push((p, id));
                 true
             });
             assert!(got.windows(2).all(|w| w[0].0 <= w[1].0), "positions must ascend");
             let mut want: Vec<(usize, u32)> = ac.find_overlapping_iter(&buf).map(|m| (m.start(), m.pattern().as_usize() as u32)).collect();
             let mut unordered = Vec::new();
-            ix.scan(&buf, &mut |id, p| {
+            ix.scan(&buf, &Stop::default(), &mut |id, p| {
                 unordered.push((p, id));
                 true
             });
             let mut rare_hits = Vec::new();
-            rare.scan(&buf, &mut |id, p| {
+            rare.scan(&buf, &Stop::default(), &mut |id, p| {
                 rare_hits.push((p, id));
                 true
             });

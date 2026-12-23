@@ -31,6 +31,7 @@
 # Usage: scripts/ci/remote-check.sh [make-target]   (default: check-code)
 #        IMVSCAN_SYNC_DRY_RUN=1 scripts/ci/remote-check.sh   (read-only: show what would change, run nothing)
 set -eu
+unset CDPATH
 HOST=${IMVSCAN_BUILD_HOST:?set IMVSCAN_BUILD_HOST to the build host (ssh destination or alias)}
 TARGET=${1:-check-code}
 [ $# -le 1 ] || { echo "remote-check: usage: remote-check.sh [make-target]" >&2; exit 2; }

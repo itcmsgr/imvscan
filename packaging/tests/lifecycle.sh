@@ -30,6 +30,7 @@
 # an unprivileged user (build host). Ownership cannot be observed there (NOT_EXECUTED).
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$here/lib.sh"
@@ -80,10 +81,12 @@ if [ "$FMT" = deb ]; then
         DPKG="dpkg"
     fi
 fi
+# No --force-conf* option and no input: a question of dpkg about a configuration file is a failure.
 # shellcheck disable=SC2086  # $DPKG holds options
-pm_install() { if [ "$FMT" = deb ]; then $DPKG --force-confdef --force-confold -i "$1"; else rpm -Uvh "$1"; fi; }
+pm_install() { if [ "$FMT" = deb ]; then $DPKG -i "$1" < /dev/null; else rpm -Uvh "$1"; fi; }
 # shellcheck disable=SC2086  # option string or word list, split on purpose
-pm_reinstall() { if [ "$FMT" = deb ]; then $DPKG --force-confdef --force-confold -i "$1"; else rpm -Uvh --replacepkgs "$1"; fi; }
+pm_reinstall() { if [ "$FMT" = deb ]; then $DPKG -i "$1" < /dev/null; else rpm -Uvh --replacepkgs "$1"; fi; }
+# The older package has the conffile and asks when a file that it did not install is there.
 # shellcheck disable=SC2086  # option string or word list, split on purpose
 pm_downgrade() { if [ "$FMT" = deb ]; then $DPKG --force-confdef --force-confold -i "$1"; else rpm -Uvh --oldpackage "$1"; fi; }
 # shellcheck disable=SC2086  # option string or word list, split on purpose
@@ -147,6 +150,13 @@ db_set_schema() { # $1 version (test manipulation of PRAGMA user_version in the 
     printf '%b' "$(printf '\\%03o\\%03o\\%03o\\%03o' $((v >> 24 & 255)) $((v >> 16 & 255)) $((v >> 8 & 255)) $((v & 255)))" |
         dd of="$DBF" bs=1 seek=60 count=4 conv=notrunc 2>/dev/null
 }
+# What a package manager writes beside imvscan.toml when it sees two versions of it.
+side_files() { find "$ETC" -maxdepth 1 \( -name '*.dpkg-*' -o -name '*.rpmnew' -o -name '*.rpmsave' -o -name '.imvscan.toml*' \) 2>/dev/null; }
+no_side_files() { # $1 label
+    sf=$(side_files)
+    check "$1: no second version of imvscan.toml${sf:+: $sf}" [ -z "$sf" ]
+}
+asked() { file_has "$1" 'conffile prompt|end of file on stdin|Configuration file .*imvscan\.toml'; }
 mode_of() { stat -c '%a' "$1" 2>/dev/null; }
 
 # Readiness: doctor, db check and report health all succeed (exit 0) and doctor shows no FAIL.
@@ -247,7 +257,8 @@ if [ "$FMT" = deb ]; then
 else
     cf=$(rpm -qc imvscan)
 fi
-check "conffile registered: /etc/imvscan/imvscan.toml ($cf)" [ "$cf" = /etc/imvscan/imvscan.toml ]
+check "no configuration file registered${cf:+: $cf}" [ -z "$cf" ]
+check_not "no configuration file installed" [ -e "$ETC/imvscan.toml" ]
 # Nothing enabled.
 check_not "no systemd unit, timer or cron file shipped" grep -a -E -q '\.(service|timer|socket|path)$|/cron' "$W/pmfiles"
 check_not "no systemd enablement created" sh -c "ls '$R'/etc/systemd/system/*.wants/imvscan* '$R'/etc/systemd/system/imvscan* 2>/dev/null | grep -q ."
@@ -256,7 +267,7 @@ check "no scan and no state database after installation" [ -z "$(find "$VAR/db" 
 rc=0; run_to "$W/sg" 60 imv signatures verify || rc=$?
 check_rc "the bundled rules are an active, verified generation" 0 "$rc"
 imv feeds list > "$W/feeds" 2>&1
-check "provider definitions installed, only the bundled rules enabled" sh -c "[ \"\$(grep -a -c '\"enabled\": true' '$W/feeds')\" = 1 ]"
+check "provider definitions installed, only the bundled rules enabled" sh -c "[ \"\$(grep -a -c '\"enabled\": true' '$W/feeds')\" = \"\$(find '$R/usr/share/imvscan/signatures' -mindepth 1 -maxdepth 1 -type d | wc -l)\" ]"
 rc=0; run_to "$W/dbc" 60 imv db check || rc=$?
 check_rc "db check: no state database yet" 3 "$rc"
 check "db check says so" file_has "$W/dbc" 'no state database'
@@ -284,7 +295,7 @@ fi
 rc=0; run_to "$W/h" 60 imv report health || rc=$?
 check_rc "report health after the first scan" 0 "$rc"
 rc=0; run_to "$W/cv" 60 imv config validate || rc=$?
-check_rc "packaged configuration validates" 0 "$rc"
+check_rc "the built-in configuration validates without a file" 0 "$rc"
 
 # ---------------------------------------------------------------------------------------------
 t_case empty-environment
@@ -304,7 +315,9 @@ t_case signature-lifecycle
 RD=$ETC/rules.d
 # Local rules only from here on: the administrator turns the bundled rules off, and package
 # operations must keep that choice.
-printf '[feed]\nenabled = false\n' > "$ETC/feeds.d/signature-base.toml"
+for d in "$R"/usr/share/imvscan/signatures/*/; do
+    printf '[feed]\nenabled = false\n' > "$ETC/feeds.d/$(basename "$d").toml"
+done
 # shellcheck disable=SC2016  # YARA syntax, not shell
 printf 'rule pkgtest_a { strings: $a = "IMVSCAN-PKGTEST-MARKER-A" condition: $a }\n' > "$RD/pkgtest-a.yar"
 rc=0; run_to "$W/c1" 120 imv signatures compile || rc=$?
@@ -325,9 +338,9 @@ S=$W/scanroot
 mkdir -p "$S"
 echo "IMVSCAN-PKGTEST-MARKER-B" > "$S/hit.txt"
 echo "clean" > "$S/clean.txt"
-rc=0; run_to "$W/s1" 120 imv scan "$S" || rc=$?
+rc=0; run_to "$W/s1" 120 imv scan --format json "$S" || rc=$?
 check_rc "scan detects the synthetic marker" 1 "$rc"
-rc=0; run_to "$W/s2" 120 imv scan "$S/clean.txt" || rc=$?
+rc=0; run_to "$W/s2" 120 imv scan --format json "$S/clean.txt" || rc=$?
 check_rc "scan of a clean file" 0 "$rc"
 # Failed update: only invalid rules -> compile refuses, the last valid generation stays.
 mkdir -p "$W/rules-hold"
@@ -368,13 +381,15 @@ rc=0; run_to "$W/v" 60 imv signatures verify "$GA" || rc=$?
 check_rc "A verifies after rollback" 0 "$rc"
 rc=0; run_to "$W/act" 60 imv signatures activate "$GB" || rc=$?
 check_rc "re-activate B" 0 "$rc"
-rc=0; run_to "$W/s3" 120 imv scan "$S" || rc=$?
+rc=0; run_to "$W/s3" 120 imv scan --format json "$S" || rc=$?
 check_rc "scan with B detects again" 1 "$rc"
 health_ready "after the signature lifecycle"
 imv signatures history > "$W/hist0" 2>&1
 imv report list > "$W/rlist0" 2>&1
 
 # Administrator state used by every preservation check below.
+# imvscan.toml as the documentation says: a copy of the template, edited.
+( umask 027; cat "$R/usr/share/imvscan/examples/imvscan.toml" > "$ETC/imvscan.toml" )
 printf '# admin edit: pkgtest marker\n' >> "$ETC/imvscan.toml"
 printf '[scan]\nworkers = 3\n' > "$ETC/conf.d/10-pkgtest.toml"
 printf 'not-a-real-credential\n' > "$ETC/secrets.d/pkgtest.cred"
@@ -406,7 +421,7 @@ health_ready "after the downgrade"
 
 # ---------------------------------------------------------------------------------------------
 t_case upgrade
-rm -f "$ETC"/imvscan.toml.dpkg-* "$ETC"/imvscan.toml.rpmnew
+rm -f "$ETC"/imvscan.toml.dpkg-* "$ETC"/imvscan.toml.rpmnew # of the downgrade
 DROPPED=$R/usr/share/imvscan/lifecycle-test-dropped-in-release.txt
 check "file shipped only by $V_PREV present before the upgrade" [ -f "$DROPPED" ]
 rc=0; pm_install "$REAL" > "$W/up" 2>&1 || rc=$?
@@ -416,9 +431,8 @@ check_not "file dropped by the release removed by the upgrade" [ -e "$DROPPED" ]
 snap "$W/snap3"
 check "configuration, secrets, data, signatures and history byte-identical" same_snap "$W/snap0" "$W/snap3"
 check "administrator's edited imvscan.toml kept" [ "$(sha256sum < "$ETC/imvscan.toml")" = "$ADMIN_SUM" ]
-if [ "$FMT" = deb ]; then nf=$ETC/imvscan.toml.dpkg-dist; else nf=$ETC/imvscan.toml.rpmnew; fi
-check "changed template installed beside it as ${nf##*/}" [ -f "$nf" ]
-check "new template is the packaged one" cmp -s "$nf" "$R/usr/share/imvscan/examples/imvscan.toml"
+check_not "no question about it" asked "$W/up"
+no_side_files "after the upgrade"
 check_not "no migration (schema unchanged)" file_has "$W/up" 'migrated from schema|did not complete'
 imv signatures history > "$W/hist1" 2>&1
 imv report list > "$W/rlist1" 2>&1
@@ -426,7 +440,6 @@ check "signature generation history unchanged" cmp -s "$W/hist0" "$W/hist1"
 check "scan history unchanged" cmp -s "$W/rlist0" "$W/rlist1"
 check "B still current" [ "$(cur)" = "$GB" ]
 health_ready "after the upgrade"
-rm -f "$nf"
 
 # ---------------------------------------------------------------------------------------------
 t_case automatic-migration
@@ -518,7 +531,7 @@ check "downgrade refused when the database is newer (exit $rc)" [ "$rc" -ne 0 ]
 check "refusal message explains the newer schema" file_has "$W/dgr" "schema version $((DB_SCHEMA + 1)) is newer than this version supports \($DB_SCHEMA\)"
 check "release version still installed and configured" [ "$(pm_state)" = "$V_REAL installed" ]
 check "database untouched" [ "$(sha256sum < "$DBF")" = "$s0" ]
-for c in "db info" "report health" "doctor" "report list" "scan $S/clean.txt" "db migrate"; do
+for c in "db info" "report health" "doctor" "report list" "scan --format json $S/clean.txt" "db migrate"; do
     # shellcheck disable=SC2086  # option string or word list, split on purpose
     { rc=0; run_to "$W/nb" 60 imv $c || rc=$?; }
     if [ "$rc" -eq 3 ] && file_has "$W/nb" 'newer'; then
@@ -551,7 +564,6 @@ check_rc "the installed program still runs" 0 "$rc"
 rc=0; pm_install "$REAL" > "$W/rec" 2>&1 || rc=$?
 check_rc "recovery: upgrade to the release succeeds" 0 "$rc"
 check "release installed after recovery" [ "$(pm_state)" = "$V_REAL installed" ]
-rm -f "$ETC"/imvscan.toml.dpkg-* "$ETC"/imvscan.toml.rpmnew
 
 # ---------------------------------------------------------------------------------------------
 t_case failed-upgrade-postinst
@@ -580,14 +592,14 @@ rc=0; pm_reinstall "$REAL" > "$W/rec2" 2>&1 || rc=$?
 check_rc "recovery: install the fixed release" 0 "$rc"
 check "release installed and configured after recovery" [ "$(pm_state)" = "$V_REAL installed" ]
 health_ready "after recovery"
-rm -f "$ETC"/imvscan.toml.dpkg-* "$ETC"/imvscan.toml.rpmnew
+no_side_files "after recovery"
 
 # ---------------------------------------------------------------------------------------------
 t_case active-job-guard
 JB=$W/many
 mkdir -p "$JB"
 ( cd "$JB" && i=0 && while [ "$i" -lt 400 ]; do mkdir "d$i"; j=0; while [ "$j" -lt 150 ]; do : > "d$i/f$j"; j=$((j + 1)); done; i=$((i + 1)); done )
-imv scan --full "$JB" > /dev/null 2>&1 &
+imv scan --format json --full "$JB" > /dev/null 2>&1 &
 jpid=$!
 stopped=0
 k=0
@@ -621,47 +633,36 @@ rm -rf "$JB"
 # ---------------------------------------------------------------------------------------------
 t_case remove
 snap "$W/snap8"
-cp "$ETC/imvscan.toml" "$W/admin.toml"
 rc=0; pm_remove > "$W/rm" 2>&1 || rc=$?
 check_rc "remove" 0 "$rc"
 st=$(pm_state)
-if [ "$FMT" = deb ]; then check "dpkg keeps the conffiles record ($st)" [ "$st" = "$V_REAL config-files" ]; else check "package absent ($st)" [ "$st" = absent ]; fi
+if [ "$FMT" = deb ]; then check "dpkg keeps the record for a purge ($st)" [ "$st" = "$V_REAL config-files" ]; else check "package absent ($st)" [ "$st" = absent ]; fi
 check_not "program removed" [ -e "$R/usr/bin/imvscan" ]
 check_not "package data removed" [ -e "$R/usr/share/imvscan" ]
 check_not "runtime directory removed" [ -e "$R/run/imvscan" ]
 snap "$W/snap9"
-grep -v " $ETC/imvscan.toml\$" "$W/snap8" | grep -v "  $ETC/imvscan.toml\$" > "$W/snap8b"
-grep -v " $ETC/imvscan.toml\$" "$W/snap9" | grep -v "  $ETC/imvscan.toml\$" > "$W/snap9b"
-check "data, signatures, history, conf.d, secrets kept byte-identical" same_snap "$W/snap8b" "$W/snap9b"
-if [ "$FMT" = deb ]; then
-    check "edited conffile kept in place" cmp -s "$ETC/imvscan.toml" "$W/admin.toml"
-else
-    check "edited %config file saved as imvscan.toml.rpmsave (RPM erase semantics)" cmp -s "$ETC/imvscan.toml.rpmsave" "$W/admin.toml"
-fi
+check "data, signatures, history, imvscan.toml, conf.d, secrets kept byte-identical" same_snap "$W/snap8" "$W/snap9"
+no_side_files "after the removal"
 
 t_case reinstall-after-remove
 rc=0; pm_install "$REAL" > "$W/ri" 2>&1 || rc=$?
 check_rc "install again" 0 "$rc"
 snap "$W/snap10"
-grep -v " $ETC/imvscan.toml\$" "$W/snap10" | grep -v "  $ETC/imvscan.toml\$" > "$W/snap10b"
-check "data, signatures and history found again unchanged" same_snap "$W/snap8b" "$W/snap10b"
+check "configuration, data, signatures and history found again unchanged" same_snap "$W/snap8" "$W/snap10"
 check "B still current" [ "$(cur)" = "$GB" ]
 imv config show > "$W/cs" 2>&1
 check "conf.d fragment still effective" file_has "$W/cs" '"workers": 3'
 health_ready "after remove and reinstall"
-if [ "$FMT" = rpm ] && [ -f "$ETC/imvscan.toml.rpmsave" ]; then
-    mv "$ETC/imvscan.toml.rpmsave" "$ETC/imvscan.toml"
-fi
 
 # ---------------------------------------------------------------------------------------------
 t_case purge
 if [ "$FMT" = deb ]; then
-    rm -f "$ETC/feeds.d/signature-base.toml"
+    for d in "$R"/usr/share/imvscan/signatures/*/; do rm -f "$ETC/feeds.d/$(basename "$d").toml"; done
     snap "$W/snap11"
     rc=0; pm_purge > "$W/pg" 2>&1 || rc=$?
     check_rc "dpkg --purge" 0 "$rc"
     check "package fully gone" [ "$(pm_state)" = absent ]
-    check_not "conffile removed by purge" [ -e "$ETC/imvscan.toml" ]
+    check_not "imvscan.toml of the older version removed by purge" [ -e "$ETC/imvscan.toml" ]
     check_not "empty administrator directory removed (feeds.d)" [ -e "$ETC/feeds.d" ]
     check "non-empty administrator directories kept (conf.d, rules.d, secrets.d)" [ -f "$ETC/conf.d/10-pkgtest.toml" -a -f "$ETC/rules.d/pkgtest-a.yar" -a -f "$ETC/secrets.d/pkgtest.cred" ]
     check "secrets.d still 0700" [ "$(mode_of "$ETC/secrets.d")" = 700 ]
@@ -703,10 +704,106 @@ left=$(for p in "$R/usr/bin/imvscan" "$R/usr/share/imvscan" "$R/usr/libexec/imvs
 check "system clean after explicit purge${left:+: $left}" [ -z "$left" ]
 
 # ---------------------------------------------------------------------------------------------
+t_case configuration-file-transition
+# The system is clean again. The previous version registers imvscan.toml, the release does not.
+# Every step runs without options and without input, as an unattended update does.
+CF=$ETC/imvscan.toml
+cf_id() { stat -c '%i %a %u:%g %Y' "$CF" 2>/dev/null; sha256sum < "$CF"; }
+# shellcheck disable=SC2086  # option string or word list, split on purpose
+pm_downgrade_plain() { if [ "$FMT" = deb ]; then $DPKG -i "$1" < /dev/null; else rpm -Uvh --oldpackage "$1"; fi; }
+cf_clean() {
+    if [ "$(pm_state)" != absent ]; then if [ "$FMT" = deb ]; then pm_purge; else pm_remove; fi > /dev/null 2>&1; fi
+    chmod -R u+w "$VAR" 2>/dev/null
+    rm -rf "$ETC" "$VAR"
+}
+for s in unedited edited; do
+    rc=0; pm_install "$PREV" > "$W/cf1" 2>&1 || rc=$?
+    check_rc "$s: $V_PREV installed" 0 "$rc"
+    check "$s: $V_PREV installs imvscan.toml" [ -f "$CF" ]
+    [ "$s" = unedited ] || printf '# admin edit: transition\n[scan]\nworkers = 3\n' >> "$CF"
+    cf_id > "$W/cf-id"
+    rc=0; pm_install "$REAL" > "$W/cf2" 2>&1 || rc=$?
+    check_rc "$s: upgrade to $V_REAL" 0 "$rc"
+    check_not "$s: no question" asked "$W/cf2"
+    check "$s: same file, mode, owner, time and content after the upgrade" sh -c "[ \"\$(stat -c '%i %a %u:%g %Y' '$CF' 2>/dev/null; sha256sum < '$CF')\" = \"\$(cat '$W/cf-id')\" ]"
+    no_side_files "$s, upgrade"
+    if [ "$s" = edited ]; then
+        imv config show > "$W/cs" 2>&1
+        check "edited: the setting is in effect after the upgrade" file_has "$W/cs" '"workers": 3'
+    fi
+    rc=0; pm_downgrade_plain "$PREV" > "$W/cf3" 2>&1 || rc=$?
+    check_rc "$s: downgrade to $V_PREV" 0 "$rc"
+    check_not "$s: no question on the downgrade" asked "$W/cf3"
+    check "$s: content kept by the downgrade" [ "$(sha256sum < "$CF")" = "$(tail -n 1 "$W/cf-id")" ]
+    # rpm compares with the older package only, so an edited file gets its template beside it.
+    if [ "$FMT" = deb ] || [ "$s" = unedited ]; then no_side_files "$s, downgrade"; else rm -f "$CF.rpmnew"; fi
+    rc=0; pm_install "$REAL" > "$W/cf4" 2>&1 || rc=$?
+    check_rc "$s: upgrade again" 0 "$rc"
+    no_side_files "$s, second upgrade"
+    rc=0; pm_remove > "$W/cf5" 2>&1 || rc=$?
+    check_rc "$s: remove" 0 "$rc"
+    check "$s: remove keeps the file" [ "$(sha256sum < "$CF")" = "$(tail -n 1 "$W/cf-id")" ]
+    no_side_files "$s, remove"
+    if [ "$FMT" = deb ]; then
+        rc=0; pm_purge > "$W/cf6" 2>&1 || rc=$?
+        check_rc "$s: purge" 0 "$rc"
+        check_not "$s: purge deletes the file that $V_PREV installed" [ -e "$CF" ]
+    fi
+    cf_clean
+done
+if [ "$FMT" = rpm ]; then
+    # Killed after the old package was erased and before %posttrans: repeating the upgrade does nothing, a
+    # reinstallation runs the scriptlets (INSTALLATION.md).
+    rc=0; pm_install "$REAL" > "$W/cfk" 2>&1 || rc=$?
+    check_rc "interrupted: $V_REAL installed" 0 "$rc"
+    ( umask 027; printf '[scan]\nworkers = 3\n' > "$ETC/.imvscan.toml.kept-by-upgrade" )
+    imv config show > "$W/cs" 2>&1
+    check "interrupted: the program warns" file_has "$W/cs" 'WARNING: .*kept-by-upgrade'
+    rc=0; pm_reinstall "$REAL" > "$W/cfk" 2>&1 || rc=$?
+    check_rc "interrupted: reinstallation" 0 "$rc"
+    check "interrupted: the reinstallation restores the file" grep -q 'workers = 3' "$CF"
+    no_side_files "interrupted, reinstallation"
+    cf_clean
+fi
+rc=0; pm_install "$REAL" > "$W/cf7" 2>&1 || rc=$?
+check_rc "own file: $V_REAL installed" 0 "$rc"
+printf '[scan]\nworkers = 3\n' > "$CF"
+cf_id > "$W/cf-id"
+rc=0; pm_reinstall "$REAL" > "$W/cf8" 2>&1 || rc=$?
+check_rc "own file: reinstall" 0 "$rc"
+if [ "$FMT" = deb ]; then pm_purge > "$W/cf9" 2>&1; else pm_remove > "$W/cf9" 2>&1; fi
+cf_id > "$W/cf-id2" 2>&1
+check "own file: neither reinstall nor removal (DEB: purge) touches it" cmp -s "$W/cf-id" "$W/cf-id2"
+no_side_files "own file"
+cf_clean
+# What INSTALLATION.md says about a purge once the previous version was installed: dpkg keeps the
+# path on record, so the administrator's own file goes too, and conf.d stays.
+if [ "$FMT" = deb ]; then
+    for s in "written after the upgrade" "written before a downgrade"; do
+        rc=0
+        if [ "$s" = "written after the upgrade" ]; then
+            { pm_install "$PREV" && pm_install "$REAL" && rm -f "$CF"; } > "$W/cf10" 2>&1 || rc=$?
+            printf '[scan]\nworkers = 3\n' > "$CF"
+        else
+            pm_install "$REAL" > "$W/cf10" 2>&1 || rc=$?
+            printf '[scan]\nworkers = 3\n' > "$CF"
+            { pm_downgrade "$PREV" && pm_install "$REAL"; } >> "$W/cf10" 2>&1 || rc=$?
+        fi
+        check_rc "own file $s: package steps" 0 "$rc"
+        check "own file $s: kept until the purge" grep -q 'workers = 3' "$CF"
+        printf '[scan]\nworkers = 2\n' > "$ETC/conf.d/10-own.toml"
+        pm_purge > "$W/cf11" 2>&1
+        check_not "own file $s: a purge deletes it, as documented" [ -e "$CF" ]
+        check "own file $s: a purge keeps conf.d" grep -q 'workers = 2' "$ETC/conf.d/10-own.toml"
+        cf_clean
+    done
+fi
+
+# ---------------------------------------------------------------------------------------------
 t_case package-manager-frontend
 # The distribution front-end (apt-get, dnf, zypper) instead of dpkg/rpm: declared dependencies
 # are resolved against the installed system (repositories disabled, so the verdict does not
-# depend on mirrors); upgrade with an administrator-edited conffile and a changed template, run
+# depend on mirrors); upgrade from a version with an administrator-edited conffile, run
 # unattended without any --force-conf* option; an immutable administrator file; remove.
 FE=''
 if [ -n "$R" ]; then t_notexec "front-ends need a real root (CI container or lab VM), not --root"
@@ -753,16 +850,11 @@ EOF
         rc=0; run_to "$W/fe2" 300 fe "$FE" install "$REAL" < /dev/null || rc=$?
         check "unattended upgrade through $FE did not hang (exit $rc)" [ "$rc" -ne 124 ]
         check "administrator's edited imvscan.toml not overwritten" [ "$(sha256sum < "$ETC/imvscan.toml")" = "$ADM" ]
-        if [ "$rc" -eq 0 ]; then
-            check "release installed through $FE" [ "$(pm_state)" = "$V_REAL installed" ]
-        elif [ "$FMT" = deb ] && file_has "$W/fe2" 'conffile prompt|end of file on stdin'; then
-            t_gap "unattended $FE upgrade stops at the dpkg conffile prompt (edited imvscan.toml, changed template; exit $rc, state $(pm_state)): needs an owner decision (document --force-confold/--force-confdef, or no conffile in /etc)"
-            rc=0; dpkg --force-confdef --force-confold --configure imvscan > "$W/fe2r" 2>&1 || rc=$?
-            check_rc "recovery: dpkg --configure --force-confold" 0 "$rc"
-            check "release installed after the recovery" [ "$(pm_state)" = "$V_REAL installed" ]
-        else
-            t_fail "$FE upgrade failed (exit $rc): $(tail -n 5 "$W/fe2" | tr '\n' ' ' | cut -c1-300)"
-        fi
+        check_rc "the upgrade through $FE completes" 0 "$rc"
+        [ "$rc" -eq 0 ] || tail -n 5 "$W/fe2"
+        check "release installed through $FE" [ "$(pm_state)" = "$V_REAL installed" ]
+        check_not "no question about imvscan.toml" asked "$W/fe2"
+        no_side_files "upgrade through $FE"
         check_not "file dropped by the release removed by the $FE upgrade" [ -e /usr/share/imvscan/lifecycle-test-dropped-in-release.txt ]
         if [ "$IMM" -eq 1 ]; then
             check "immutable administrator file kept unchanged" [ "$(sha256sum < "$IMF")" = "$IMS" ]

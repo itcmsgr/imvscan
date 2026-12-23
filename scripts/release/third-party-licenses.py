@@ -281,6 +281,22 @@ def scope(c, all_targets):
     return "" if len(c["targets"]) == len(all_targets) else " (only " + ", ".join(sorted(c["targets"])) + ")"
 
 
+def rule_sources():
+    """The bundled detection rules, from data/signatures/*/bundle.toml (checked by signature-bundle.py)."""
+    root, out = os.path.join(REPO, "data/signatures"), []
+    for i in sorted(os.listdir(root)):
+        with open(os.path.join(root, i, "bundle.toml"), "rb") as fh:
+            c = tomllib.load(fh)
+        with open(os.path.join(REPO, "data/feeds", i + ".toml"), "rb") as fh:
+            name = tomllib.load(fh)["provider"]["name"]
+        other = sorted({h["licence"] for h in c.get("header", {}).values()} - {c["licence"]})
+        out.append({"id": i, "name": name, "revision": c["revision"][:12], "source": c["source"], "rules": c["rule_count"],
+                    "licence": c["licence"] + (f" (some files: {', '.join(other)})" if other else "")})
+    if not out:
+        raise Problem("no bundled rule source found")
+    return out
+
+
 def notices(crates, comps, targets):
     link = [c for _, c in sorted(crates.items()) if c["linked"]]
     comp = [c for _, c in sorted(crates.items()) if not c["linked"]]
@@ -310,9 +326,14 @@ def notices(crates, comps, targets):
     out += ["", "## Native code and runtime components", "",
             "| Component | Version | License | In |", "|---|---|---|---|"]
     out += [f"| {k['name']} | {k['version']} | {k.get('spdx') or k['terms']} | {k['shipped_in']} |" for k in comps]
+    out += ["", "## Detection rules", "",
+            "Unmodified files of these projects, installed below `/usr/share/imvscan/signatures/`. The directory of each source holds its",
+            "licence text (`LICENSE`). Every match names the author of the rule. The authors do not endorse iMVScan.", "",
+            "| Source | Directory | Revision | Rules | License | Repository |", "|---|---|---|---:|---|---|"]
+    out += [f"| {r['name']} | `{r['id']}` | {r['revision']} | {r['rules']} | {r['licence']} | {r['source']} |" for r in rule_sources()]
     out += ["",
             "## Not distributed with iMVScan", "",
-            "- **Signature databases and feeds** (ClamAV/Cisco Talos, SecuriteInfo, Linux Malware Detect, Sanesecurity,",
+            "- **Other signature databases and feeds** (ClamAV/Cisco Talos, SecuriteInfo, Linux Malware Detect, Sanesecurity,",
             "  MalwareBazaar/abuse.ch, Malware Patrol, Malware.Expert and others) are **not** included or redistributed.",
             "  Administrators obtain them directly under each provider's own licence and terms (BYOL).",
             "- Names of third-party products and providers are used only to identify compatibility; no affiliation,",
@@ -499,6 +520,10 @@ def self_test():
     c = world(x=crate("x", "MIT", [("L", A)], targets={"t2"}))
     resolve(c, none, {})
     expect("target-only crate is marked", lambda: "| x | 1.0.0 (only t2) |" in notices(c, [], ["t1", "t2"]))
+
+    ids = {r["id"] for r in rule_sources()}
+    expect("every bundled rule source is listed with its licence and repository",
+           lambda: ids and all(f"| `{i}` |" in notices(c, [], ["t1"]) for i in ids) and all(r["licence"] and r["source"] for r in rule_sources()))
 
     def pkg(n, kind="lib"):
         return {"id": n, "name": n, "version": "1.0.0", "license": "MIT", "manifest_path": f"/{n}/Cargo.toml", "targets": [{"kind": [kind]}]}

@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-report-compare 1  "imvscan 0.2.0" "iMVScan Manual"
+.SH NAME
+imvscan\-report\-compare \- Changes since the previous scan of the same paths: new, still present and gone detections (default: latest)
+.SH SYNOPSIS
+\fBimvscan report compare\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fISCAN_ID\fR] 
+.SH DESCRIPTION
+Changes since the previous scan of the same paths: new, still present and gone detections (default: latest).
+.PP
+Compares the persisted report with that of the previous completed scan of the same roots and scan policy. Nothing is scanned. A file detected before counts as gone only if it, and every directory above it, was checked this time; otherwise it is listed as not verified.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fISCAN_ID\fR]
+Scan id (default: the latest completed scan)
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.2.0)

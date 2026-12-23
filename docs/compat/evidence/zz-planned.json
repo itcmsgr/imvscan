@@ -3,10 +3,7 @@
   "id": "planned",
   "kind": "planned",
   "entries": [
-    {"os": "Rocky Linux 9 / AlmaLinux 9", "arch": "x86_64", "artifact": "x86_64-gnu", "status": "Planned", "blocker": "not tested on a separate host yet"},
-    {"os": "RHEL / Rocky / AlmaLinux 8", "arch": "x86_64", "artifact": "x86_64-gnu", "status": "Planned", "blocker": "No host or container runtime available to the agent"},
-    {"os": "Debian 12 / 13", "arch": "x86_64", "artifact": "x86_64-gnu", "status": "Planned", "blocker": "No Debian host identified; owner authorization of a host or VM needed"},
-    {"os": "Ubuntu 22.04", "arch": "x86_64", "artifact": "x86_64-gnu", "status": "Planned", "blocker": "No host or container runtime available"},
+    {"os": "RHEL / Rocky / AlmaLinux 8", "arch": "x86_64", "artifact": "x86_64-gnu", "status": "Planned", "blocker": "No test host yet"},
     {"os": "Alpine / generic musl distribution", "arch": "x86_64", "artifact": "x86_64-musl", "status": "Planned", "blocker": "Static binary run on glibc hosts only; no musl-libc host or container available"},
     {"os": "Any (aarch64)", "arch": "aarch64", "artifact": "aarch64-gnu, aarch64-musl", "status": "BUILDABLE only (exploratory)", "blocker": "No aarch64 runtime host; qemu-user is not installed and must not be installed system-wide"}
   ]

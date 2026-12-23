@@ -15,6 +15,7 @@
 //
 // Assisted-by: Claude Code (Anthropic) — loader and accounting implementation and format fixtures
 // Assisted-by: Claude Code (Anthropic) — compact rule provenance table
+// Assisted-by: Claude Code (Anthropic) — single-open, descriptor-checked source reads
 // =============================================================================
 //! Signature import, strict parsing and deterministic accounting (HLD §4.2,
 //! ADR-038). Every input record ends in exactly one disposition:
@@ -38,6 +39,7 @@ pub mod body;
 pub mod exclusions;
 pub mod hashdb;
 pub mod ndb;
+pub mod normalize;
 #[cfg(feature = "yara-engine")]
 pub mod yara;
 
@@ -391,7 +393,12 @@ pub struct LoadTimings {
 pub struct RuleSet {
     pub meta: RuleTable,
     pub hashes: hashdb::HashIndex,
+    /// Body rules matched on the bytes of the file.
     pub patterns: body::BodySet,
+    /// Body rules matched on the normalised text view only ([`normalize::text`]).
+    pub text_patterns: body::BodySet,
+    /// Body rules matched on the normalised HTML views only ([`normalize::html`]).
+    pub html_patterns: body::BodySet,
     #[cfg(feature = "yara-engine")]
     pub yara: Option<yara::YaraRules>,
     pub coverage: CoverageReport,
@@ -428,7 +435,7 @@ pub fn dir_sources(dir: &Path, provider: &str) -> Result<(Vec<Source>, Vec<Strin
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| LoadError(format!("cannot read rules directory {}: {e}", dir.display())))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
+        .filter(|p| crate::platform::names_regular_file(p))
         .collect();
     entries.sort();
     let mut sources = Vec::new();
@@ -511,10 +518,13 @@ struct Opened<'a> {
 }
 
 impl<'a> Opened<'a> {
+    /// Open the source once ([`crate::platform::open_regular`]: a regular file, checked on
+    /// the descriptor). Its size, its digest and the parsed content all come from this
+    /// descriptor; the path is never opened again.
     fn open(src: &'a Source, hash: bool) -> Result<Self, LoadError> {
         let ctx = |e: std::io::Error| LoadError(format!("{}: {e}", src.path.display()));
-        let f = std::fs::File::open(&src.path).map_err(ctx)?;
-        let len = f.metadata().map_err(ctx)?.len();
+        let f = crate::platform::open_regular(&src.path, false).map_err(|e| ctx(e.into()))?;
+        let len = crate::platform::file_len(&f).map_err(ctx)?;
         let inner = Hashing { inner: f, hasher: hash.then(Sha256::new), bytes: 0 };
         Ok(Opened { r: BufReader::with_capacity(READ_BUF, inner), len, src })
     }
@@ -523,9 +533,14 @@ impl<'a> Opened<'a> {
         LoadError(format!("{}: {e}", self.src.path.display()))
     }
 
+    /// Read the rest of a source consumed whole. At most `MAX_RULE_FILE` bytes are taken:
+    /// a file that grew past the limit after its size was checked is refused, not read.
     fn read_all(&mut self) -> Result<Vec<u8>, LoadError> {
         let mut v = Vec::new();
-        self.r.read_to_end(&mut v).map_err(|e| self.err(e))?;
+        (&mut self.r).take(MAX_RULE_FILE + 1).read_to_end(&mut v).map_err(|e| self.err(e))?;
+        if v.len() as u64 > MAX_RULE_FILE {
+            return Err(LoadError(format!("{}: exceeds {MAX_RULE_FILE} bytes", self.src.path.display())));
+        }
         Ok(v)
     }
 
@@ -632,7 +647,7 @@ pub fn load_sources_verified(
     // count each duplicate hash rule against the source it came from.
     let mut rule_ranges: Vec<(usize, usize)> = Vec::new();
     let mut hashes = hashdb::HashBuilder::default();
-    let mut patterns = body::BodyBuilder::default();
+    let mut patterns = body::BodyBuilders::default();
     #[cfg(feature = "yara-engine")]
     let mut yara_files: Vec<(usize, &Source)> = Vec::new();
     let mut coverage = CoverageReport { ignored_files, ..Default::default() };
@@ -702,7 +717,7 @@ pub fn load_sources_verified(
             Format::LmdMd5 => hashdb::parse_line(lineno, content(line), hashdb::Family::Md5, cov_ref, h, &mut meta, keep),
             Format::LmdSha256 => hashdb::parse_line(lineno, content(line), hashdb::Family::Sha256, cov_ref, h, &mut meta, keep),
             Format::Ndb => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| ndb::parse_ndb(l, cov_ref, p, m, k)),
-            Format::LmdHex => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| ndb::parse_lmd_hex(l, cov_ref, p, m, k)),
+            Format::LmdHex => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| ndb::parse_lmd_hex(l, cov_ref, &mut p.raw, m, k)),
             Format::Deferred(_) => count_record(line, cov_ref, &deferred_reason),
             // Handled above; never streamed.
             Format::Yara | Format::Container(_) | Format::Exclusion(_) => {}
@@ -717,7 +732,8 @@ pub fn load_sources_verified(
     let parse_ms = t_parse.elapsed().as_millis() as u64;
 
     let t_ac = Instant::now();
-    let patterns = patterns.build().map_err(|e| LoadError(format!("pattern automaton: {e}")))?;
+    let automaton = |b: body::BodyBuilder| b.build().map_err(|e| LoadError(format!("pattern automaton: {e}")));
+    let (patterns, text_patterns, html_patterns) = (automaton(patterns.raw)?, automaton(patterns.text)?, automaton(patterns.html)?);
     let ac_build_ms = t_ac.elapsed().as_millis() as u64;
     let (hashes, dups) = hashes.build();
     count_duplicates(&dups, &rule_ranges, &mut coverage.sources);
@@ -754,6 +770,8 @@ pub fn load_sources_verified(
     let yara_compile_ms = 0;
 
     coverage.totals.anchor_quality = patterns.anchor_quality().clone();
+    coverage.totals.anchor_quality.add(text_patterns.anchor_quality());
+    coverage.totals.anchor_quality.add(html_patterns.anchor_quality());
     coverage.exclusions = excl.finish();
     coverage.recompute();
 
@@ -761,6 +779,8 @@ pub fn load_sources_verified(
         meta,
         hashes,
         patterns,
+        text_patterns,
+        html_patterns,
         #[cfg(feature = "yara-engine")]
         yara: yara_rules,
         coverage,
@@ -830,22 +850,16 @@ pub(crate) fn parse_hex(s: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+    use crate::private_dir::PrivateDir;
 
-    struct Dir(PathBuf);
+    struct Dir(PrivateDir);
     impl Dir {
         fn new(tag: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("imvscan-stream-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).unwrap();
+            let d = PrivateDir::new(tag);
             Dir(d)
         }
         fn w(&self, name: &str, data: &[u8]) {
             std::fs::write(self.0.join(name), data).unwrap();
-        }
-    }
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -867,7 +881,7 @@ mod stream_tests {
     fn whole_file_reference(sources: &[Source]) -> Reference {
         let mut meta = RuleTable::default();
         let mut hashes = hashdb::HashBuilder::default();
-        let mut patterns = body::BodyBuilder::default();
+        let mut patterns = body::BodyBuilders::default();
         let mut excl = exclusions::Exclusions::new(&BTreeSet::new());
         let mut covs = Vec::new();
         for src in sources.iter().filter(|s| matches!(s.format, Format::Exclusion(_))) {
@@ -890,7 +904,7 @@ mod stream_tests {
                 Format::LmdMd5 => hashdb::parse(&bytes, hashdb::Family::Md5, &mut cov, &mut hashes, &mut meta, keep_all),
                 Format::LmdSha256 => hashdb::parse(&bytes, hashdb::Family::Sha256, &mut cov, &mut hashes, &mut meta, keep_all),
                 Format::Ndb => ndb::parse_ndb(&bytes, &mut cov, &mut patterns, &mut meta, keep_all),
-                Format::LmdHex => ndb::parse_lmd_hex(&bytes, &mut cov, &mut patterns, &mut meta, keep_all),
+                Format::LmdHex => ndb::parse_lmd_hex(&bytes, &mut cov, &mut patterns.raw, &mut meta, keep_all),
                 Format::Deferred(n) => {
                     for (_, line) in lines(&bytes) {
                         cov.physical_lines += 1;
@@ -905,7 +919,7 @@ mod stream_tests {
             }
             covs.push(cov);
         }
-        let set = patterns.build().unwrap();
+        let set = patterns.raw.build().unwrap();
         let (hashes, dups) = hashes.build();
         // Each duplicate counts against the source of its rule (fixture file names are unique).
         for d in dups {

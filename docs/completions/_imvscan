@@ -68,12 +68,14 @@ _arguments "${_arguments_options[@]}" : \
 '--yara-timeout=[Per-file YARA-X timeout in seconds (config\: scan.yara_timeout_s)]:SECONDS:_default' \
 '--sparse-hole-base=[Sparse-file hole budget base in bytes, or \`unlimited\` to disable the budget (config\: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data]:BYTES|unlimited:_default' \
 '--sparse-hole-factor=[Sparse-file hole budget\: hole bytes allowed per data byte read (config\: scan.sparse_hole_factor)]:N:_default' \
-'--format=[Report format on stdout (and in --output)]:FORMAT:(json human)' \
-'--output=[Also write the report to this file atomically]:FILE:_files' \
+'--duplicates-min-size=[Smallest file size to compare with --duplicates \[default\: 1\]. Empty files are never duplicates]:BYTES:_default' \
+'--format=[Report format on stdout or in the --output file. Without it\: human on a terminal, json in a pipe, in a file and with --output. Scripts should name the format]:FORMAT:(json human)' \
+'--output=[Write the report to this file (atomically) instead of stdout]:FILE:_files' \
 '--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
 '--full[Ignore cached results (every file is read; fresh results are cached)]' \
 '(--full)--no-cache[Do not use the incremental cache at all]' \
-'--cross-mounts[Descend into other mounted filesystems (config\: scan.cross_mounts)]' \
+'--cross-mounts[Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config\: scan.cross_mounts)]' \
+'--duplicates[Also report exact duplicate files (report only\: nothing is deleted, moved or linked)]' \
 '--all[Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only)]' \
 '--user[User mode\: XDG directories]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -127,11 +129,32 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (detections)
 _arguments "${_arguments_options[@]}" : \
+'--limit=[Show at most N files (0\: all). The number left out is stated; JSON always has all]:N:_default' \
 '--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
 '--json[Output JSON instead of human-readable text]' \
 '--user[User mode\: XDG directories]' \
 '-h[Print help]' \
 '--help[Print help]' \
+'::scan_id -- Scan id (default\: the latest completed scan):_default' \
+&& ret=0
+;;
+(compare)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--json[Output JSON instead of human-readable text]' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'::scan_id -- Scan id (default\: the latest completed scan):_default' \
+&& ret=0
+;;
+(html)
+_arguments "${_arguments_options[@]}" : \
+'--output=[Write the page to this file atomically (mode 0640) instead of stdout]:FILE:_files' \
+'--root=[Portable mode\: resolve every application path below this directory (also IMVSCAN_ROOT)]:DIR:_files' \
+'--user[User mode\: XDG directories]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 '::scan_id -- Scan id (default\: the latest completed scan):_default' \
 && ret=0
 ;;
@@ -674,12 +697,19 @@ _imvscan__subcmd__report_commands() {
 'list:Recorded scans, newest first' \
 'show:Full canonical report of one scan (JSON)' \
 'detections:Detections of a scan (default\: latest)' \
+'compare:Changes since the previous scan of the same paths\: new, still present and gone detections (default\: latest)' \
+'html:Report of a scan as one HTML page (default\: latest)' \
 'coverage:Coverage of a scan\: complete / partial / not scanned, with reasons (default\: latest)' \
 'performance:Performance of a scan\: time, throughput, memory, cache (default\: latest)' \
 'feeds:Signature feeds of the active generation\: providers, rules, exclusions' \
 'health:Operational health\: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)' \
     )
     _describe -t commands 'imvscan report commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__compare_commands] )) ||
+_imvscan__subcmd__report__subcmd__compare_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report compare commands' commands "$@"
 }
 (( $+functions[_imvscan__subcmd__report__subcmd__coverage_commands] )) ||
 _imvscan__subcmd__report__subcmd__coverage_commands() {
@@ -700,6 +730,11 @@ _imvscan__subcmd__report__subcmd__feeds_commands() {
 _imvscan__subcmd__report__subcmd__health_commands() {
     local commands; commands=()
     _describe -t commands 'imvscan report health commands' commands "$@"
+}
+(( $+functions[_imvscan__subcmd__report__subcmd__html_commands] )) ||
+_imvscan__subcmd__report__subcmd__html_commands() {
+    local commands; commands=()
+    _describe -t commands 'imvscan report html commands' commands "$@"
 }
 (( $+functions[_imvscan__subcmd__report__subcmd__latest_commands] )) ||
 _imvscan__subcmd__report__subcmd__latest_commands() {

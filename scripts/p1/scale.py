@@ -208,7 +208,7 @@ def run(a):
     clean = os.path.join(a.corpus, "clean")
     runs = []
     for i in range(a.runs):
-        o, wall, sc = timed([a.bin, "scan", "--rules", g.rules, "--workers", str(a.workers), clean, g.planted], a.timeout)
+        o, wall, sc = timed([a.bin, "scan", "--format", "json", "--rules", g.rules, "--workers", str(a.workers), clean, g.planted], a.timeout)
         if o is None or o.returncode not in (0, 1):
             sc["stderr"] = (o.stderr.decode()[-400:] if o else "")
             runs.append(sc); continue

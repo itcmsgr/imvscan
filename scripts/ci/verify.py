@@ -54,7 +54,7 @@ LOCAL_ONLY = {
     "sync-selftest": "tests the transfer scripts; CI transfers nothing",
 }
 # Not reproducible on a developer machine: reported by name, never counted as passed.
-GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (15 distribution versions, real root)", "packaging/diskfull", "packaging/lint-deb"]
+GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (15 distribution versions, real root)", "packaging/upgrade (from the published 0.1.0, 15 distribution versions, real root)", "packaging/installer (5 distributions, real root)", "packaging/diskfull", "packaging/lint-deb"]
 # Workflow steps after the setup marker may only call make. The two exceptions need the event data or the runner.
 STEP_EXCEPTIONS = (re.compile(r"scripts/ci/check-attribution\.sh --require-signoff"), re.compile(r"^command -v strace "))
 TOOLS = [["git", "--version"], ["cargo", "--version"], ["rustc", "--version"], ["shellcheck", "--version"], ["cargo", "deny", "--version"],

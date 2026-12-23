@@ -19,6 +19,8 @@
 // Assisted-by: Claude Code (Anthropic) — escaped human output and closed-pipe exit mapping
 // Assisted-by: Claude Code (Anthropic) — db migrate --if-needed command and migration-tolerant metrics command
 // Assisted-by: Claude Code (Anthropic) — summary, providers and rules not executed in the human report
+// Assisted-by: Claude Code (Anthropic) — duplicate section of the human report
+// Assisted-by: Claude Code (Anthropic) — plain summary and detected-file blocks in the human report
 // =============================================================================
 //! `imvscan` CLI — the single command authority (ADR-043).
 //!
@@ -36,6 +38,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use imvscan::config::{self, CliOverrides, Loaded};
 use imvscan::feeds::{self, Registry};
 use imvscan::generation;
+use imvscan::intel::duplicates::{DuplicateReport, Options, PathName};
 use imvscan::platform::failure;
 use imvscan::platform::paths::Paths;
 use imvscan::platform::{peak_rss_bytes, rfc3339_utc};
@@ -73,6 +76,12 @@ struct Cli {
 enum Format {
     Json,
     Human,
+}
+
+/// The report format of a scan: the one asked for; else readable text only where a person reads
+/// it (a terminal). A pipe, a file and `--output` get JSON, on which scripts rely.
+fn report_format(asked: Option<Format>, to_file: bool, terminal: bool) -> Format {
+    asked.unwrap_or(if terminal && !to_file { Format::Human } else { Format::Json })
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -146,7 +155,7 @@ enum Cmd {
         /// Per-file YARA-X timeout in seconds (config: scan.yara_timeout_s).
         #[arg(long, value_name = "SECONDS")]
         yara_timeout: Option<u64>,
-        /// Descend into other mounted filesystems (config: scan.cross_mounts).
+        /// Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config: scan.cross_mounts).
         #[arg(long)]
         cross_mounts: bool,
         /// Sparse-file hole budget base in bytes, or `unlimited` to disable the budget
@@ -158,13 +167,25 @@ enum Cmd {
         /// Sparse-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor).
         #[arg(long, value_name = "N")]
         sparse_hole_factor: Option<u64>,
+        /// Also report exact duplicate files (report only: nothing is deleted, moved or linked).
+        ///
+        /// Files of equal size are compared by SHA-256 in the same scan; files the scan did not
+        /// read completely are read when another file could equal them. Hardlinks are one copy.
+        /// Duplicates never change the exit code; if a size group could not be decided, the
+        /// result is INCOMPLETE (exit 2) unless a rule matched.
+        #[arg(long)]
+        duplicates: bool,
+        /// Smallest file size to compare with --duplicates [default: 1]. Empty files are never duplicates.
+        #[arg(long, value_name = "BYTES", requires = "duplicates", value_parser = clap::value_parser!(u64).range(1..))]
+        duplicates_min_size: Option<u64>,
         /// Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only).
         #[arg(long)]
         all: bool,
-        /// Report format on stdout (and in --output).
-        #[arg(long, value_enum, default_value_t = Format::Json)]
-        format: Format,
-        /// Also write the report to this file atomically.
+        /// Report format on stdout or in the --output file. Without it: human on a terminal,
+        /// json in a pipe, in a file and with --output. Scripts should name the format.
+        #[arg(long, value_enum)]
+        format: Option<Format>,
+        /// Write the report to this file (atomically) instead of stdout.
         #[arg(long, value_name = "FILE")]
         output: Option<PathBuf>,
         /// Paths to scan (default: config scan.roots).
@@ -381,6 +402,8 @@ const COMMAND_STATUS: &[(&str, &str, &str)] = &[
     ("completion", "implemented", "P2"),
     ("scan", "implemented", "P0/P2"),
     ("report latest", "implemented", "P2"),
+    ("report compare", "implemented", "v0.2.0"),
+    ("report html", "implemented", "v0.2.0"),
     ("report list", "implemented", "P2"),
     ("report show", "implemented", "P2"),
     ("report detections", "implemented", "P2"),
@@ -523,6 +546,9 @@ fn load_config(p: &Paths, cli: &CliOverrides) -> Result<Loaded, config::ConfigEr
     for n in &l.notices {
         errln!("imvscan: notice: {n}");
     }
+    for w in &l.warnings {
+        errln!("imvscan: WARNING: {w}");
+    }
     Ok(l)
 }
 
@@ -584,8 +610,9 @@ fn run(cli: Cli) -> i32 {
                 }
                 ConfigCmd::Validate => match Loaded::load(&p, &CliOverrides::default()) {
                     Ok(l) => {
+                        let notices: Vec<&String> = l.warnings.iter().chain(&l.notices).collect();
                         print_json(
-                            &serde_json::json!({ "valid": true, "schema_version": l.schema_version, "files": l.files, "notices": l.notices }),
+                            &serde_json::json!({ "valid": true, "schema_version": l.schema_version, "files": l.files, "notices": notices }),
                         );
                         0
                     }
@@ -780,12 +807,13 @@ fn run(cli: Cli) -> i32 {
             let budget = tryc!(load_config(&p, &CliOverrides::default())).config.limits.memory_budget_mib;
             let mut done = None;
             if matches!(cmd, SigCmd::Compile { if_needed: true, .. }) {
-                let (activated, needed) = match tryc!(generation::provision(&p, &tryc!(Registry::load(&p)), &now(), budget)) {
+                let (needed, own) = match tryc!(generation::provision(&p, &tryc!(Registry::load(&p)), &now(), budget)) {
                     generation::Provision::NotNeeded => (false, false),
-                    generation::Provision::Activated(_) | generation::Provision::Compiled(_) => (true, true),
+                    generation::Provision::Activated(_) => (true, false),
+                    generation::Provision::Compiled(o) => (true, o.own_rules_not_compiled),
                 };
                 let cur = tryc!(generation::current(&p));
-                print_json(&serde_json::json!({ "generation": cur, "activated": activated, "needed": needed }));
+                print_json(&serde_json::json!({ "generation": cur, "activated": needed, "needed": needed, "own_rules_not_compiled": own }));
                 if !needed {
                     // A run that changes nothing leaves no trace.
                     return 0;
@@ -850,6 +878,8 @@ fn run(cli: Cli) -> i32 {
             cross_mounts,
             sparse_hole_base,
             sparse_hole_factor,
+            duplicates,
+            duplicates_min_size,
             all,
             format,
             ref output,
@@ -885,15 +915,24 @@ fn run(cli: Cli) -> i32 {
                 && let Some(p) = &p
             {
                 match generation::first_use(p, &now(), cfg.limits.memory_budget_mib) {
-                    Ok(generation::Provision::Compiled(o)) => errln!(
-                        "imvscan: notice: first use: compiled and activated the bundled rules (generation {}, {} rules active)",
-                        o.manifest.id,
-                        o.coverage.by_provider.values().map(|g| g.rules_active).sum::<u64>()
-                    ),
+                    Ok(generation::Provision::Compiled(o)) => {
+                        errln!(
+                            "imvscan: notice: first use of this version: compiled and activated the installed rules (generation {}, {} rules active, from: {})",
+                            o.manifest.id,
+                            o.coverage.by_provider.values().map(|g| g.rules_active).sum::<u64>(),
+                            o.whose()
+                        );
+                        if o.own_rules_not_compiled {
+                            errln!(
+                                "imvscan: notice: {} has changes that are not compiled; your own rules stay as last compiled. To use the changes: imvscan signatures compile",
+                                p.rules_d.display()
+                            );
+                        }
+                    }
                     Ok(generation::Provision::Activated(id)) => errln!("imvscan: notice: first use: activated generation {id}"),
                     Ok(generation::Provision::NotNeeded) => {}
                     // The scan below then refuses with exit 3: no active generation.
-                    Err(e) => errln!("imvscan: notice: the bundled rules could not be prepared: {e}"),
+                    Err(e) => errln!("imvscan: notice: the installed rules could not be prepared: {e}"),
                 }
             }
             let req = scanjob::Request {
@@ -906,6 +945,7 @@ fn run(cli: Cli) -> i32 {
                 roots,
                 full,
                 all_files: all,
+                duplicates: duplicates.then_some(Options { min_size: duplicates_min_size.unwrap_or(1) }),
                 cancel,
             };
             let out = match scanjob::run(req) {
@@ -935,31 +975,28 @@ fn run(cli: Cli) -> i32 {
             }
             // A damaged state database never prevents detection: the scan ran without state.
             // Detection keeps precedence (1); any other result is an operational failure (4).
-            let mut exit_code = out.exit_code;
+            let exit_code = out.exit_code;
             if let Some(su) = &out.report.state_unavailable {
                 errln!(
                     "imvscan: OPERATIONAL FAILURE: state database unavailable; scanned without state \
                      (no incremental cache, no scan record, no persisted report): {}",
                     su.reason
                 );
-                if exit_code != reporting::EXIT_DETECTED {
-                    exit_code = EXIT_INTERNAL;
-                }
             }
-            let text = match format {
+            let text = match report_format(format, output.is_some(), output::stdout_is_terminal()) {
                 Format::Json => match serde_json::to_string_pretty(&out.report) {
                     Ok(j) => j + "\n",
                     Err(e) => return output_failure(exit_code, format!("cannot serialize the report: {e}")),
                 },
                 // Untrusted fields are escaped in human(); the assembled text is escaped again
                 // (defence in depth), for stdout and --output alike.
-                Format::Human => imvscan::reporting::escape::escape_text(&human(&out.report, exit_code)).into_owned(),
+                Format::Human => imvscan::reporting::escape::escape_text(&human(&out.report)).into_owned(),
             };
             failure::fault_point("before_output");
             if let Some(o) = output
-                && let Err(e) = imvscan::platform::write_atomic(o, text.as_bytes())
+                && let Err(e) = write_report_file(o, &text)
             {
-                return output_failure(exit_code, format!("cannot write report {}: {e}", o.display()));
+                return output_failure(exit_code, e);
             }
             // Stdout last: the state record and the persisted report are already final. A closed
             // pipe or a write failure is mapped once, in main (delivered()).
@@ -1135,18 +1172,30 @@ fn help(all: bool, json: bool, command: &[String]) -> i32 {
 }
 
 /// Human-readable scan report. Every string that comes from outside the program (paths,
-/// rule ids, generation, format and reason names) is wrapped in `field()`. `exit_code` is the
-/// code this process ends with: it differs from the report's own when the result could not be
-/// recorded.
-fn human(r: &ScanReport, exit_code: i32) -> String {
+/// rule ids, generation, format and reason names) is wrapped in `field()`.
+fn human(r: &ScanReport) -> String {
     use std::fmt::Write as _;
 
     use imvscan::reporting::escape::field;
-    let (c, m) = (&r.counts, &r.metrics);
+    use imvscan::reporting::operator;
+    let (c, m, exit_code) = (&r.counts, &r.metrics, r.exit_code);
     let opt = |v: Option<u64>, div: f64| v.map(|x| format!("{:.1}", x as f64 / div)).unwrap_or_else(|| "n/a".into());
     let mut s = String::new();
     let _ =
         writeln!(s, "iMVScan {} ({}, {}, yara={})  — REPORT ONLY", r.build.engine_version, r.build.arch, r.build.libc, r.build.yara_mode);
+    // What an administrator needs first; the technical details follow.
+    s.push('\n');
+    s.push_str(&operator::summary_text(&operator::Head::of(r), &r.overview, None));
+    s.push('\n');
+    let detected = r.files.iter().filter(|f| !f.findings.is_empty()).take(operator::FILES_TEXT_MAX);
+    let detected: Vec<serde_json::Value> = detected.map(|f| serde_json::to_value(f).unwrap_or_default()).collect();
+    if !detected.is_empty() {
+        s.push_str(&operator::groups_text(&r.detection_groups));
+        let rest = "the JSON report (--format json) lists every file";
+        s.push_str(&operator::files_text(detected.iter(), c.files_detected, operator::FILES_TEXT_MAX, rest));
+        s.push('\n');
+    }
+    s.push_str("DETAILS\n");
     let sm = &r.summary;
     let _ = writeln!(s, "Summary    : {}  (exit {exit_code})  file coverage {}", sm.result, sm.file_coverage);
     let _ = writeln!(s, "  Detections : {} in {} file(s)", sm.findings, sm.files_detected);
@@ -1170,8 +1219,12 @@ fn human(r: &ScanReport, exit_code: i32) -> String {
     for p in &sg.providers {
         let _ = writeln!(
             s,
-            "  Provider   : {}  revision {}  imported {}  rules active {} of {} received",
+            "  Provider   : {}  version {}  revision {}  imported {}  rules active {} of {} received",
             field(&p.provider),
+            match (&p.version, &p.version_date) {
+                (Some(v), Some(d)) => format!("{} ({})", field(v), field(d)),
+                _ => "unknown".into(),
+            },
             known(&p.revision),
             if p.revision.as_deref().is_some_and(|r| r.starts_with("bundled-")) {
                 "with the package".into()
@@ -1236,13 +1289,6 @@ fn human(r: &ScanReport, exit_code: i32) -> String {
         "Throughput : effective {:.1} MiB/s (corpus/scan)  read {:.1} MiB/s (read/scan)  {:.0} files/s",
         m.effective_mib_per_sec, m.read_mib_per_sec, m.files_scanned_per_sec
     );
-    for f in r.files.iter().filter(|f| !f.findings.is_empty()) {
-        for x in &f.findings {
-            let lossy = if f.path_lossy { "  (path not valid UTF-8; \\u{fffd} marks undecodable bytes)" } else { "" };
-            let author = x.author.as_deref().map(|a| format!("  (rule author: {})", field(a))).unwrap_or_default();
-            let _ = writeln!(s, "DETECTED   : {}  [{:?}] {}{author}{lossy}", field(&f.path), x.engine, field(&x.rule_id));
-        }
-    }
     if let Some(i) = &r.interrupted {
         let _ = writeln!(s, "INTERRUPTED: {}; files not reached were not scanned (partial result)", signal_name(i.code));
     }
@@ -1262,7 +1308,14 @@ fn human(r: &ScanReport, exit_code: i32) -> String {
             by_reason(&dc.containers_by_format)
         );
     }
+    if let Some(d) = &r.duplicates {
+        human_duplicates(&mut s, d);
+    }
+    let only_duplicates = r.counts.files_incomplete == 0 && r.interrupted.is_none();
     let mut note = match r.result {
+        "INCOMPLETE" if only_duplicates => {
+            "  — no rule matched and every file was scanned, but the duplicate analysis is incomplete".to_string()
+        }
         "INCOMPLETE" => "  — some files were not fully scanned; NOT a clean result".to_string(),
         "COMPLETE_NO_MATCH" if sc.policy_excluded > 0 => {
             format!("  — no rule matched; complete within policy: {} excluded", sc.policy_excluded)
@@ -1287,11 +1340,110 @@ fn human(r: &ScanReport, exit_code: i32) -> String {
             let _ = write!(note, " (formats: {})", field(&formats.join(", ")));
         }
     }
-    if exit_code != r.exit_code {
+    if exit_code == EXIT_INTERNAL {
         note += "; OPERATIONAL FAILURE: the result was not recorded, see stderr";
     }
     let _ = writeln!(s, "Result     : {}  (exit {exit_code}){note}", r.result);
     s
+}
+
+/// Limits of the duplicate section; the JSON report lists more.
+const DUP_GROUPS_MAX: usize = 20;
+const DUP_PATHS_MAX: usize = 10;
+const DUP_OTHER_MAX: usize = 10;
+
+/// The duplicate section of the human report: bounded, with a count of what is not shown.
+fn human_duplicates(s: &mut String, d: &DuplicateReport) {
+    use std::fmt::Write as _;
+
+    use imvscan::reporting::escape::field;
+    // A lossy path alone could stand for several files: add its exact bytes.
+    let name = |p: &PathName| match &p.path_hex {
+        None => field(&p.path).to_string(),
+        Some(h) => format!("{}  (path not valid UTF-8; bytes in hex: {h})", field(&p.path)),
+    };
+    // `listed` are in the report; `omitted` more were only counted there.
+    let more = |s: &mut String, indent: &str, listed: usize, omitted: u64, max: usize, what: &str| {
+        let hidden = listed.saturating_sub(max) as u64 + omitted;
+        if hidden > 0 {
+            let json = if omitted == 0 { "all are in the JSON report".into() } else { format!("the JSON report lists {listed}") };
+            let _ = writeln!(s, "{indent}... {hidden} more {what} not shown (limit {max}; {json})");
+        }
+    };
+    let g = &d.size_groups;
+    let _ = writeln!(
+        s,
+        "Duplicates : {}  size groups {}: confirmed {}  distinct {}  unresolved {}  ({}, files of at least {} bytes)",
+        if d.complete { "COMPLETE" } else { "INCOMPLETE" },
+        g.examined,
+        g.confirmed,
+        g.distinct,
+        g.unresolved,
+        d.algorithm,
+        d.min_size
+    );
+    let _ = write!(
+        s,
+        "             {} duplicate group(s), {} redundant copies, {} bytes recoverable (allocated)",
+        d.groups_total, d.redundant_copies, d.recoverable_bytes
+    );
+    if d.groups_sharing_unknown > 0 {
+        let _ = write!(s, "; {} group(s) not counted: physical sharing unknown", d.groups_sharing_unknown);
+    }
+    let _ = writeln!(s, "\n             read for the comparison: {} bytes", d.reads.partial_bytes + d.reads.full_bytes);
+    if d.objects_not_examined > 0 {
+        let _ = writeln!(s, "             {} object(s) could not take part (not readable or changed)", d.objects_not_examined);
+    }
+    for x in d.groups.iter().take(DUP_GROUPS_MAX) {
+        let space = match x.recoverable_bytes {
+            Some(n) => format!("{n} bytes recoverable"),
+            None => "physical sharing unknown, no savings claimed".into(),
+        };
+        let _ = writeln!(
+            s,
+            "  DUPLICATE  {} copies of {} bytes, {space}  sha256 {}",
+            x.copies.len() as u64 + x.copies_omitted,
+            x.size,
+            x.sha256
+        );
+        let paths = || x.copies.iter().flat_map(|c| c.paths.iter().enumerate());
+        for (i, p) in paths().take(DUP_PATHS_MAX) {
+            let _ = writeln!(s, "    {}{}", name(p), if i > 0 { "  (hardlink of the path above, no space recoverable)" } else { "" });
+        }
+        let omitted = x.copies_omitted + x.copies.iter().map(|c| c.paths_omitted).sum::<u64>();
+        more(s, "    ", paths().count(), omitted, DUP_PATHS_MAX, "path(s)");
+    }
+    more(s, "  ", d.groups.len(), d.groups_omitted, DUP_GROUPS_MAX, "duplicate group(s)");
+    for x in d.unresolved.iter().take(DUP_OTHER_MAX) {
+        let _ = writeln!(
+            s,
+            "  UNRESOLVED {} of {} files of {} bytes, {} bytes to verify",
+            x.members.len() as u64 + x.members_omitted,
+            x.inodes,
+            x.size,
+            x.bytes_to_verify
+        );
+        for m in x.members.iter().take(DUP_PATHS_MAX) {
+            let cause = serde_json::to_value(m.cause).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let _ = writeln!(s, "    {}  [{cause}]", name(&m.path));
+        }
+        more(s, "    ", x.members.len(), x.members_omitted, DUP_PATHS_MAX, "file(s)");
+    }
+    more(s, "  ", d.unresolved.len(), d.unresolved_omitted, DUP_OTHER_MAX, "unresolved group(s)");
+    for x in d.hardlinks.iter().take(DUP_OTHER_MAX) {
+        let _ = writeln!(s, "  HARDLINKED {} paths of one file, no space recoverable", x.paths.len() as u64 + x.paths_omitted);
+        for p in x.paths.iter().take(DUP_PATHS_MAX) {
+            let _ = writeln!(s, "    {}", name(p));
+        }
+        more(s, "    ", x.paths.len(), x.paths_omitted, DUP_PATHS_MAX, "path(s)");
+    }
+    more(s, "  ", d.hardlinks.len(), d.hardlinks_omitted, DUP_OTHER_MAX, "hardlinked file(s)");
+}
+
+/// Write a report to the file the operator named (`scan --output`, `report html --output`):
+/// atomically, mode 0640. The only writer of such a file.
+pub(crate) fn write_report_file(path: &std::path::Path, text: &str) -> Result<(), String> {
+    imvscan::platform::write_atomic(path, text.as_bytes()).map_err(|e| format!("cannot write report {}: {e}", path.display()))
 }
 
 /// ` (a 1, b 2)` for a non-empty count map, else nothing.

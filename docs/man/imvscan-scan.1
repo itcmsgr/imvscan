@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-scan 1  "imvscan 0.1.0" "iMVScan Manual"
+.TH imvscan-scan 1  "imvscan 0.2.0" "iMVScan Manual"
 .SH NAME
 imvscan\-scan \- Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted)
 .SH SYNOPSIS
-\fBimvscan scan\fR [\fB\-\-root\fR] [\fB\-\-rules\fR] [\fB\-\-generation\fR] [\fB\-\-user\fR] [\fB\-\-full\fR] [\fB\-\-no\-cache\fR] [\fB\-\-workers\fR] [\fB\-\-max\-body\-size\fR] [\fB\-\-yara\-timeout\fR] [\fB\-\-cross\-mounts\fR] [\fB\-\-sparse\-hole\-base\fR] [\fB\-\-sparse\-hole\-factor\fR] [\fB\-\-all\fR] [\fB\-\-format\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATHS\fR] 
+\fBimvscan scan\fR [\fB\-\-root\fR] [\fB\-\-rules\fR] [\fB\-\-generation\fR] [\fB\-\-user\fR] [\fB\-\-full\fR] [\fB\-\-no\-cache\fR] [\fB\-\-workers\fR] [\fB\-\-max\-body\-size\fR] [\fB\-\-yara\-timeout\fR] [\fB\-\-cross\-mounts\fR] [\fB\-\-sparse\-hole\-base\fR] [\fB\-\-sparse\-hole\-factor\fR] [\fB\-\-duplicates\fR] [\fB\-\-duplicates\-min\-size\fR] [\fB\-\-all\fR] [\fB\-\-format\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATHS\fR] 
 .SH DESCRIPTION
 Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted).
 .PP
@@ -39,7 +39,7 @@ Bounded body buffer in bytes (config: scan.max_body_size). Larger files: hashes 
 Per\-file YARA\-X timeout in seconds (config: scan.yara_timeout_s)
 .TP
 \fB\-\-cross\-mounts\fR
-Descend into other mounted filesystems (config: scan.cross_mounts)
+Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config: scan.cross_mounts)
 .TP
 \fB\-\-sparse\-hole\-base\fR \fI<BYTES|unlimited>\fR
 Sparse\-file hole budget base in bytes, or `unlimited` to disable the budget (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data
@@ -47,11 +47,19 @@ Sparse\-file hole budget base in bytes, or `unlimited` to disable the budget (co
 \fB\-\-sparse\-hole\-factor\fR \fI<N>\fR
 Sparse\-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor)
 .TP
+\fB\-\-duplicates\fR
+Also report exact duplicate files (report only: nothing is deleted, moved or linked).
+
+Files of equal size are compared by SHA\-256 in the same scan; files the scan did not read completely are read when another file could equal them. Hardlinks are one copy. Duplicates never change the exit code; if a size group could not be decided, the result is INCOMPLETE (exit 2) unless a rule matched.
+.TP
+\fB\-\-duplicates\-min\-size\fR \fI<BYTES>\fR
+Smallest file size to compare with \-\-duplicates [default: 1]. Empty files are never duplicates
+.TP
 \fB\-\-all\fR
 Include NO_MATCH and SKIPPED files and not\-unpacked containers in the report (otherwise counted only)
 .TP
-\fB\-\-format\fR \fI<FORMAT>\fR [default: json]
-Report format on stdout (and in \-\-output)
+\fB\-\-format\fR \fI<FORMAT>\fR
+Report format on stdout or in the \-\-output file. Without it: human on a terminal, json in a pipe, in a file and with \-\-output. Scripts should name the format
 .br
 
 .br
@@ -64,7 +72,7 @@ human
 .RE
 .TP
 \fB\-\-output\fR \fI<FILE>\fR
-Also write the report to this file atomically
+Write the report to this file (atomically) instead of stdout
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

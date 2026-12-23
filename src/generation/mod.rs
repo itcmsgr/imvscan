@@ -15,15 +15,18 @@
 //
 // Assisted-by: Claude Code (Anthropic) — generation lifecycle implementation and fault-injection tests
 // Assisted-by: Claude Code (Anthropic) — bounded metadata check and passive compile-lock state
+// Assisted-by: Claude Code (Anthropic) — managed-directory mode changes and same-descriptor source verification
 // =============================================================================
 //! Immutable signature generations (HLD §4.3, AC-03, SEC-004/012).
 //!
 //! `signatures/{staging/<id>/, generations/<id>/, current -> generations/<id>}`
 //!
-//! compile: lock → verify each eligible provider's latest handoff snapshot
-//! against its digest manifest → copy into the compiler's own staging
-//! directory and re-verify the copy (the updater cannot alter what is parsed)
-//! → parse/compile from the copy → refuse if accounting does not reconcile or
+//! compile: lock → copy each eligible provider's latest handoff snapshot into the
+//! compiler's own staging directory, each file opened once and hashed in the pass
+//! that copies it, and verify that digest against the snapshot's digest manifest
+//! (the updater cannot alter what is parsed) → parse/compile from the copy, each
+//! source verified against its recorded digest in the same read that parses it
+//! (no file is verified by name and then reopened) → refuse if accounting does not reconcile or
 //! nothing is active → write manifest → fsync → rename into `generations/`
 //! → (optionally) activate by atomically replacing the `current` symlink.
 //!
@@ -55,8 +58,7 @@ use crate::feeds::{self, LOCAL, Registry, sha256_file};
 use crate::platform::failure::fault_point;
 use crate::platform::paths::Paths;
 use crate::signatures::{
-    CoverageReport, Expected, Format, LoadTimings, RuleSet, Source, SourceCoverage, VerifiedLoadError, display_name, load_sources,
-    load_sources_verified,
+    CoverageReport, Expected, Format, LoadTimings, RuleSet, Source, SourceCoverage, VerifiedLoadError, display_name, load_sources_verified,
 };
 
 pub const GEN_SCHEMA: &str = "imvscan-generation-1";
@@ -121,11 +123,29 @@ pub struct GenManifest {
     pub scan_load: Option<ScanLoad>,
 }
 
+impl GenManifest {
+    /// This program version compiled the generation: its rule counts are those of a scan.
+    pub fn by_this_program(&self) -> bool {
+        self.engine_version == env!("CARGO_PKG_VERSION")
+    }
+
+    /// Executable rules counted at compile time.
+    pub fn rules_active(&self) -> u64 {
+        let by = self.coverage.get("by_provider").and_then(|v| v.as_object());
+        by.map_or(0, |m| m.values().filter_map(|g| g.get("rules_active")?.as_u64()).sum())
+    }
+}
+
 /// Version of the scanner's per-file result semantics. Bump it in the same change as
 /// anything that can alter which findings a file produces for unchanged rules and bytes
 /// (matcher, parsers, reader limits, YARA-X upgrade). Every cached result is then
 /// re-evaluated by the new binary (ADR-051: engine changes are handled conservatively).
-pub const RESULT_SEMANTICS: u32 = 3;
+/// 2: containers recognised as NOT_UNPACKED. 3: rule files of the installation recognised by
+/// their content. 4: packages (deb, rpm), ar and cpio archives and ELF files with compressed
+/// sections recognised as NOT_UNPACKED. 5: body rules written for normalised text or HTML run,
+/// on those views of the file; a result stored before was made without them. The views depend on the
+/// text itself (a script always has one), not on a container magic in the file.
+pub const RESULT_SEMANTICS: u32 = 5;
 
 /// Identity of the RUNNING engine for cache eligibility: package version plus
 /// `RESULT_SEMANTICS`. Deliberately not the generation's `engine_version`, which names
@@ -196,8 +216,12 @@ fn io<E: std::fmt::Display>(ctx: &Path) -> impl FnOnce(E) -> GenError + '_ {
 /// Create an application directory and its missing parents: never through a symlink,
 /// checked against the trust rules ([`crate::platform::ensure_dir`]).
 fn ensure_dir(d: &Path) -> Result<(), GenError> {
-    crate::platform::ensure_dir(d, crate::platform::DIR_MODE, &crate::platform::paths::TrustPolicy::for_process())
-        .map(drop)
+    app_dir(d).map(drop)
+}
+
+/// [`ensure_dir`], keeping the managed directory for descriptor-relative mode changes.
+fn app_dir(d: &Path) -> Result<crate::platform::AppDir, GenError> {
+    crate::platform::ensure_app_dir(d, crate::platform::DIR_MODE, &crate::platform::paths::TrustPolicy::for_process())
         .map_err(|e| GenError(e.to_string()))
 }
 
@@ -216,7 +240,7 @@ fn valid_gen_id(s: &str) -> bool {
 }
 
 fn fsync_dir(p: &Path) -> Result<(), GenError> {
-    std::fs::File::open(p).and_then(|f| f.sync_all()).map_err(io(p))
+    crate::platform::sync_dir(p).map_err(io(p))
 }
 
 const LOCK_BUSY: &str = "another signature compile/activation is in progress";
@@ -272,7 +296,7 @@ fn read_checked(paths: &Paths, id: &str) -> Result<(PathBuf, GenManifest), GenEr
     }
     let dir = gens_dir(paths).join(id);
     let mp = dir.join("manifest.json");
-    let m: GenManifest = serde_json::from_slice(&std::fs::read(&mp).map_err(io(&mp))?).map_err(io(&mp))?;
+    let m = parse_manifest(&mp)?;
     if m.schema != GEN_SCHEMA || m.id != id {
         return gerr(format!("{}: schema/id mismatch", mp.display()));
     }
@@ -316,35 +340,37 @@ pub struct MetadataCheck {
 
 /// Bounded integrity check of a generation from metadata only: the manifest is read and
 /// checked (schema, id, safe source paths, a recorded SHA-256 for every source), and every
-/// source is `lstat`ed: present, a regular file (not a symlink), the size recorded in the
+/// source is examined through a path-only descriptor: present, a regular file (not a symlink), the size recorded in the
 /// manifest. No source body is opened or read, so its cost does not grow with the size of
 /// the rule set. A source modified after the manifest was written, or writable by group or
 /// others, is a warning (the generation is immutable and read-only by construction).
 /// Corruption that keeps size and mtime is only found by [`verify`].
 pub fn check_metadata(paths: &Paths, id: &str) -> Result<MetadataCheck, GenError> {
-    use std::os::unix::fs::MetadataExt;
+    use rustix::fs::FileType;
     let (dir, m) = read_checked(paths, id)?;
     let mp = dir.join("manifest.json");
-    let mm = std::fs::symlink_metadata(&mp).map_err(io(&mp))?;
-    let manifest_mtime = (mm.mtime(), mm.mtime_nsec());
+    let (_, mm) = crate::platform::open_path_nofollow(&mp).map_err(io(&mp))?;
+    let manifest_mtime = (mm.st_mtime, mm.st_mtime_nsec);
     let mut out = MetadataCheck { id: id.to_string(), sources: m.sources.len(), source_bytes: 0, warnings: Vec::new() };
     for s in &m.sources {
         if s.sha256.len() != 64 || !s.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return gerr(format!("generation {id}: manifest records no valid SHA-256 for {}", s.path));
         }
         let p = dir.join(&s.path);
-        let md = std::fs::symlink_metadata(&p).map_err(|e| GenError(format!("generation {id} is incomplete: {}: {e}", s.path)))?;
-        if !md.file_type().is_file() {
+        let (_, md) =
+            crate::platform::open_path_nofollow(&p).map_err(|e| GenError(format!("generation {id} is incomplete: {}: {e}", s.path)))?;
+        if FileType::from_raw_mode(md.st_mode) != FileType::RegularFile {
             return gerr(format!("generation {id} is corrupt: {} is not a regular file", s.path));
         }
-        if md.len() != s.size {
-            return gerr(format!("generation {id} is corrupt: {} has size {}, its manifest records {}", s.path, md.len(), s.size));
+        let size = u64::try_from(md.st_size).unwrap_or(0);
+        if size != s.size {
+            return gerr(format!("generation {id} is corrupt: {} has size {}, its manifest records {}", s.path, size, s.size));
         }
-        if (md.mtime(), md.mtime_nsec()) > manifest_mtime {
+        if (md.st_mtime, md.st_mtime_nsec) > manifest_mtime {
             out.warnings.push(format!("{} was modified after the manifest was written", s.path));
         }
-        if md.mode() & 0o022 != 0 {
-            out.warnings.push(format!("{} is writable by group or others (mode {:04o})", s.path, md.mode() & 0o7777));
+        if md.st_mode & 0o022 != 0 {
+            out.warnings.push(format!("{} is writable by group or others (mode {:04o})", s.path, md.st_mode & 0o7777));
         }
         out.source_bytes += s.size;
     }
@@ -352,20 +378,19 @@ pub fn check_metadata(paths: &Paths, id: &str) -> Result<MetadataCheck, GenError
 }
 
 /// Whether a signature compile or activation holds `locks/signatures.lock` now, from the
-/// kernel's lock table (`/proc/locks`): passive, no lock is taken (taking one, even shared,
+/// kernel's lock table ([`crate::platform::lock_table`]): passive, no lock is taken (taking one, even shared,
 /// could make a concurrent compile fail). `Ok(false)` when the lock file does not exist.
 pub fn compile_lock_held(paths: &Paths) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let md = match std::fs::symlink_metadata(paths.locks.join("signatures.lock")) {
-        Ok(m) => m,
+    let md = match crate::platform::open_path_nofollow(&paths.locks.join("signatures.lock")) {
+        Ok((_, st)) => st,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     // glibc's encoding of dev_t.
-    let dev = md.dev();
+    let dev = md.st_dev;
     let (major, minor) = (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff), (dev & 0xff) | ((dev >> 12) & !0xff));
-    let table = std::fs::read_to_string("/proc/locks")?;
-    Ok(table.lines().any(|l| l.split_whitespace().any(|t| lock_entry_is(t, major, minor, md.ino()))))
+    let table = crate::platform::lock_table()?;
+    Ok(table.lines().any(|l| l.split_whitespace().any(|t| lock_entry_is(t, major, minor, md.st_ino))))
 }
 
 /// `MAJOR:MINOR:INODE` of a `/proc/locks` line (major and minor in hex).
@@ -487,54 +512,43 @@ fn own_rule_files(paths: &Paths) -> std::collections::BTreeSet<String> {
     out
 }
 
+/// Copy `src` into the compiler's own staging file `dst` and return the size and digest of
+/// the bytes copied. `src` is opened once (no symlink followed, regular file checked on
+/// the descriptor) and hashed in the same pass that copies it, so the digest compared with
+/// `expect` and recorded in the manifest is that of exactly what was staged: a file
+/// replaced at `src` after the open is never read. On a mismatch the caller removes the
+/// staging directory.
 fn copy_verified(src: &Path, dst: &Path, expect: Option<(u64, &str)>) -> Result<(u64, String), GenError> {
     if let Some(parent) = dst.parent() {
         ensure_dir(parent)?;
     }
-    if let Some((size, sha)) = expect {
-        let (s0, h0) = sha256_file(src).map_err(io(src))?;
-        if s0 != size || h0 != sha {
-            return gerr(format!("{}: does not match its handoff manifest digest", src.display()));
-        }
-    }
+    let mut inp = crate::platform::open_regular(src, true).map_err(io(src))?;
+    fault_point("compile_source_opened");
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o640).open(dst).map_err(io(dst))?;
-    let mut inp = std::fs::File::open(src).map_err(io(src))?;
-    std::io::copy(&mut inp, &mut out).map_err(io(dst))?;
+    let (size, sha) = feeds::copy_hashed(&mut inp, &mut out).map_err(io(src))?;
     out.sync_all().map_err(io(dst))?;
-    let (size, sha) = sha256_file(dst).map_err(io(dst))?;
-    if let Some((s1, h1)) = expect
-        && (s1 != size || h1 != sha)
+    if let Some((s0, h0)) = expect
+        && (s0 != size || h0 != sha)
     {
-        return gerr(format!("{}: changed while being copied into staging", src.display()));
+        return gerr(format!("{}: does not match its recorded digest", src.display()));
     }
     Ok((size, sha))
 }
 
-fn dir_size(p: &Path) -> u64 {
-    let mut n = 0;
-    if let Ok(rd) = std::fs::read_dir(p) {
-        for e in rd.flatten() {
-            let path = e.path();
-            match e.metadata() {
-                Ok(m) if m.is_dir() => n += dir_size(&path),
-                Ok(m) => n += m.len(),
-                Err(_) => {}
-            }
-        }
-    }
-    n
-}
-
 /// Generations and staging are read-only (directories 0550, files 0440), changed on
-/// descriptors without following any symlink.
-fn make_readonly(p: &Path) {
-    crate::platform::set_tree_mode(p, 0o550, Some(0o440));
+/// descriptors without following any symlink, below the managed directory `base` and only
+/// on what the compiler's own user created (anything else is refused and left unchanged).
+fn make_readonly(base: &crate::platform::AppDir, name: &str) -> Result<(), GenError> {
+    crate::platform::set_tree_mode(base, std::ffi::OsStr::new(name), 0o550, Some(0o440)).map_err(|e| GenError(e.to_string()))
 }
 
-fn remove_tree(p: &Path) {
-    // Generations/staging are made read-only; restore write permission before removal.
-    crate::platform::set_tree_mode(p, 0o750, None);
-    let _ = std::fs::remove_dir_all(p);
+/// Remove the tree `name` of the managed directory `base`. Generations/staging are made
+/// read-only; write permission is restored first, under the same rules as [`make_readonly`].
+/// A tree with an entry the compiler did not create is refused and left in place.
+fn remove_tree(base: &crate::platform::AppDir, name: &std::ffi::OsStr) -> Result<(), GenError> {
+    crate::platform::set_tree_mode(base, name, 0o750, None).map_err(|e| GenError(format!("refusing to remove it: {e}")))?;
+    let _ = std::fs::remove_dir_all(base.path().join(name));
+    Ok(())
 }
 
 /// What the rules of the eligible providers need before a scan.
@@ -545,10 +559,12 @@ enum Need {
     Compile,
 }
 
-/// Compares the snapshots of the eligible providers with the active generation. Administrator
-/// rules (`rules.d`) are not compared. Nothing is needed when no eligible provider has a
-/// snapshot, or when the administrator activated another generation (rollback, activate)
-/// although one with these snapshots exists.
+/// Compares the snapshots of the eligible providers, and the program version that compiled it,
+/// with the active generation: another version may execute other rules, so the recorded counts
+/// would contradict a scan. Administrator rules (`rules.d`) are not compared: only an explicit
+/// compile puts an edit there into effect. Nothing is needed
+/// when no eligible provider has a snapshot, or when the administrator activated the current
+/// generation (rollback, activate) and one with these snapshots exists.
 fn need(paths: &Paths, reg: &Registry, now: &str) -> Result<Need, GenError> {
     let mut want = std::collections::BTreeSet::new();
     for st in reg.status(paths, &now[..10.min(now.len())]).iter().filter(|s| s.eligible) {
@@ -563,12 +579,13 @@ fn need(paths: &Paths, reg: &Registry, now: &str) -> Result<Need, GenError> {
         let have = read_manifest(paths, id)?.sources.into_iter().filter_map(|s| Some((s.provider, s.snapshot?))).collect();
         Ok(want == have)
     };
-    let newest = || -> Result<Option<String>, GenError> { Ok(list(paths)?.into_iter().rev().find(|id| has(id).unwrap_or(false))) };
+    let ours = |id: &str| -> Result<bool, GenError> { Ok(read_manifest(paths, id)?.by_this_program()) };
+    let any = || -> Result<bool, GenError> { Ok(list(paths)?.iter().any(|id| has(id).unwrap_or(false))) };
     Ok(match current(paths)? {
-        Some(cur) if has(&cur)? => Need::Nothing,
-        Some(cur) if chosen(paths).as_deref() == Some(cur.as_str()) && newest()?.is_some() => Need::Nothing,
+        Some(cur) if has(&cur)? && ours(&cur)? => Need::Nothing,
+        Some(cur) if chosen(paths).as_deref() == Some(cur.as_str()) && any()? => Need::Nothing,
         Some(_) => Need::Compile,
-        None => match newest()? {
+        None => match list(paths)?.into_iter().rev().find(|id| has(id).unwrap_or(false) && ours(id).unwrap_or(false)) {
             Some(id) if verify(paths, &id).is_ok() => Need::Activate(id),
             _ => Need::Compile,
         },
@@ -577,7 +594,7 @@ fn need(paths: &Paths, reg: &Registry, now: &str) -> Result<Need, GenError> {
 
 /// Generation that the administrator activated explicitly (activate, rollback), if any.
 fn chosen(paths: &Paths) -> Option<String> {
-    std::fs::read_to_string(choice_file(paths)).ok().map(|s| s.trim().to_string())
+    crate::platform::read_regular_text(&choice_file(paths), true, 4096).ok().map(|s| s.trim().to_string())
 }
 fn choice_file(paths: &Paths) -> PathBuf {
     paths.signatures.join("administrator-choice")
@@ -594,7 +611,8 @@ pub enum Provision {
 const PROVISION_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Make the rules of the eligible providers the active generation, only if that is needed. Waits
-/// for another compile and then looks again, so concurrent first scans all get the rules.
+/// for another compile and then looks again, so concurrent first scans all get the rules. The
+/// administrator's own rules stay as they were last compiled.
 pub fn provision(paths: &Paths, reg: &Registry, now: &str, memory_budget_mib: u64) -> Result<Provision, GenError> {
     let t0 = Instant::now();
     loop {
@@ -603,7 +621,9 @@ pub fn provision(paths: &Paths, reg: &Registry, now: &str, memory_budget_mib: u6
             Need::Activate(id) => {
                 lock(paths).and_then(|_l| activate_locked(paths, &id, memory_budget_mib)).map(|()| Provision::Activated(id))
             }
-            Need::Compile => compile(paths, reg, now, true, memory_budget_mib).map(|o| Provision::Compiled(Box::new(o))),
+            Need::Compile => {
+                compile_with(paths, reg, now, true, memory_budget_mib, OwnRules::Active).map(|o| Provision::Compiled(Box::new(o)))
+            }
         };
         match r {
             Err(e) if e.0 == LOCK_BUSY && t0.elapsed() < PROVISION_WAIT => std::thread::sleep(std::time::Duration::from_millis(200)),
@@ -612,10 +632,13 @@ pub fn provision(paths: &Paths, reg: &Registry, now: &str, memory_budget_mib: u6
     }
 }
 
-/// First use without a package script (portable archive, per-user state): [`provision`], only
-/// when no generation is active. A damaged active generation stays an error.
+/// First use of this program version without a package script (portable archive, per-user state):
+/// [`provision`], only when no generation is active or another program version compiled the
+/// active one. A damaged active generation stays an error of the scan.
 pub fn first_use(paths: &Paths, now: &str, memory_budget_mib: u64) -> Result<Provision, GenError> {
-    if current(paths)?.is_some() {
+    if let Some(cur) = current(paths)?
+        && read_manifest(paths, &cur).map_or(true, |m| m.by_this_program())
+    {
         return Ok(Provision::NotNeeded);
     }
     let reg = Registry::load(paths).map_err(|e| GenError(e.0))?;
@@ -627,24 +650,106 @@ pub struct CompileOutcome {
     pub activated: bool,
     pub coverage: CoverageReport,
     pub timings: LoadTimings,
+    /// The administrator's rules were taken over from the active generation, and `rules.d` holds
+    /// something else: edits that wait for an explicit compile.
+    pub own_rules_not_compiled: bool,
 }
 
+impl CompileOutcome {
+    /// Whose rules were compiled, for a message: the providers and "own rules".
+    pub fn whose(&self) -> String {
+        let ids: std::collections::BTreeSet<&str> = self.manifest.sources.iter().map(|s| s.provider.as_str()).collect();
+        let own = ids.contains(LOCAL).then_some("own rules");
+        ids.iter().copied().filter(|p| *p != LOCAL).chain(own).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Where a compile takes the administrator's own rules from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnRules {
+    /// `rules.d`: the administrator asked for this compile.
+    RulesDir,
+    /// The active generation, as last compiled: this program compiles on its own account and must
+    /// not put an edit into effect that the administrator has not compiled. `rules.d` when no
+    /// generation is active.
+    Active,
+}
+
+/// One own rule file to stage: from `rules.d`, or from a generation with its recorded digest.
+struct OwnRule {
+    src: PathBuf,
+    name: String,
+    format: String,
+    expect: Option<(u64, String)>,
+}
+
+/// Regular files of `rules.d` in a known format, non-recursive (symlinks are not followed).
+fn rules_dir_files(paths: &Paths) -> std::io::Result<Vec<OwnRule>> {
+    let files = crate::platform::regular_entries(&paths.rules_d)?;
+    Ok(files
+        .into_iter()
+        .filter_map(|src| {
+            let format = Format::detect(&src)?.name().into();
+            let name = src.file_name()?.to_string_lossy().into_owned();
+            Some(OwnRule { src, name, format, expect: None })
+        })
+        .collect())
+}
+
+/// The own rules of generation `id`.
+fn compiled_own_rules(paths: &Paths, id: &str) -> Result<Vec<OwnRule>, GenError> {
+    let dir = gens_dir(paths).join(id);
+    let own = read_manifest(paths, id)?.sources.into_iter().filter(|s| s.provider == LOCAL);
+    own.map(|s| {
+        let name = s.path.strip_prefix(&format!("sources/{LOCAL}/")).filter(|n| !n.is_empty() && !n.contains('/'));
+        let name = name.ok_or_else(|| GenError(format!("generation {id}: unexpected path {}", s.path)))?.to_string();
+        Ok(OwnRule { src: dir.join(&s.path), name, format: s.format, expect: Some((s.size, s.sha256)) })
+    })
+    .collect()
+}
+
+/// Whether `rules.d` holds other rules than `compiled`. What cannot be read counts as other.
+fn rules_dir_differs(paths: &Paths, compiled: &[OwnRule]) -> bool {
+    let now = match rules_dir_files(paths) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return true,
+    };
+    now.len() != compiled.len()
+        || now.iter().any(|f| {
+            let was = compiled.iter().find(|c| c.name == f.name).and_then(|c| c.expect.as_ref());
+            was.is_none_or(|was| sha256_file(&f.src).ok().as_ref() != Some(was))
+        })
+}
+
+/// Compile the rules of the eligible providers and of `rules.d`, as the administrator asked.
 pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, memory_budget_mib: u64) -> Result<CompileOutcome, GenError> {
+    compile_with(paths, reg, now, activate_after, memory_budget_mib, OwnRules::RulesDir)
+}
+
+fn compile_with(
+    paths: &Paths,
+    reg: &Registry,
+    now: &str,
+    activate_after: bool,
+    memory_budget_mib: u64,
+    own_rules: OwnRules,
+) -> Result<CompileOutcome, GenError> {
     let _lock = lock(paths)?;
     let t0 = Instant::now();
-    for d in [gens_dir(paths), staging_dir(paths)] {
-        ensure_dir(&d)?;
-    }
+    let gens = app_dir(&gens_dir(paths))?;
+    let staging = app_dir(&staging_dir(paths))?;
     // Crash recovery: remove leftovers of interrupted compiles.
-    if let Ok(rd) = std::fs::read_dir(staging_dir(paths)) {
+    if let Ok(rd) = std::fs::read_dir(staging.path()) {
         for e in rd.flatten() {
-            remove_tree(&e.path());
+            remove_tree(&staging, &e.file_name())?;
         }
     }
     let next = list(paths)?.last().map(|s| s.parse::<u32>().unwrap() + 1).unwrap_or(1);
     let id = format!("{next:06}");
     let stage = staging_dir(paths).join(&id);
     std::fs::create_dir(&stage).map_err(io(&stage))?;
+    let mut own_rules_not_compiled = false;
     let result = (|| {
         let today = &now[..10.min(now.len())];
         let mut gen_sources: Vec<GenSource> = Vec::new();
@@ -681,18 +786,22 @@ pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, m
                 });
             }
         }
-        // Administrator custom rules (provider `local`), non-recursive.
-        if let Ok(rd) = std::fs::read_dir(&paths.rules_d) {
-            let mut files: Vec<PathBuf> =
-                rd.flatten().map(|e| e.path()).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).collect();
-            files.sort();
-            for p in files {
-                let Some(fmt) = Format::detect(&p) else { continue };
-                let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                let rel = format!("sources/{LOCAL}/{name}");
-                let (size, sha256) = copy_verified(&p, &stage.join(&rel), None)?;
-                gen_sources.push(GenSource { provider: LOCAL.into(), snapshot: None, path: rel, format: fmt.name().into(), size, sha256 });
+        // Administrator custom rules (provider `local`). copy_verified checks the file type again
+        // on the descriptor it copies from.
+        let active = if own_rules == OwnRules::Active { current(paths)? } else { None };
+        let own = match active {
+            Some(id) => {
+                let own = compiled_own_rules(paths, &id)?;
+                own_rules_not_compiled = rules_dir_differs(paths, &own);
+                own
             }
+            None => rules_dir_files(paths).unwrap_or_default(),
+        };
+        for f in own {
+            let rel = format!("sources/{LOCAL}/{}", f.name);
+            let expect = f.expect.as_ref().map(|(size, sha)| (*size, sha.as_str()));
+            let (size, sha256) = copy_verified(&f.src, &stage.join(&rel), expect)?;
+            gen_sources.push(GenSource { provider: LOCAL.into(), snapshot: None, path: rel, format: f.format, size, sha256 });
         }
         if gen_sources.is_empty() {
             return gerr("nothing to compile: no eligible provider snapshot and no local rules");
@@ -705,7 +814,17 @@ pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, m
                 Ok(Source { provider: s.provider.clone(), format, path })
             })
             .collect::<Result<_, GenError>>()?;
-        let rs = load_sources(&sources, Vec::new(), &global).map_err(|e| GenError(e.0))?;
+        // Parse the staged copies verified against the digests just recorded, in the same
+        // read that parses them: the manifest can only describe what was compiled.
+        let expect: Vec<Option<Expected>> = gen_sources.iter().map(|s| Some(Expected { size: s.size, sha256: s.sha256.clone() })).collect();
+        fault_point("compile_before_parse");
+        let rs = load_sources_verified(&sources, &expect, Vec::new(), &global).map_err(|e| match e {
+            VerifiedLoadError::Mismatch(i) => GenError(format!(
+                "staged copy of {} changed before it was compiled; generation not published",
+                gen_sources.get(i).map(|s| s.path.as_str()).unwrap_or("a source")
+            )),
+            VerifiedLoadError::Load(e) => GenError(e.0),
+        })?;
         let not_executable: Vec<String> =
             gen_sources.iter().zip(&sources).filter(|(_, src)| !src.format.needed_at_scan()).map(|(g, _)| g.path.clone()).collect();
         if !rs.coverage.reconciled {
@@ -739,7 +858,7 @@ pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, m
             load_peak_rss_bytes: crate::platform::peak_rss_bytes().unwrap_or(0),
             scan_load: Some(ScanLoad { version: SCAN_LOAD_VERSION, not_executable }),
         };
-        m.compiled_size_bytes = dir_size(&stage);
+        m.compiled_size_bytes = crate::platform::tree_size(&stage);
         let mp = stage.join("manifest.json");
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o640).open(&mp).map_err(io(&mp))?;
         f.write_all(serde_json::to_string_pretty(&m).unwrap().as_bytes()).and_then(|_| f.sync_all()).map_err(io(&mp))?;
@@ -751,13 +870,13 @@ pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, m
         fsync_dir(&gens_dir(paths))?;
         // Read-only only after publication: moving a directory to another parent needs
         // write permission on the directory itself. Integrity rests on the digests.
-        make_readonly(&dst);
+        make_readonly(&gens, &id)?;
         Ok((m, rs))
     })();
     let (manifest, rs) = match result {
         Ok(x) => x,
         Err(e) => {
-            remove_tree(&stage);
+            let _ = remove_tree(&staging, std::ffi::OsStr::new(&id));
             return Err(e);
         }
     };
@@ -769,7 +888,7 @@ pub fn compile(paths: &Paths, reg: &Registry, now: &str, activate_after: bool, m
         let _ = std::fs::remove_file(choice_file(paths));
         activated = true;
     }
-    Ok(CompileOutcome { manifest, activated, coverage: rs.coverage, timings: rs.timings })
+    Ok(CompileOutcome { manifest, activated, coverage: rs.coverage, timings: rs.timings, own_rules_not_compiled })
 }
 
 /// Activate (or pin/roll back to) an existing generation after full verification.
@@ -807,7 +926,14 @@ pub fn read_manifest(paths: &Paths, id: &str) -> Result<GenManifest, GenError> {
         return gerr(format!("invalid generation id '{id}'"));
     }
     let mp = gens_dir(paths).join(id).join("manifest.json");
-    serde_json::from_slice(&std::fs::read(&mp).map_err(io(&mp))?).map_err(io(&mp))
+    parse_manifest(&mp)
+}
+
+/// Upper bound of a generation manifest: it lists sources and counts, not rules.
+const MANIFEST_MAX: u64 = 64 << 20;
+
+fn parse_manifest(mp: &Path) -> Result<GenManifest, GenError> {
+    serde_json::from_slice(&crate::platform::read_regular(mp, true, MANIFEST_MAX).map_err(io(mp))?).map_err(io(mp))
 }
 
 #[derive(Debug, Serialize)]
@@ -815,6 +941,8 @@ pub struct HistoryEntry {
     pub id: String,
     pub active: bool,
     pub created_at: String,
+    /// Program version that compiled the generation and counted its rules.
+    pub engine_version: String,
     pub sources: usize,
     pub rules_active: u64,
     pub providers: Vec<String>,
@@ -838,6 +966,7 @@ pub fn history(paths: &Paths) -> Result<Vec<HistoryEntry>, GenError> {
                     id,
                     active,
                     created_at: m.created_at,
+                    engine_version: m.engine_version,
                     sources: m.sources.len(),
                     rules_active: bp.values().map(|g| g.get("rules_active").and_then(|x| x.as_u64()).unwrap_or(0)).sum(),
                     providers: bp.keys().cloned().collect(),
@@ -852,6 +981,7 @@ pub fn history(paths: &Paths) -> Result<Vec<HistoryEntry>, GenError> {
                 id,
                 active,
                 created_at: String::new(),
+                engine_version: String::new(),
                 sources: 0,
                 rules_active: 0,
                 providers: vec![],

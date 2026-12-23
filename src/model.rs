@@ -15,12 +15,15 @@
 //
 // Assisted-by: Claude Code (Anthropic) — result-model implementation and combination-matrix tests
 // Assisted-by: Claude Code (Anthropic) — fixed incomplete-reason set
+// Assisted-by: Claude Code (Anthropic) — details of a detected file and rule metadata
 // =============================================================================
 //! Canonical per-file result model (HLD §5.2, PREFLIGHT Annex A / ADR-014).
 //!
 //! Detection (`Verdict`), completeness (`Coverage`) and what happened to the
 //! file (`Disposition`) are independent fields. `NO_MATCH` is only ever paired
 //! with `COMPLETE`.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +66,25 @@ pub enum Engine {
     Yara,
 }
 
+/// The normalised view of a file in which a rule matched; the rule was written for that view,
+/// and the matched text need not occur in the file byte for byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentView {
+    NormalizedText,
+    NormalizedHtml,
+}
+
+impl ContentView {
+    /// For people.
+    pub fn label(self) -> &'static str {
+        match self {
+            ContentView::NormalizedText => "normalized text",
+            ContentView::NormalizedHtml => "normalized html",
+        }
+    }
+}
+
 /// Why coverage is not complete, or why a file was skipped / failed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +105,9 @@ pub enum Reason {
     /// sparse-file hole budget (based on the data actually read, never the declared size).
     SparseHoleBudget,
     YaraError(String),
+    /// The scan was stopped, or its deadline passed, while the content rules ran on this file: not
+    /// all of them were applied.
+    ContentIncomplete,
     /// A container format (compressed stream or archive, named by its magic bytes) whose
     /// members were not unpacked; only the outer bytes were inspected. Alone it gives
     /// coverage NOT_UNPACKED, never PARTIAL, and never makes the scan INCOMPLETE.
@@ -94,14 +119,17 @@ pub enum Reason {
     /// A rule file of this installation, recognised by its exact content (SHA-256), that its own
     /// rules match. A changed copy is an ordinary file.
     OwnRuleFile,
+    /// A pseudo filesystem (named by its type, e.g. `proc`) met below a root: kernel
+    /// interfaces, not stored files. Never entered, also when mounts are crossed.
+    PseudoFilesystem(String),
 }
 
 impl Reason {
     /// A policy exclusion: the object lies outside what the scan policy examines (symlinks
     /// are never followed below a root, only regular files are read, other mounts are not
-    /// crossed unless requested). Counted and listed, never a failure.
+    /// crossed unless requested, pseudo filesystems never). Counted and listed, never a failure.
     pub fn is_policy_exclusion(&self) -> bool {
-        matches!(self, Reason::Symlink | Reason::NotRegularFile(_) | Reason::OtherMount | Reason::OwnRuleFile)
+        matches!(self, Reason::Symlink | Reason::NotRegularFile(_) | Reason::OtherMount | Reason::PseudoFilesystem(_) | Reason::OwnRuleFile)
     }
 
     /// Whether this reason makes a scanned file PARTIAL (and the scan result INCOMPLETE when
@@ -133,9 +161,13 @@ impl Reason {
             Reason::HashIncomplete => Some("hash_incomplete"),
             Reason::SparseHoleBudget => Some("sparse_hole_budget"),
             Reason::YaraError(_) => Some("yara_error"),
-            Reason::ContainerNotUnpacked(_) | Reason::Symlink | Reason::NotRegularFile(_) | Reason::OtherMount | Reason::OwnRuleFile => {
-                None
-            }
+            Reason::ContentIncomplete => Some("content_incomplete"),
+            Reason::ContainerNotUnpacked(_)
+            | Reason::Symlink
+            | Reason::NotRegularFile(_)
+            | Reason::OtherMount
+            | Reason::PseudoFilesystem(_)
+            | Reason::OwnRuleFile => None,
         }
     }
 }
@@ -152,6 +184,7 @@ pub const INCOMPLETE_REASONS: &[&str] = &[
     "hash_incomplete",
     "sparse_hole_budget",
     "yara_error",
+    "content_incomplete",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,6 +198,36 @@ pub struct Finding {
     /// Author named by the rule itself (YARA metadata); some rule licences require it in every match message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// Severity, confidence and score exactly as the rule itself declares them (the keys of
+    /// [`RULE_METADATA_KEYS`]); empty when it declares none. Never derived or translated.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rule_metadata: BTreeMap<String, String>,
+    /// Set if the rule matched a normalised view and not the bytes of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_view: Option<ContentView>,
+}
+
+/// Metadata keys of a rule that are reported with its finding.
+pub const RULE_METADATA_KEYS: &[&str] = &["confidence", "score", "severity"];
+
+/// What an administrator needs to know about a detected file. Only detected files have it: the
+/// digests of other files are never reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileDetails {
+    pub owner: Owner,
+    /// Modification time (UTC, RFC 3339); null when it cannot be represented.
+    pub modified_at: Option<String>,
+    /// SHA-256 of the whole file; null when it was not computed (a file over the body limit
+    /// that no SHA-256 rule needed, or a cached result without a stored digest).
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    pub uid: u32,
+    pub gid: u32,
+    /// Name in the local user database of this host; null when the uid is not in it.
+    pub user: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,6 +235,10 @@ pub struct FileResult {
     pub path: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub path_lossy: bool,
+    /// The exact bytes of a path that is not valid UTF-8, so that two paths with the same lossy
+    /// text stay distinguishable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_hex: Option<String>,
     pub size: u64,
     pub disposition: Disposition,
     pub verdict: Verdict,
@@ -180,6 +247,9 @@ pub struct FileResult {
     pub reasons: Vec<Reason>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
+    /// Present for detected files only (fields `owner`, `modified_at`, `sha256` of the file).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<FileDetails>>,
     #[serde(skip)]
     pub bytes_read: u64,
     /// Bytes each engine actually inspected (metrics only, ADR-039).
@@ -194,6 +264,10 @@ pub struct FileResult {
     /// Raw path bytes (cache key; also correct for non-UTF-8 names).
     #[serde(skip)]
     pub path_bytes: Vec<u8>,
+    /// Active rules need a normalised view, and it is not known that this scan built one for the
+    /// file. Never set for an empty file: it has no content that such rules could miss.
+    #[serde(skip)]
+    pub view_missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -238,6 +312,15 @@ pub struct Inspected {
     pub hole_zeros: u64,
 }
 
+/// Lower-case hexadecimal.
+pub fn hex(b: &[u8]) -> String {
+    use std::fmt::Write as _;
+    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
+}
+
 impl FileResult {
     /// Build a result and enforce the Annex A combination rules.
     /// (Single constructor on purpose: every result goes through the same invariant check.)
@@ -280,18 +363,27 @@ impl FileResult {
         FileResult {
             path,
             path_lossy,
+            path_hex: None,
             size,
             disposition,
             verdict,
             coverage,
             reasons,
             findings,
+            details: None,
             bytes_read,
             inspected: Inspected::default(),
             cache: CacheUse::None,
             cache_put: None,
             path_bytes: Vec::new(),
+            view_missing: false,
         }
+    }
+
+    /// Attach the exact path.
+    pub fn set_path(&mut self, bytes: &[u8]) {
+        self.path_bytes = bytes.to_vec();
+        self.path_hex = self.path_lossy.then(|| hex(bytes));
     }
 
     /// True if this file counts against completeness (exit code 2 when nothing detected).

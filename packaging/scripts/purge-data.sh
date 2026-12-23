@@ -25,9 +25,9 @@
 #   imvscan-purge-data --apply --confirm DIGEST [--config] [--root DIR]
 #        root only; refuses while imvscan runs or when anything changed since the plan
 #
-# --config also deletes /etc/imvscan (administrator configuration and secrets): RPM has no
-# purge phase, so this is the documented explicit purge for RPM. Run it BEFORE removing the
-# package. Interim helper until the product command `imvscan purge-data` exists.
+# --config also deletes /etc/imvscan with imvscan.toml, conf.d and secrets: no package removes the
+# configuration that you wrote, and RPM has no purge phase, so this is the documented explicit
+# purge for RPM. Run it BEFORE removing the package. Interim helper until the product command `imvscan purge-data` exists.
 # shellcheck disable=SC2154  # IMV_* variables are generated in front of this file
 set -eu
 LC_ALL=C

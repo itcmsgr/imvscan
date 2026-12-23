@@ -1,19 +1,19 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Packages
 
-**Status:** PREVIEW, experimental. Builds are release candidates named `<version>~rc<N>`, and their
-descriptions say that they are not for production use. Nothing here publishes, signs or tags.
+**Status:** PREVIEW, experimental. Builds are release candidates named `<version>~rc<N>`, except the final build
+below, and their descriptions say that they are not for production use. Nothing here publishes, signs or tags.
 
 ## One manifest
 
 `packaging/manifest.toml` is the single source of truth: every installed path with its kind,
-class, mode, owner, conffile flag, targets and purge rule. `packaging/pkgtool.py` generates
+class, mode, owner, targets and purge rule. `packaging/pkgtool.py` generates
 from it, for each target:
 
 | Output | How |
 |---|---|
-| DEB | staged tree + `DEBIAN/{control,conffiles,md5sums,preinst,postinst,prerm,postrm}`, `dpkg-deb --root-owner-group` |
-| RPM | generated spec (`%attr`, `%dir`, `%config(noreplace)`, `%license`, scriptlets) built by the distribution `rpmbuild` from the same staged tree (`packaging/rpm-build.sh`, EL container or EL lab VM) |
+| DEB | staged tree + `DEBIAN/{control,md5sums,preinst,postinst,prerm,postrm}`, `dpkg-deb --root-owner-group` |
+| RPM | generated spec (`%attr`, `%dir`, `%license`, scriptlets) built by the distribution `rpmbuild` from the same staged tree (`packaging/rpm-build.sh`, EL container or EL lab VM) |
 | Portable | `imvscan-<version>-x86_64-linux-musl.tar.gz`: the static musl binary in the same layout below one directory, `README.portable.md` |
 | Scripts | maintainer scripts and RPM scriptlets from one function library (`scripts/pkg-lifecycle.sh`) plus generated variables: no path or mode literal of their own |
 | Helper | `/usr/libexec/imvscan/imvscan-purge-data` (`scripts/purge-data.sh`) |
@@ -21,7 +21,9 @@ from it, for each target:
 
 `make packaging-check` validates the manifest (no world-writable or set-uid entry, restrictive
 `secrets.d`, state never deleted by a package operation, unique absolute paths, sources present)
-and proves each rule rejects a mutated manifest.
+and proves each rule rejects a mutated manifest. It also requires (rule M18) that every bundled rule source has its licence
+in the DEB copyright file and in the RPM License tag. Both are generated from the records of the source: `bundle.toml`, `LICENSE` and
+its provider definition in `data/feeds`.
 
 ## Build
 
@@ -39,6 +41,52 @@ version, package version, commit, tree identity (`scripts/ci/tree-id.sh`), build
 time), sorted archives, numeric root owners, `gzip -n`; `packaging/tests/repro.sh` builds one
 commit twice in different directories and compares every artifact byte for byte.
 
+## Final build
+
+The packaging workflow builds candidates, unless it is started by hand with `final=true`:
+
+```sh
+gh workflow run packaging.yml --ref main -f final=true
+gh run list --workflow packaging.yml --event workflow_dispatch --limit 1    # the run number
+gh run watch RUN --exit-status
+gh run download RUN --name release-files --dir release-files
+packaging/release-files.py check release-files
+```
+
+It builds `<version>` with `build.sh --final`, builds the RPM from the same input, and runs every test of the workflow on
+these files. Only when all jobs passed does the last job run `release-files.py collect`: it takes exactly the release files
+from the tested artifact, compares each with the list that the tests used, refuses a candidate, an unclean tree or another
+commit, and writes `MANIFEST.json` and `SHA256SUMS` over all of them. The artifact `release-files` stays for 30 days. The
+workflow has no write permission: it creates no tag and no release. The owner publishes the files of this artifact, unchanged.
+
+## Download names
+
+A release carries each package twice: under its versioned name and, byte for byte the same, under a fixed name.
+The path `releases/latest/download/` of the repository, followed by such a name, therefore always gives the package of the
+latest release, and no user has to search for a file. `downloads.tsv` is the one list of these names.
+
+| Step | What it does |
+|---|---|
+| `sums.sh DIR` | Copies the built files to their fixed names, writes `SHA256SUMS` over both names and checks the result. Nothing is built again |
+| `downloads.sh check --complete DIR` | Fails when a copy is missing, differs from its versioned file or is not in `SHA256SUMS`. Part of `static.sh` and of the RPM job |
+| `make docs-check` | Every download link in the documents is a name from this list, and the rows of the README marked as tested equal the lifecycle matrix |
+| `make published-check VERSION=X.Y.Z DIGEST=SHA256` | After publication, by hand: downloads the fixed names without credentials and compares them with the `SHA256SUMS` that the owner approved |
+
+The digest of `SHA256SUMS` stands for every file of the release, so the owner approves one value. Upload all files that it
+lists, `SHA256SUMS` itself, and nothing that was built later. The links work only for a release that is not marked as a
+pre-release. Release 0.1.0 had a second list, `SHA256SUMS-latest`, because its `SHA256SUMS` was written before the
+fixed names existed. Later releases do not need it.
+
+## Installer
+
+`install.sh` is copied unchanged into every release directory and listed in SHA256SUMS. It checks the system and
+the package, installs the packages recorded for the role `installer` in `prereqs.tsv` that are missing, installs
+the DEB or RPM with apt-get, dnf or zypper, and tests the installed program. `--check` changes nothing. It works
+from local files, adds no repository or key and enables nothing. Operator guide:
+`docs/operations/INSTALLATION.md`. The rows in the script and in `prereqs.tsv` must be equal
+(`make packaging-check`). RPM packages are not signed, so zypper runs with `--allow-unsigned-rpm`, after the
+checksum of the package was verified.
+
 ## Install semantics
 
 * Pre-install: kernel 5.14 and glibc 2.34 floors (portable: kernel only); schema guard (a
@@ -52,10 +100,19 @@ commit twice in different directories and compares every artifact byte for byte.
   `report health`, `doctor`, `status` and the metrics show it as pending (refused) or failed. A failed
   migration is also recorded in `state.sqlite.migration.json`; a refusal is not.
 * Nothing is enabled, started or scheduled; no units, timers, cron files or provider data ship.
-* Remove keeps `/etc/imvscan` and `/var/lib/imvscan`. On RPM an edited `imvscan.toml` is saved as
-  `imvscan.toml.rpmsave` (RPM semantics); prefer `conf.d/*.toml`, which no package operation
-  touches.
-* Purge: `dpkg --purge` removes the conffile and empty administrator directories and **keeps
+* No package ships a file below `/etc` (manifest rule M11), so there is no dpkg conffile and no
+  RPM `%config` file. The template is `/usr/share/imvscan/examples/imvscan.toml`; `imvscan.toml` and
+  `conf.d/*.toml` belong to the administrator.
+* Upgrade from 0.1.0, which shipped `imvscan.toml`: the file stays as it is, edited or not, and
+  nothing asks. dpkg keeps it as an obsolete conffile. rpm would delete it or rename it to
+  `.rpmsave` together with the old package, so `%pre` gives the file a second name (hard link) and
+  `%posttrans` puts it back. A transaction killed between the two leaves only the second name: the program
+  then warns in every command that reads the configuration, `doctor` shows a warning, and `install.sh` or a
+  reinstallation puts the file back. `%ghost` is not used: rpm deletes a ghost file when the package is
+  removed.
+* Remove keeps `/etc/imvscan` and `/var/lib/imvscan`.
+* Purge: `dpkg --purge` removes `imvscan.toml` if dpkg still has it on record from version 0.1.0 (also one that the
+  administrator wrote later at that path) and empty administrator directories, and **keeps
   operational data** (approved rule: a package purge keeps data). Data is deleted only by the
   explicit two-step helper, run before removing the package (also the documented RPM purge):
 
@@ -96,9 +153,7 @@ exactly its row, and every container job starts with a checkout-prerequisite ste
 `actions/checkout` on minimal images) that `make workflow-check` compares with the record (W5, W6).
 A role without a record for its package manager fails closed; `-` records that the base image is
 enough. The package's own runtime dependencies are never listed or preinstalled: they come from the
-package metadata (Depends/Requires). Note: lifecycle.sh installs with dpkg and rpm, which check but do
-not resolve dependencies; an install through apt, dnf or zypper is not yet a lifecycle case (open,
-from the NFTBan review).
+package metadata (Depends/Requires).
 Minimized images (`ubuntu:24.04`) are restored to normal dpkg behaviour by `ci-setup.sh lifecycle`;
 `lifecycle.sh` refuses to run (PRECONDITION) while a dpkg `path-exclude` is active.
 

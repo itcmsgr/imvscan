@@ -20,19 +20,18 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use md5::{Digest, Md5};
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Dir(PathBuf);
+struct Dir(PrivateDir);
 impl Dir {
     fn new(tag: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("imvscan-ex-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = PrivateDir::new(tag);
         Dir(d)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -42,12 +41,6 @@ impl Dir {
         let p = self.p(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, data).unwrap();
-    }
-}
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

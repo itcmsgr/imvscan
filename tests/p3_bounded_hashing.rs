@@ -25,7 +25,6 @@ use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use imvscan::engine::{ScanOptions, scan};
@@ -35,16 +34,16 @@ use imvscan::model::{Coverage, FileResult, Reason, Verdict};
 use imvscan::platform::CancelToken;
 use serde_json::Value;
 
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
+
 const ALL: HashWant = HashWant { md5: true, sha1: true, sha256: true };
 
-static N: AtomicU32 = AtomicU32::new(0);
-
-struct Fx(PathBuf);
+struct Fx(PrivateDir);
 impl Fx {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-hash-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Fx(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -67,12 +66,6 @@ impl Fx {
         }
         f.sync_all().unwrap();
         p
-    }
-}
-impl Drop for Fx {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -296,6 +289,33 @@ fn interrupted_or_deadline_hit_hash_is_hash_incomplete_never_clean() {
     assert!(res.iter().all(|r| r.verdict != Verdict::NoMatch), "{res:?}");
     let res = scan(&[fx.p("tree")], &rs, &ScanOptions { hash_budget: Some(Duration::from_secs(600)), ..Default::default() });
     assert_eq!((res[0].verdict, res[0].coverage), (Verdict::Detected, Coverage::Complete));
+}
+
+/// A deadline stops hashes, never the traversal: every file is still accounted for, a file
+/// whose hash rules were not evaluated is PARTIAL, and the scan is INCOMPLETE, never clean.
+#[test]
+fn an_expired_deadline_leaves_no_file_out_and_never_gives_a_clean_result() {
+    use imvscan::reporting::{EXIT_COMPLETE_NO_MATCH, EXIT_INCOMPLETE, counts, exit_code, scope_coverage};
+    let fx = Fx::new("deadline");
+    // More files than the work queue holds, so an early stop could not go unnoticed. The one
+    // hash rule wants files of 100 bytes only.
+    for i in 0..400u32 {
+        fx.w(&format!("tree/d{}/f{i:03}", i % 7), &data(if i % 2 == 0 { 100 } else { 50 }, i));
+    }
+    fx.w("rules/sized.hdb", b"00000000000000000000000000000000:100:Test.Sized\n");
+    let rs = imvscan::signatures::load_dir(&fx.p("rules")).unwrap();
+    let run = |deadline| {
+        let files = scan(&[fx.p("tree")], &rs, &ScanOptions { deadline, ..Default::default() });
+        assert_eq!(files.len(), 400, "every file has a result");
+        let c = counts(&files);
+        (exit_code(&c, false, false), c, scope_coverage(&files, false).failed)
+    };
+    let (code, c, failed) = run(Some(Instant::now()));
+    assert_eq!(code, (EXIT_INCOMPLETE, "INCOMPLETE"));
+    assert_eq!((c.files_scanned, c.files_incomplete, failed), (400, 200, 0));
+    assert_eq!(c.incomplete_by_reason["hash_incomplete"], 200);
+    let (code, c, _) = run(None);
+    assert_eq!((code, c.files_incomplete), ((EXIT_COMPLETE_NO_MATCH, "COMPLETE_NO_MATCH"), 0));
 }
 
 /// SEC-006 kept: a file that shrinks or grows while it is hashed is flagged, never clean.

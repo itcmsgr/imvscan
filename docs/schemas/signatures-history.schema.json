@@ -20,6 +20,9 @@
           "created_at": {
             "type": "string"
           },
+          "engine_version": {
+            "type": "string"
+          },
           "sources": {
             "type": "integer",
             "minimum": 0
@@ -62,6 +65,7 @@
           "id",
           "active",
           "created_at",
+          "engine_version",
           "sources",
           "rules_active",
           "providers",

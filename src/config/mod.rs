@@ -34,6 +34,10 @@ use crate::platform::paths::Paths;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
+/// Second name that an RPM upgrade from 0.1.0 gives the administrator's file until its last step
+/// (IMV_CONFIG_KEEP in packaging/pkgtool.py; `make packaging-check` compares the two).
+pub const KEPT_BY_UPGRADE: &str = ".imvscan.toml.kept-by-upgrade";
+
 /// Effective configuration (all values present).
 #[derive(Debug, Clone, Serialize)]
 pub struct Config {
@@ -229,6 +233,20 @@ pub struct Loaded {
     pub files: Vec<String>,
     /// Ignored fragments (editor backups, package-manager leftovers) — reported, never silent.
     pub notices: Vec<String>,
+    /// The administrator's settings are not in effect: more than a notice.
+    pub warnings: Vec<String>,
+}
+
+/// The file kept by an interrupted package upgrade, when the administrator's file is missing.
+fn kept_by_upgrade(config_file: &Path) -> Option<String> {
+    let kept = config_file.with_file_name(KEPT_BY_UPGRADE);
+    let missing = std::fs::symlink_metadata(config_file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    (missing && std::fs::symlink_metadata(&kept).is_ok()).then(|| {
+        let (k, c) = (kept.display(), config_file.display());
+        format!(
+            "{c} is missing, so its settings are NOT in effect: an interrupted package upgrade left your configuration in {k}. Restore it with: mv -n {k} {c}"
+        )
+    })
 }
 
 fn is_backup(name: &str) -> bool {
@@ -298,7 +316,8 @@ impl Loaded {
     }
 
     fn apply_file(&mut self, p: &Path) -> Result<(), ConfigError> {
-        let s = match std::fs::read_to_string(p) {
+        // A configuration file may be a link to one kept elsewhere.
+        let s = match crate::platform::read_regular_text(p, false, 1 << 20) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(ConfigError(format!("{}: {e}", p.display()))),
@@ -327,6 +346,7 @@ impl Loaded {
             origin: BTreeMap::new(),
             files: Vec::new(),
             notices: Vec::new(),
+            warnings: Vec::new(),
         };
         let d = serde_json::to_value(&l.config).expect("serialize defaults");
         for (sec, v) in d.as_object().unwrap() {
@@ -339,6 +359,7 @@ impl Loaded {
         };
         l.apply_file(&paths.defaults_file)?;
         l.apply_file(&paths.config_file)?;
+        l.warnings.extend(kept_by_upgrade(&paths.config_file));
         let mut frags: Vec<PathBuf> = match std::fs::read_dir(&paths.conf_d) {
             Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),

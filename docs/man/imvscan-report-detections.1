@@ -1,19 +1,22 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-report-detections 1  "imvscan 0.1.0" "iMVScan Manual"
+.TH imvscan-report-detections 1  "imvscan 0.2.0" "iMVScan Manual"
 .SH NAME
 imvscan\-report\-detections \- Detections of a scan (default: latest)
 .SH SYNOPSIS
-\fBimvscan report detections\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fISCAN_ID\fR] 
+\fBimvscan report detections\fR [\fB\-\-limit\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fISCAN_ID\fR] 
 .SH DESCRIPTION
 Detections of a scan (default: latest)
 .SH OPTIONS
 .TP
-\fB\-\-json\fR
-Output JSON instead of human\-readable text
+\fB\-\-limit\fR \fI<N>\fR [default: 50]
+Show at most N files (0: all). The number left out is stated; JSON always has all
 .TP
 \fB\-\-root\fR \fI<DIR>\fR
 Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
 .TP
 \fB\-\-user\fR
 User mode: XDG directories

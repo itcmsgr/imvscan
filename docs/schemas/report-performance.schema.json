@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-performance:0.5",
+  "$id": "urn:imvscan:schema:report-performance:0.6",
   "title": "imvscan report performance --json output",
   "description": "JSON written to stdout by `imvscan report performance --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.5",
+  "x-imvscan-schema-version": "0.6",
   "type": "object",
   "properties": {
     "scan_id": {

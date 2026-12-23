@@ -1,0 +1,19 @@
+{
+  "provider": "bartblaze-yara",
+  "id": "bundled-20261208-53d575275173-742c1b0a",
+  "imported_at": "2026-12-08T15:28:48Z",
+  "files": [
+    {
+      "name": "Monero_Compromise.yar",
+      "format": "yara",
+      "size": 958,
+      "sha256": "1526162c81ad380fed23b5048871628624ef449290727184d1638bd6b52c7e2b"
+    },
+    {
+      "name": "Webshell_in_image.yar",
+      "format": "yara",
+      "size": 1100,
+      "sha256": "267c6d8b1f4170f2fcfa1e1bf03f6b17f69d5b8af357a77e2ee0ccb92077dcfd"
+    }
+  ]
+}

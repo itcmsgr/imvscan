@@ -1,0 +1,18 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: The one record of the fixed download names and the versioned release file behind each
+# Assisted-by: Claude Code (Anthropic) — download name record
+# =============================================================================
+# A release carries every package twice: under its versioned name and, byte for byte the same, under
+# a fixed name, so that https://github.com/itcmsgr/imvscan/releases/latest/download/NAME always gives
+# the package of the latest release. downloads.sh makes and checks the copies; check-downloads.py
+# compares README.md and a published release with this list. A name in this list is public: people
+# link to it, so it is never renamed or removed.
+# fixed name	versioned name
+imvscan-amd64.deb	imvscan_@VERSION@_amd64.deb
+imvscan-x86_64.rpm	imvscan-@VERSION@-1.x86_64.rpm
+imvscan-linux-x86_64.tar.gz	imvscan-@VERSION@-x86_64-linux-musl.tar.gz

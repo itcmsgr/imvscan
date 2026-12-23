@@ -12,6 +12,7 @@
 # meta:stability="EXPERIMENTAL"
 #
 # Assisted-by: Claude Code (Anthropic) — allowlist entries and justifications from the source inventory
+# Assisted-by: Claude Code (Anthropic) — created-only mode-change justifications
 # =============================================================================
 # Architecture invariant allowlist, read by scripts/ci/project-health.py (`make architecture-check`).
 # Policy: docs/architecture/ARCHITECTURE_INVENTORY.md §6. Every entry names one rule, one path
@@ -47,7 +48,7 @@ justification = "Each worker opens its own read-only connection via state::Db::o
 [[allow]]
 rule = "FSW-001"
 path = "src/platform/mod.rs"
-justification = "write_atomic: temp file (create_new, 0640) + fsync + rename + directory fsync; lock_exclusive: opens/creates a 0640 lock file (metrics/.lock, O_NOFOLLOW) for a short flock, never writes to it; ensure_dir: application directories created component by component (mkdirat relative to a checked descriptor, never through a symlink); set_tree_mode: fchmod on descriptors opened without following"
+justification = "write_atomic: temp file (create_new, 0640) + fsync + rename + directory fsync; lock_exclusive: opens/creates a 0640 lock file (metrics/.lock, O_NOFOLLOW) for a short flock, never writes to it; ensure_dir: application directories created component by component (mkdirat relative to a checked descriptor, never through a symlink); set_tree_mode: fchmod on descriptors opened without following, only below a managed directory and only on entries the process user owns (PERM-001); AppDir::set_mode_if_created: fchmod only of a directory this call created"
 [[allow]]
 rule = "FSW-001"
 path = "src/scanjob.rs"
@@ -60,11 +61,11 @@ justification = "Metrics snapshot (imvscan.prom, snapshot.json) via write_atomic
 rule = "FSW-001"
 path = "src/main.rs"
 match = "write_atomic"
-justification = "`scan --output FILE` via write_atomic (operator-chosen path)"
+justification = "write_report_file, the one writer of a file that the operator names, via write_atomic: `scan --output FILE` and `report html --output FILE`"
 [[allow]]
 rule = "FSW-001"
 path = "src/state/mod.rs"
-justification = "State directory creation through platform::ensure_dir (0700, set with fchmod), database file mode (0600, set at exclusive creation) and atomic creation of a new database (built under a temporary name in the state directory, then linked into place only if absent; a damaged file is never replaced or removed)"
+justification = "State directory creation through platform::ensure_app_dir (0700, set on its descriptor only when this process created it; an existing directory keeps its mode), database file mode (0600, set at exclusive creation) and atomic creation of a new database (built under a temporary name in the state directory, then linked into place only if absent; a damaged file is never replaced or removed)"
 [[allow]]
 rule = "FSW-001"
 path = "src/state/migrate.rs"

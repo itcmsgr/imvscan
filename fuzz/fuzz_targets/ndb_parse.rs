@@ -38,11 +38,13 @@ fuzz_target!(|data: &[u8]| {
         let mut cov = SourceCoverage::new("fuzz", Path::new("fuzz.ndb"), Format::Ndb);
         let mut meta = imvscan::signatures::RuleTable::default();
         let mut keep = |_: usize, _: &[u8], _: &str| true;
-        ndb::parse_ndb(rules, &mut cov, b, &mut meta, &mut keep);
+        let mut all = imvscan::signatures::body::BodyBuilders::default();
+        ndb::parse_ndb(rules, &mut cov, &mut all, &mut meta, &mut keep);
+        *b = all.raw;
     });
     let mut meta = imvscan::signatures::RuleTable::default();
     let mut keep = |_: usize, _: &[u8], _: &str| true;
-    ndb::parse_ndb(rules, &mut cov, &mut imvscan::signatures::body::BodyBuilder::default(), &mut meta, &mut keep);
+    ndb::parse_ndb(rules, &mut cov, &mut imvscan::signatures::body::BodyBuilders::default(), &mut meta, &mut keep);
     assert!(cov.reconciles(), "ndb accounting must reconcile: {cov:?}");
     assert_eq!(prefix.sig_count(), reference.sig_count());
     assert_equivalent(&prefix, &reference, buf);

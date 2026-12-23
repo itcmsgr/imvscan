@@ -23,6 +23,7 @@
 #   portable.sh --artifacts DIR
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$here/lib.sh"
@@ -97,7 +98,7 @@ rc=0; run_to "$W/c2" 60 imv signatures compile || rc=$?
 check_rc "compile a second generation" 0 "$rc"
 mkdir -p "$W/scan"
 echo IMVSCAN-PKGTEST-PORTABLE > "$W/scan/hit"
-rc=0; run_to "$W/s" 60 imv scan "$W/scan" || rc=$?
+rc=0; run_to "$W/s" 60 imv scan --format json "$W/scan" || rc=$?
 check_rc "scan detects the synthetic marker" 1 "$rc"
 rc=0; run_to "$W/rb" 30 imv signatures rollback || rc=$?
 check_rc "rollback" 0 "$rc"
@@ -115,7 +116,7 @@ cp -p "$DBF" "$W/db.save"
 sch=$(od -An -j60 -N4 -tu1 "$DBF" | awk '{print $1*16777216+$2*65536+$3*256+$4}')
 printf '%b' "\\000\\000\\000\\$(printf '%03o' $((sch + 1)))" | dd of="$DBF" bs=1 seek=60 count=4 conv=notrunc 2>/dev/null
 s0=$(sha256sum < "$DBF")
-for c in "db info" "scan $W/scan" "report health" "db migrate"; do
+for c in "db info" "scan --format json $W/scan" "report health" "db migrate"; do
     # shellcheck disable=SC2086  # option string or word list, split on purpose
     { rc=0; run_to "$W/n" 60 imv $c || rc=$?; }
     check "'$c' refuses a newer schema with a clear message (exit $rc)" sh -c "[ $rc -eq 3 ] && grep -a -q 'newer' '$W/n'"

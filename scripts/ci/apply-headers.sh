@@ -24,6 +24,7 @@
 #   scripts/ci/apply-headers.sh --check PATH...   report what would change, exit 1 if anything would
 # There is deliberately no whole-tree default: name what you mean to change.
 set -eu
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
 exec python3 -I "$here/headers.py" apply "$@"

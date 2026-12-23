@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-feeds:0.5",
+  "$id": "urn:imvscan:schema:report-feeds:0.6",
   "title": "imvscan report feeds --json output",
   "description": "JSON written to stdout by `imvscan report feeds --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.5",
+  "x-imvscan-schema-version": "0.6",
   "type": "object",
   "properties": {
     "generation": {
@@ -14,6 +14,12 @@
     },
     "engine_version": {
       "type": "string"
+    },
+    "program_version": {
+      "type": "string"
+    },
+    "compiled_by_this_version": {
+      "type": "boolean"
     },
     "by_provider": {
       "anyOf": [
@@ -104,6 +110,8 @@
     "generation",
     "created_at",
     "engine_version",
+    "program_version",
+    "compiled_by_this_version",
     "by_provider",
     "exclusions",
     "excluded_providers",

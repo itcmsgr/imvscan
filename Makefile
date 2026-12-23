@@ -14,6 +14,8 @@ feature-check:
 	$(CARGO) check --locked
 	$(CARGO) check --locked --no-default-features --features yara-jit-eval
 	$(CARGO) check --locked --no-default-features
+	$(CARGO) check --locked --examples --features p3-prototype
+	cd fuzz && $(CARGO) check --locked --bins
 # Release build, two fixed seeds (deterministic).
 fuzz-smoke:
 	@set -e; for seed in 20261205 1; do \
@@ -31,8 +33,10 @@ fmt:
 	$(CARGO) fmt --all -- --check
 lint:
 	$(CARGO) clippy --all-targets --locked -- -D warnings
+# The tests remove what they create: the run fails when its private temporary directory is not empty.
 test:
-	$(CARGO) test --locked
+	scripts/ci/no-leftovers.sh self-test
+	scripts/ci/no-leftovers.sh $(CARGO) test --locked
 build:
 	$(CARGO) build --release --locked
 build-jit-eval:
@@ -45,7 +49,8 @@ deny:
 	$(CARGO) deny check
 
 # Generated documentation (ADR-043): docs/{man,completions,reference,schemas} from the clap tree,
-# COMMAND_STATUS and the code authorities. docs-check fails on any drift (ci/quality).
+# COMMAND_STATUS and the code authorities. docs-check fails on any drift (ci/quality), also when a download
+# link or the table of tested distributions in README.md does not match the release step and its tests.
 IMVSCAN_BIN = $(or $(CARGO_TARGET_DIR),target)/debug/imvscan
 docs:
 	$(CARGO) build --locked --quiet
@@ -53,6 +58,8 @@ docs:
 docs-check:
 	$(CARGO) build --locked --quiet
 	scripts/ci/gen-docs.sh check $(IMVSCAN_BIN)
+	python3 -I scripts/release/check-downloads.py self-test
+	python3 -I scripts/release/check-downloads.py docs
 # The fuzz crate has its own lockfile: it must resolve against this version and be free of advisories too.
 audit:
 	$(CARGO) audit
@@ -72,6 +79,13 @@ NOTES ?=
 release-check: check dco-check
 	@test -n "$(NOTES)" || { echo "usage: make release-check NOTES=docs/releases/<VERSION>.md"; exit 2; }
 	scripts/release/check-release-notes.sh $(NOTES)
+# After publication, by hand: read-only, anonymous downloads. DIGEST is the SHA-256 of SHA256SUMS that the owner approved.
+.PHONY: published-check
+VERSION ?=
+DIGEST ?=
+published-check:
+	@test -n "$(VERSION)" && test -n "$(DIGEST)" || { echo "usage: make published-check VERSION=X.Y.Z DIGEST=<SHA-256 of SHA256SUMS>"; exit 2; }
+	python3 -I scripts/release/check-downloads.py published --version $(VERSION) --digest $(DIGEST)
 notices:
 	scripts/release/third-party-notices.sh > THIRD_PARTY_NOTICES.md
 	scripts/release/third-party-notices.sh --licenses > THIRD_PARTY_LICENSES.txt
@@ -91,6 +105,7 @@ REPO_FILES = git ls-files --cached --others --exclude-standard
 HASH := \#
 SHELL_SCRIPTS = $(shell $(REPO_FILES) '*.sh' git-hooks/; $(REPO_FILES) -- ':!*.sh' ':!git-hooks/' ':!data/' ':!docs/' | xargs -r awk 'FNR==1 { if ($$0 ~ /^$(HASH)!.*[\/ ](ba)?sh( |$$)/) print FILENAME; nextfile }')
 PY_FILES = $(shell $(REPO_FILES) '*.py')
+RS_FILES = $(shell $(REPO_FILES) '*.rs')
 TOML_FILES = $(shell $(REPO_FILES) '*.toml')
 YAML_FILES = $(shell $(REPO_FILES) '*.yml' '*.yaml')
 HEADER_PATHS ?= scripts/ci scripts/release
@@ -116,6 +131,8 @@ lint-scripts:
 	    test $$n -gt 0 || { echo "lint-scripts: no file found for one of the languages; refusing to report a pass"; exit 2; }; done
 	python3 -I scripts/ci/check-shell-rules.py self-test
 	python3 -I scripts/ci/check-shell-rules.py $(SHELL_SCRIPTS)
+	python3 -I scripts/ci/check-temp-names.py self-test
+	python3 -I scripts/ci/check-temp-names.py $(RS_FILES) $(PY_FILES)
 	@set -e; for f in $(SHELL_SCRIPTS); do \
 	    if head -n1 "$$f" | grep -q bash; then bash -n "$$f"; else sh -n "$$f"; fi; \
 	done; echo "shell syntax: OK ($(words $(SHELL_SCRIPTS)) files)"
@@ -195,9 +212,10 @@ RTEV_MD ?= $(RTEV_OUT)/RUNTIME_EVIDENCE.md
 runtime-evidence: build
 	scripts/p3/runtime-evidence.sh $(RTEV_BIN) $(RTEV_OUT) $(RTEV_MD)
 compat-matrix:
-	python3 -I scripts/p3/compat_matrix.py --evidence docs/compat/evidence --out docs/compat/COMPATIBILITY_MATRIX.md
+	python3 -I scripts/p3/compat_matrix.py --evidence docs/compat/evidence --images packaging/tests/images.txt --out docs/compat/COMPATIBILITY_MATRIX.md
 compat-matrix-check:
-	python3 -I scripts/p3/compat_matrix.py --evidence docs/compat/evidence --check docs/compat/COMPATIBILITY_MATRIX.md
+	python3 -I scripts/p3/compat_matrix.py --evidence docs/compat/evidence --images packaging/tests/images.txt --self-test
+	python3 -I scripts/p3/compat_matrix.py --evidence docs/compat/evidence --images packaging/tests/images.txt --check docs/compat/COMPATIBILITY_MATRIX.md
 
 
 # ---------------------------------------------------------------------------------------------
@@ -234,6 +252,10 @@ packaging-check:
 	python3 -I packaging/pkgtool.py self-test
 	@sh -c '. packaging/tests/lib.sh && t_selftest'
 	sh packaging/tests/ci-setup.sh selftest
+	packaging/downloads.sh self-test
+	packaging/tests/installer.sh
+	packaging/tests/upgrade-release.sh self-test
+	python3 -I packaging/release-files.py self-test
 	python3 -I packaging/tests/toolchain.py self-test
 packaging:
 	packaging/build.sh --build --out $(PKG_OUT) --exp $(PKG_EXP) --test-variants

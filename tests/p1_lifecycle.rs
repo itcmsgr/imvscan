@@ -14,6 +14,7 @@
 // meta:mutates="tmp"
 //
 // Assisted-by: Claude Code (Anthropic) — lifecycle and fault-injection test implementation
+// Assisted-by: Claude Code (Anthropic) — verify-then-swap regression tests
 // =============================================================================
 //! Feed registry + generation lifecycle (AC-03, SEC-004, SEC-012). Portable mode, synthetic data.
 
@@ -21,18 +22,17 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-lc-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -51,18 +51,17 @@ impl Root {
         let o = Command::new(env!("CARGO_BIN_EXE_imvscan")).env(env.0, env.1).arg("--root").arg(&self.0).args(args).output().unwrap();
         (o.status.code().unwrap_or(-1), serde_json::from_slice(&o.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&o.stderr).into())
     }
+    fn text(&self, args: &[&str]) -> (i32, String, String) {
+        let o =
+            Command::new(env!("CARGO_BIN_EXE_imvscan")).env("IMVSCAN_TEST", "1").arg("--root").arg(&self.0).args(args).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+    }
     fn scan(&self, extra: &[&str]) -> (i32, Value, String) {
         let tree = self.p("tree");
         let mut a = vec!["scan", "--all"];
         a.extend_from_slice(extra);
         a.push(tree.to_str().unwrap());
         self.run(&a)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -109,7 +108,7 @@ fn setup(r: &Root) {
 }
 
 #[test]
-fn shipped_provider_definitions_load_and_only_the_bundled_one_is_eligible() {
+fn shipped_provider_definitions_load_and_only_the_bundled_ones_are_eligible() {
     let r = Root::new("shipped");
     let share = r.p("usr/share/imvscan/feeds");
     fs::create_dir_all(&share).unwrap();
@@ -120,9 +119,9 @@ fn shipped_provider_definitions_load_and_only_the_bundled_one_is_eligible() {
     let (code, v, err) = r.run(&["feeds", "list"]);
     assert_eq!(code, 0, "{err}");
     let ps = v["providers"].as_array().unwrap();
-    assert_eq!(ps.len(), 8);
+    assert_eq!(ps.len(), 12);
     for p in ps {
-        let bundled = p["id"] == "signature-base";
+        let bundled = SOURCES.contains(&p["id"].as_str().unwrap());
         assert_eq!(p["eligible"], bundled, "{}", p["id"]);
         assert_eq!(p["local_compilation_permitted"], bundled, "{}", p["id"]);
     }
@@ -178,7 +177,7 @@ fn tampered_handoff_is_refused_and_current_is_kept() {
     fs::write(snap.join("synth.ndb"), format!("Evil:0:*:{}\n", hex(b"clean")).as_bytes()).unwrap();
     let (code, _, err) = r.run(&["signatures", "compile"]);
     assert_eq!(code, 3);
-    assert!(err.contains("does not match its handoff manifest digest"), "{err}");
+    assert!(err.contains("does not match its recorded digest"), "{err}");
     let (_, st, _) = r.run(&["signatures", "status"]);
     assert_eq!(st["current"], "000001");
     assert_eq!(st["generations"], serde_json::json!(["000001"]));
@@ -298,16 +297,23 @@ fn concurrent_compile_is_refused_by_lock() {
     assert_eq!(r.run(&["signatures", "compile"]).0, 0);
 }
 
+/// The bundled rule sources: one directory and one provider definition each.
+const SOURCES: [&str; 5] = ["bartblaze-yara", "eset-malware-ioc", "reversinglabs-yara", "signature-base", "stratosphere-yara"];
+
+fn bundle_dir(src: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("data/signatures").join(src)
+}
+
 /// Root with the shipped provider definitions and the bundled rules, as a package installs them.
 fn day0(tag: &str) -> Root {
     let r = Root::new(tag);
-    for (from, to) in
-        [("data/feeds", "usr/share/imvscan/feeds"), ("data/signatures/signature-base", "usr/share/imvscan/signatures/signature-base")]
-    {
-        fs::create_dir_all(r.p(to)).unwrap();
-        for e in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(from)).unwrap() {
+    let mut dirs = vec![(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/feeds"), r.p("usr/share/imvscan/feeds"))];
+    dirs.extend(SOURCES.iter().map(|s| (bundle_dir(s), r.p("usr/share/imvscan/signatures").join(s))));
+    for (from, to) in dirs {
+        fs::create_dir_all(&to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
             let e = e.unwrap();
-            fs::copy(e.path(), r.p(to).join(e.file_name())).unwrap();
+            fs::copy(e.path(), to.join(e.file_name())).unwrap();
         }
     }
     r.w("tree/shell.php", b"<?php eval(gzinflate(base64_decode($_POST[\"x\"]))); ?>\n");
@@ -367,6 +373,128 @@ fn compile_if_needed_is_idempotent_and_follows_the_package() {
     assert_eq!(metrics(), before, "a run that changes nothing writes nothing");
 }
 
+/// Make generation `id` look compiled by program version `v`.
+fn compiled_by(r: &Root, id: &str, v: &str) {
+    let d = r.p(&format!("var/lib/imvscan/signatures/generations/{id}"));
+    let f = d.join("manifest.json");
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+    let mut j: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+    j["engine_version"] = v.into();
+    fs::write(&f, j.to_string()).unwrap();
+}
+
+/// After an upgrade of the program the recorded counts are those of another version: the package
+/// scripts compile again, a generation chosen by the administrator stays, and its counts say whose
+/// they are.
+#[test]
+fn another_program_version_compiles_again_and_an_administrators_choice_stays() {
+    let r = day0("engine");
+    assert_eq!(r.run(&["signatures", "compile", "--if-needed"]).0, 0);
+    compiled_by(&r, "000001", "0.1.0");
+    let label = |want: bool| {
+        let (code, text, err) = r.text(&["report", "feeds"]);
+        assert_eq!((code, text.contains("counted by version 0.1.0")), (0, want), "{text} {err}");
+        let v = r.run(&["report", "feeds", "--json"]).1;
+        assert_eq!((&v["compiled_by_this_version"], &v["program_version"]), (&Value::Bool(!want), &env!("CARGO_PKG_VERSION").into()));
+        assert_eq!(r.text(&["doctor"]).1.contains("counted by version 0.1.0"), want);
+    };
+    label(true);
+    let (code, v, err) = r.run(&["signatures", "compile", "--if-needed"]);
+    assert_eq!((code, &v["activated"], &v["generation"]), (0, &Value::Bool(true), &"000002".into()), "{err}");
+    label(false);
+    assert_eq!(r.run(&["signatures", "compile", "--if-needed"]).1["needed"], Value::Bool(false));
+    // The administrator goes back to the generation of the earlier version.
+    assert_eq!(r.run(&["signatures", "rollback"]).0, 0);
+    assert_eq!(r.run(&["signatures", "compile", "--if-needed"]).1["needed"], Value::Bool(false));
+    let (_, _, err) = r.scan(&[]);
+    assert!(!err.contains("first use"), "{err}");
+    assert_eq!(r.run(&["signatures", "status"]).1["current"], "000001");
+    label(true);
+}
+
+/// Without a package script (portable archive, per-user state) the first scan does it.
+#[test]
+fn the_first_scan_of_another_program_version_compiles_again() {
+    let r = day0("enginescan");
+    assert_eq!(r.scan(&[]).0, 1);
+    compiled_by(&r, "000001", "0.1.0");
+    let (code, _, err) = r.scan(&[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("first use of this version") && err.contains("generation 000002"), "{err}");
+    let (code, _, err) = r.scan(&[]);
+    assert!(code == 1 && !err.contains("first use"), "{err}");
+}
+
+/// What another program version compiles on its own keeps the administrator's rules as they were
+/// last compiled: an edit in `rules.d` waits for `signatures compile`, and that is said.
+#[test]
+fn an_automatic_compile_does_not_activate_edited_own_rules() {
+    let rule = |name: &str| format!("rule {name} {{ strings: $a = \"{name} marker\" condition: $a }}\n");
+    for scan in [true, false] {
+        let r = day0("ownedit");
+        // One bundled file is enough here.
+        let m = r.p("usr/share/imvscan/signatures/signature-base/manifest.json");
+        let mut j: Value = serde_json::from_slice(&fs::read(&m).unwrap()).unwrap();
+        j["files"].as_array_mut().unwrap().retain(|f| f["name"] == "webshell_regeorg.yar");
+        fs::write(&m, j.to_string()).unwrap();
+        r.w("tree/own.txt", b"own_first marker, own_second marker\n");
+        r.w("etc/imvscan/rules.d/own.yar", rule("own_first").as_bytes());
+        // No generation yet: the own rules are compiled with the others, and named.
+        let auto = |pending: bool| {
+            if scan {
+                let (code, _, err) = r.scan(&[]);
+                assert_eq!((code, err.contains("signatures compile")), (1, pending), "{err}");
+                err
+            } else {
+                let (code, v, err) = r.run(&["signatures", "compile", "--if-needed"]);
+                assert_eq!((code, &v["activated"], &v["own_rules_not_compiled"]), (0, &true.into(), &pending.into()), "{v} {err}");
+                String::new()
+            }
+        };
+        let err = auto(false);
+        assert!(!scan || err.contains("own rules"), "{err}");
+        let own = |id: &str| fs::read_to_string(r.p(&format!("var/lib/imvscan/signatures/generations/{id}/sources/local/own.yar"))).ok();
+        assert_eq!(own("000001"), Some(rule("own_first")));
+        let found = |name: &str| r.scan(&["--format", "json"]).1.to_string().contains(&format!("\"rule_name\":\"{name}\""));
+
+        // Nothing edited: nothing to say.
+        compiled_by(&r, "000001", "0.1.0");
+        auto(false);
+        // Edited, a file added, the file deleted: the compiled rules stay each time.
+        let mut last = 2;
+        for edit in 0..3 {
+            match edit {
+                0 => drop(r.w("etc/imvscan/rules.d/own.yar", rule("own_second").as_bytes())),
+                1 => {
+                    r.w("etc/imvscan/rules.d/own.yar", rule("own_first").as_bytes());
+                    r.w("etc/imvscan/rules.d/more.yar", rule("own_second").as_bytes());
+                }
+                _ => {
+                    fs::remove_file(r.p("etc/imvscan/rules.d/own.yar")).unwrap();
+                    fs::remove_file(r.p("etc/imvscan/rules.d/more.yar")).unwrap();
+                }
+            }
+            compiled_by(&r, &format!("{last:06}"), "0.1.0");
+            auto(true);
+            last += 1;
+            assert_eq!(own(&format!("{last:06}")), Some(rule("own_first")), "edit {edit}");
+            assert!(found("own_first") && !found("own_second"), "edit {edit}");
+        }
+        // The administrator compiles: now rules.d counts.
+        r.w("etc/imvscan/rules.d/own.yar", rule("own_second").as_bytes());
+        assert_eq!(r.run(&["signatures", "compile"]).0, 0);
+        assert!(found("own_second") && !found("own_first"));
+        // An altered copy in the active generation is refused, not compiled again.
+        let g = format!("{:06}", last + 1);
+        compiled_by(&r, &g, "0.1.0");
+        let f = r.p(&format!("var/lib/imvscan/signatures/generations/{g}/sources/local/own.yar"));
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(&f, rule("own_other")).unwrap();
+        assert_ne!(r.run(&["signatures", "compile", "--if-needed"]).0, 0);
+        assert_eq!(r.scan(&[]).0, 3);
+    }
+}
+
 #[test]
 fn altered_bundled_rule_is_refused() {
     let r = day0("tamper");
@@ -385,12 +513,70 @@ fn altered_bundled_rule_is_refused() {
 #[test]
 fn administrator_can_turn_the_bundled_rules_off() {
     let r = day0("off");
-    r.w("etc/imvscan/feeds.d/signature-base.toml", b"[feed]\nenabled = false\n");
+    for s in SOURCES {
+        r.w(&format!("etc/imvscan/feeds.d/{s}.toml"), b"[feed]\nenabled = false\n");
+    }
     let (code, v, _) = r.run(&["signatures", "compile", "--if-needed"]);
     assert_eq!((code, &v["needed"]), (0, &Value::Bool(false)));
     let (code, _, err) = r.scan(&[]);
     assert_eq!(code, 3);
     assert!(err.contains("no active signature generation"), "{err}");
+}
+
+/// Harmless file that contains what the only rule of a rule file with byte patterns looks for:
+/// an ELF signature and the patterns, zero for each wildcard. It is not a program.
+fn bytes_of_patterns(rule: &str) -> Vec<u8> {
+    let mut out = b"\x7fELF".to_vec();
+    for block in rule.split("= {").skip(1) {
+        for b in block.split('}').next().unwrap().split_whitespace() {
+            out.push(if b == "??" { 0 } else { u8::from_str_radix(b, 16).unwrap() });
+        }
+    }
+    out
+}
+
+#[test]
+fn each_bundled_source_reports_under_its_own_name_and_is_switched_off_alone() {
+    let r = day0("sources");
+    let rule = fs::read_to_string(bundle_dir("reversinglabs-yara").join("Linux.Trojan.BiBiWiper.yara")).unwrap();
+    r.w("tree/bartblaze-yara", b"GIF89a<?php echo 'synthetic test file, it does nothing'; ?>");
+    r.w("tree/eset-malware-ioc", b"upgrade/vars.yaml MUTTER /tmp/.javaxxx");
+    r.w("tree/reversinglabs-yara", &bytes_of_patterns(&rule));
+    r.w("tree/stratosphere-yara", b"#casd3 ircflu execCmd.ExecCommand");
+    fs::rename(r.p("tree/shell.php"), r.p("tree/signature-base")).unwrap();
+    // {file name: providers of its findings}
+    let scan = || {
+        let (code, v, err) = r.scan(&["--format", "json"]);
+        assert_eq!(code, 1, "{err}");
+        let mut out = std::collections::BTreeMap::new();
+        for f in v["files"].as_array().unwrap() {
+            for x in f["findings"].as_array().into_iter().flatten() {
+                assert!(!x["author"].as_str().unwrap().is_empty(), "{x}");
+                let name = f["path"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+                out.entry(name).or_insert_with(std::collections::BTreeSet::new).insert(x["provider"].as_str().unwrap().to_string());
+            }
+        }
+        out
+    };
+    let expect = |off: &[&str]| {
+        SOURCES
+            .iter()
+            .filter(|s| !off.contains(s))
+            .map(|s| (s.to_string(), [s.to_string()].into()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(scan(), expect(&[]));
+    // The largest source first; it then stays off, which keeps the other compilations short.
+    let big = "signature-base";
+    r.w(&format!("etc/imvscan/feeds.d/{big}.toml"), b"[feed]\nenabled = false\n");
+    assert_eq!(r.run(&["signatures", "compile"]).0, 0);
+    assert_eq!(scan(), expect(&[big]));
+    for s in SOURCES.into_iter().filter(|s| *s != big) {
+        let off = r.w(&format!("etc/imvscan/feeds.d/{s}.toml"), b"[feed]\nenabled = false\n");
+        assert_eq!(r.run(&["signatures", "compile"]).0, 0);
+        assert_eq!(scan(), expect(&[big, s]), "{s} is off, the others stay on");
+        fs::remove_file(off).unwrap();
+    }
 }
 
 #[test]
@@ -414,6 +600,17 @@ fn own_rule_files_are_named_as_such_and_a_changed_copy_is_scanned() {
     assert_eq!(code, 1, "{err}");
     assert_eq!(v["counts"]["files_detected"], 1, "only the changed copy");
     assert_eq!(v["scope_coverage"]["policy_excluded_by_reason"]["own_rule_file"], 1);
+    // Not a detection, but still a stored file: its copies are duplicates of each other.
+    r.w("own/copy2.yar", &rule);
+    let (_, v, err) = r.run(&["scan", "--duplicates", "--format", "json", own.to_str().unwrap()]);
+    let d = &v["duplicates"];
+    assert_eq!(
+        (d["groups"].as_array().unwrap().len(), &d["redundant_copies"], &d["complete"]),
+        (1, &1.into(), &true.into()),
+        "{err} {d:#}"
+    );
+    // Taken from the bytes the scan read, not read again.
+    assert_eq!((&d["reads"]["full_reads"], &d["reads"]["partial_reads"]), (&0.into(), &0.into()), "{d:#}");
     // The installed files and the generation: no match, all accounted for.
     for d in ["usr/share/imvscan/signatures", "var/lib/imvscan/signatures"] {
         let (code, v, err) = r.run(&["scan", "--all", "--format", "json", r.p(d).to_str().unwrap()]);
@@ -424,9 +621,13 @@ fn own_rule_files_are_named_as_such_and_a_changed_copy_is_scanned() {
 
 #[test]
 fn the_rule_compiler_reads_every_declared_rule() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/signatures/signature-base");
-    let text = fs::read_to_string(dir.join("bundle.toml")).unwrap();
-    let count: u64 = text.lines().find_map(|l| l.strip_prefix("rule_count = ")).unwrap().trim().parse().unwrap();
+    let count: u64 = SOURCES
+        .iter()
+        .map(|s| {
+            let text = fs::read_to_string(bundle_dir(s).join("bundle.toml")).unwrap();
+            text.lines().find_map(|l| l.strip_prefix("rule_count = ")).unwrap().trim().parse::<u64>().unwrap()
+        })
+        .sum();
     let r = day0("count");
     let (code, v, err) = r.scan(&["--format", "json"]);
     assert_eq!(code, 1, "{err}");
@@ -501,4 +702,111 @@ fn unknown_format_in_the_package_manifest_is_an_error_not_a_crash() {
     let (code, _, err) = r.run(&["signatures", "compile"]);
     assert_eq!(code, 3, "{err}");
     assert!(err.contains("unknown signature format"), "{err}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Verify and use from the same descriptor (no reopen by name after a check)
+// ---------------------------------------------------------------------------------------------
+
+/// Wait until process `pid` holds `target` open (from `/proc/<pid>/fd`).
+#[cfg(debug_assertions)]
+fn wait_for_open_fd(pid: u32, target: &Path) {
+    let target = fs::canonicalize(target).unwrap();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_secs(20) {
+        if let Ok(rd) = fs::read_dir(format!("/proc/{pid}/fd"))
+            && rd.flatten().any(|e| fs::read_link(e.path()).is_ok_and(|l| l == target))
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("process {pid} never opened {}", target.display());
+}
+
+#[cfg(debug_assertions)]
+fn spawn_compile(r: &Root, fault: &str) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_imvscan"))
+        .env("IMVSCAN_FAULT", fault)
+        .arg("--root")
+        .arg(&r.0)
+        .args(["signatures", "compile"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Regression (verify, then reopen by name): the local rules were type-checked by path and
+/// then opened by path, following symlinks, so a rule file replaced meanwhile by a symlink
+/// to another file had that file copied into the generation. The compiler now opens each
+/// source once and copies and hashes from that descriptor: the swap is never read.
+#[cfg(debug_assertions)]
+#[test]
+fn local_rule_swapped_after_open_is_compiled_from_the_opened_file() {
+    let r = Root::new("swapsrc");
+    setup(&r);
+    let rule = r.p("etc/imvscan/rules.d/local.ndb");
+    let original = fs::read(&rule).unwrap();
+    let secret = r.w("outside/secret.ndb", format!("Secret.Rule:0:*:{}\n", hex(b"SECRET-CONTENT")).as_bytes());
+    let child = spawn_compile(&r, "delay:compile_source_opened");
+    // The compiler pauses with the rule file open: replace the file by a symlink meanwhile.
+    wait_for_open_fd(child.id(), &rule);
+    fs::remove_file(&rule).unwrap();
+    std::os::unix::fs::symlink(&secret, &rule).unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let staged = fs::read(r.p("var/lib/imvscan/signatures/generations/000001/sources/local/local.ndb")).unwrap();
+    assert_eq!(staged, original, "the generation holds the swapped-in file, not the one that was opened and hashed");
+    assert_eq!(r.run(&["signatures", "verify"]).0, 0);
+}
+
+/// Regression (digest recorded, then parsed by name): the staged copies were hashed for the
+/// manifest and then parsed by path without verification, so a copy changed in between was
+/// compiled under the digest of the original. Each copy is now parsed verified against its
+/// recorded digest in the same read: the change is refused and nothing is published.
+#[cfg(debug_assertions)]
+#[test]
+fn staged_copy_changed_before_parse_is_refused() {
+    let r = Root::new("swapstage");
+    setup(&r);
+    let child = spawn_compile(&r, "delay:compile_before_parse");
+    let staged = r.p("var/lib/imvscan/signatures/staging/000001/sources/local/local.ndb");
+    let t0 = std::time::Instant::now();
+    while !staged.exists() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "the compiler never staged {}", staged.display());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The copies are complete before the pause point; the pause lasts 1.5 s.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let evil = staged.with_file_name(".evil");
+    fs::write(&evil, format!("Evil.Rule:0:*:{}\n", hex(b"clean")).as_bytes()).unwrap();
+    fs::rename(&evil, &staged).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("changed before it was compiled"), "{err}");
+    let (_, st, _) = r.run(&["signatures", "status"]);
+    assert_eq!(st["generations"], serde_json::json!([]), "{st}");
+    assert!(fs::read_dir(r.p("var/lib/imvscan/signatures/staging")).unwrap().next().is_none(), "failed staging removed");
+}
+
+/// The bounded health check examines each source on its own descriptor and follows no
+/// symlink: a source replaced by a link to an identical copy is not accepted, and a clean
+/// generation passes with the compile lock read from the kernel's lock table.
+#[test]
+fn health_refuses_a_generation_source_replaced_by_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Root::new("genlink");
+    setup(&r);
+    assert_eq!(r.run(&["signatures", "compile"]).0, 0);
+    let health = || r.run(&["report", "health", "--json"]).1.to_string();
+    assert!(!health().contains("not a regular file"), "{}", health());
+    let src = r.p("var/lib/imvscan/signatures/generations/000001/sources/local/local.ndb");
+    let copy = r.w("outside/copy.ndb", &fs::read(&src).unwrap());
+    fs::set_permissions(src.parent().unwrap(), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::remove_file(&src).unwrap();
+    std::os::unix::fs::symlink(&copy, &src).unwrap();
+    let h = health();
+    assert!(h.contains("is corrupt") && h.contains("not a regular file"), "{h}");
 }

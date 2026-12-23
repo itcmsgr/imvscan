@@ -223,9 +223,22 @@ Crates: 169 (145 linked, 24 compile time only)
 | GNU C Library startup code (from Zig) | 0.17.1 | LGPL-2.1-or-later with the FSF unlimited linking permission | DEB, RPM |
 | SQLite | 3.54.1 | Public domain | all packages |
 
+## Detection rules
+
+Unmodified files of these projects, installed below `/usr/share/imvscan/signatures/`. The directory of each source holds its
+licence text (`LICENSE`). Every match names the author of the rule. The authors do not endorse iMVScan.
+
+| Source | Directory | Revision | Rules | License | Repository |
+|---|---|---|---:|---|---|
+| Yara-rules (@bartblaze) | `bartblaze-yara` | 53d575275173 | 2 | MIT | https://github.com/bartblaze/Yara-rules |
+| malware-ioc (ESET Research) | `eset-malware-ioc` | b32ec0c4fba9 | 3 | BSD-2-Clause | https://github.com/eset/malware-ioc |
+| YARA rules (ReversingLabs) | `reversinglabs-yara` | e0a0be54aa1e | 21 | MIT | https://github.com/reversinglabs/reversinglabs-yara-rules |
+| signature-base (Florian Roth and contributors) | `signature-base` | a64d7083c604 | 875 | DRL-1.1 (some files: BSD-2-Clause) | https://github.com/Neo23x0/signature-base |
+| yara-rules (Stratosphere IPS, Lisandro Ubiedo) | `stratosphere-yara` | 2a4033559bea | 5 | CC-BY-SA-4.0 | https://github.com/stratosphereips/yara-rules |
+
 ## Not distributed with iMVScan
 
-- **Signature databases and feeds** (ClamAV/Cisco Talos, SecuriteInfo, Linux Malware Detect, Sanesecurity,
+- **Other signature databases and feeds** (ClamAV/Cisco Talos, SecuriteInfo, Linux Malware Detect, Sanesecurity,
   MalwareBazaar/abuse.ch, Malware Patrol, Malware.Expert and others) are **not** included or redistributed.
   Administrators obtain them directly under each provider's own licence and terms (BYOL).
 - Names of third-party products and providers are used only to identify compatibility; no affiliation,

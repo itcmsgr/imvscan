@@ -28,21 +28,20 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use imvscan::metrics;
 use imvscan::platform::paths::Paths;
 use imvscan::state::Db;
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p3m-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -95,12 +94,6 @@ impl Root {
         let db = self.db();
         let mut s = db.prepare("SELECT status, failure_reason, exit_code FROM scans ORDER BY started_unix, id").unwrap();
         s.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).unwrap().map(|x| x.unwrap()).collect()
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -208,7 +201,7 @@ fn concurrent_round(round: u32) {
     setup(&r);
     r.compile();
     r.scan();
-    let root = r.0.clone();
+    let root = r.0.to_path_buf();
     let mut hs = Vec::new();
     for t in 0..8 {
         let root = root.clone();

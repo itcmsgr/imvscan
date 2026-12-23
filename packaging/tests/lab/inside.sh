@@ -25,6 +25,7 @@
 #   inside.sh post-reboot ARTIFACTS_DIR   persistence and MAC re-test after the reboot
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=../lib.sh
 . "$here/../lib.sh"
@@ -34,7 +35,8 @@ ART=$(cd "${2:?usage: inside.sh PHASE ARTIFACTS_DIR}" && pwd)
 export T_SUITE="lab-$phase"
 export LC_ALL=C
 ST=/var/tmp/imvscan-lab
-mkdir -p "$ST"
+# Created here, never taken over: an existing name stops the first phase, a foreign one the second.
+if [ "$phase" = pre-reboot ]; then mkdir -m 0700 "$ST"; else [ -d "$ST" ] && [ ! -L "$ST" ] && [ -O "$ST" ]; fi || exit 2
 W=$(mktemp -d /var/tmp/imvscan-inside.XXXXXX)
 trap 'rm -rf "$W"' EXIT INT TERM
 
@@ -90,7 +92,7 @@ check_domains() { # $1 label
     fi
     mkdir -p "$W/dom"
     i=0; while [ $i -lt 20000 ]; do : > "$W/dom/f$i"; i=$((i + 1)); done
-    imvscan scan --full "$W/dom" > /dev/null 2>&1 &
+    imvscan scan --format json --full "$W/dom" > /dev/null 2>&1 &
     pid=$!
     d=''; k=0
     while [ $k -lt 500 ] && [ -z "$d" ]; do
@@ -161,8 +163,8 @@ if [ "$phase" = pre-reboot ]; then
     printf 'rule pkgtest_lab { strings: $a = "IMVSCAN-PKGTEST-LAB" condition: $a }\n' > /etc/imvscan/rules.d/pkgtest-lab.yar
     rc=0; run_to "$W/c" 120 imvscan signatures compile || rc=$?
     check_rc "compile a synthetic generation" 0 "$rc"
-    mkdir -p /var/tmp/imvscan-lab/scan && echo IMVSCAN-PKGTEST-LAB > /var/tmp/imvscan-lab/scan/hit
-    rc=0; run_to "$W/s" 120 imvscan scan /var/tmp/imvscan-lab/scan || rc=$?
+    mkdir "$ST/scan" && echo IMVSCAN-PKGTEST-LAB > "$ST/scan/hit"
+    rc=0; run_to "$W/s" 120 imvscan scan --format json "$ST/scan" || rc=$?
     check_rc "scan detects the synthetic marker" 1 "$rc"
     check_labels "after signature update and scan (temp+rename files)"
     check_owners "after signature update and scan"
@@ -174,7 +176,7 @@ if [ "$phase" = pre-reboot ]; then
         t3=$(date +%s)
         if semodule -DB > /dev/null 2>&1; then
             run_to "$W/x1" 120 imvscan signatures compile > /dev/null 2>&1 || true
-            run_to "$W/x2" 120 imvscan scan /var/tmp/imvscan-lab/scan > /dev/null 2>&1 || true
+            run_to "$W/x2" 120 imvscan scan --format json "$ST/scan" > /dev/null 2>&1 || true
             timeout 120 systemd-run --wait --quiet /usr/bin/imvscan report health 2>&1 | cat > /dev/null
             check_denials "$t3" "with dontaudit rules disabled"
             semodule -B > /dev/null 2>&1
@@ -200,7 +202,7 @@ else
     rc=0; run_to "$W/c" 120 imvscan signatures compile || rc=$?
     check_rc "signature update after reboot (/run/imvscan recreated on demand)" 0 "$rc"
     check "/run/imvscan recreated by the program" [ -d /run/imvscan/locks ]
-    rc=0; run_to "$W/s" 120 imvscan scan /var/tmp/imvscan-lab/scan || rc=$?
+    rc=0; run_to "$W/s" 120 imvscan scan --format json "$ST/scan" || rc=$?
     check_rc "scan after reboot" 1 "$rc"
     check_domains "domains after reboot"
     health_ready "after reboot"

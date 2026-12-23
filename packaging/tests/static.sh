@@ -25,6 +25,7 @@
 #   static.sh --artifacts DIR
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$here/lib.sh"
@@ -50,6 +51,9 @@ if [ -f "$ART/SHA256SUMS" ]; then
 else
     t_fail "no SHA256SUMS in $ART"
 fi
+check "installer listed in SHA256SUMS" file_has "$ART/SHA256SUMS" '  install\.sh$'
+check "fixed download names: byte-identical copies, listed with the same digest" "$here/../downloads.sh" check "$ART"
+check "installer in the release equals packaging/install.sh" cmp -s "$ART/install.sh" "$here/../install.sh"
 
 t_case sbom
 for t in gnu musl; do
@@ -101,6 +105,26 @@ licences_refuse() {
     ! licences_ok "$W/lic-cut" "$2" > /dev/null
 }
 
+# rules_licensed SIGNATURES-DIR EXPRESSION [COPYRIGHT]: every bundled rule source in the payload has
+# each licence of its record in the RPM License tag, and with COPYRIGHT its paragraph in that file.
+rules_licensed() {
+    n=0
+    for d in "$1"/*/; do
+        [ -f "$d/bundle.toml" ] || { echo "no licence record in $d"; return 1; }
+        n=$((n + 1)) s=$(basename "$d")
+        sed -n 's/^licence = "\(.*\)"$/\1/p' "$d/bundle.toml" | sort -u > "$W/rule-lic"
+        [ -s "$W/rule-lic" ] || { echo "no licence on record for $s"; return 1; }
+        while IFS= read -r l; do
+            if [ -n "$2" ]; then case " AND $2 AND " in *" AND $l AND "*) ;; *) echo "$s: $l is not in the License tag"; return 1 ;; esac; fi
+            [ -z "${3:-}" ] || awk -v p="usr/share/imvscan/signatures/$s/" -v l="$l" '/^Files: / {f = index($2, p) == 1} f && $0 == "License: " l {ok = 1} END {exit !ok}' "$3" ||
+                { echo "$s: no paragraph with $l in the copyright file"; return 1; }
+        done < "$W/rule-lic"
+    done
+    [ "$n" -gt 0 ] || { echo "no rule source in $1"; return 1; }
+}
+# The check itself must refuse metadata that says only what the program is licensed under.
+rules_refused() { ! rules_licensed "$@" > /dev/null; }
+
 # ---------------------------------------------------------------------------------------------
 t_case deb
 if [ -z "$DEB" ]; then t_fail "no DEB in $ART"
@@ -124,7 +148,8 @@ EOF
     mkdir -p "$W/ctl" "$W/fs"
     dpkg-deb -e "$DEB" "$W/ctl"
     dpkg-deb -x "$DEB" "$W/fs"
-    check "conffiles = /etc/imvscan/imvscan.toml" [ "$(cat "$W/ctl/conffiles")" = /etc/imvscan/imvscan.toml ]
+    check_not "no conffile" [ -e "$W/ctl/conffiles" ]
+    check "no file below /etc" [ -z "$(find "$W/fs/etc" ! -type d)" ]
     for s in preinst postinst prerm postrm; do
         f=$W/ctl/$s
         check "$s: POSIX sh syntax" sh -n "$f"
@@ -146,6 +171,10 @@ EOF
     check "third-party licence texts complete" licences_ok "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
     check "licence check refuses a missing component" licences_refuse "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
     check "copyright names the third-party part and its texts" sh -c "grep -q '^License: MPL-2.0 and third-party-components\$' '$docs/copyright' && grep -q 'THIRD_PARTY_LICENSES.txt' '$docs/copyright'"
+    sig=$W/fs/usr/share/imvscan/signatures
+    check "copyright has the licence of every bundled rule source" rules_licensed "$sig" '' "$docs/copyright"
+    sed '/^Files: usr.share.imvscan.signatures.eset/,/^$/d' "$docs/copyright" > "$W/cut-copyright"
+    check "that check refuses a copyright file without one source" rules_refused "$sig" '' "$W/cut-copyright"
     check "no build-host path leaks into the binary" sh -c "! grep -a -q -e '/home/' -e '/tmp/claude' '$W/fs/usr/bin/imvscan'"
     check "man pages are compressed" [ -n "$(find "$W/fs/usr/share/man/man1" -name '*.1.gz')" -a -z "$(find "$W/fs/usr/share/man/man1" -name '*.1')" ]
 
@@ -201,6 +230,15 @@ echo "$*" > "%s/called"
     fake 'exit 0'
     rc=0; ut imv_auto_migrate || rc=$?
     check "exit 0 without a result is not confirmed" sh -c "[ $rc -eq 0 ] && grep -q 'not confirmed' '$W/ut' && ! grep -q 'migrated from schema' '$W/ut'"
+    # Rules: what the package activates, and own edits that wait for the administrator.
+    for own in true false; do
+        fake "printf '{\n  \"activated\": true,\n  \"own_rules_not_compiled\": $own\n}\n'"
+        rc=0; ut imv_provision_rules || rc=$?
+        check_rc "rules step succeeds (own edits: $own)" 0 "$rc"
+        check "rules step reports the activation (own edits: $own)" file_has "$W/ut" 'detection rules compiled and activated'
+        n=$(grep -c 'not compiled.*imvscan signatures compile' "$W/ut")
+        check "uncompiled own edits are named only when there are some ($n)" [ "$own:$n" = true:1 -o "$own:$n" = false:0 ]
+    done
     rm -f "$W/root/usr/bin/imvscan"
     rc=0; ut imv_auto_migrate || rc=$?
     check_rc "a missing binary does not fail the package step" 0 "$rc"
@@ -231,7 +269,8 @@ EOF
     rpm -qplv "$RPM" > "$W/rl" 2>/dev/null
     check "every file root root" sh -c "! awk '\$3 != \"root\" || \$4 != \"root\"' '$W/rl' | grep -q ."
     check_not "no world-writable file" sh -c "awk '{print \$1}' '$W/rl' | grep -q '^.\{7\}w'"
-    check "the only %config file is imvscan.toml" [ "$(rpm -qpc "$RPM" 2>/dev/null)" = /etc/imvscan/imvscan.toml ]
+    check "no %config file" [ -z "$(rpm -qpc "$RPM" 2>/dev/null)" ]
+    check_not "no file below /etc" sh -c "rpm -qplv '$RPM' 2>/dev/null | grep -v '^d' | grep -q ' /etc/'"
     rpm -qp --scripts "$RPM" > "$W/rs" 2>/dev/null
     check "%posttrans runs the automatic migration" file_has "$W/rs" '^imv_main rpm-posttrans'
     check_not "scriptlets enable, start or schedule nothing" file_has "$W/rs" '(^|[;&| ])(systemctl|crontab)[[:space:]]'
@@ -239,6 +278,7 @@ EOF
     awk -F'\t' '$3 == "owned" {print $5}' "$ART/rpm-input/inventory.tsv" | sort > "$W/rinv"
     check "RPM file list equals the manifest inventory" cmp -s "$W/rpmfiles" "$W/rinv"
     check "RPM licence tag names the third-party part" sh -c "rpm -qp --qf '%{LICENSE}' '$RPM' 2>/dev/null | grep -q '^MPL-2.0 AND .*Unicode-3.0'"
+    check "RPM licence tag equals the one in the checked spec" [ "$(rpm -qp --qf '%{LICENSE}' "$RPM" 2>/dev/null)" = "$(sed -n 's/^License: *//p' "$ART/rpm-input/imvscan.spec")" ]
     rpm -qpL "$RPM" 2>/dev/null > "$W/rlic"
     check "RPM marks both licence files as licences" sh -c "grep -q '/LICENSE\$' '$W/rlic' && grep -q '/THIRD_PARTY_LICENSES.txt\$' '$W/rlic'"
     check "glibc floor in the generated requirements" sh -c "rpm -qpR '$RPM' 2>/dev/null | grep -q 'GLIBC_2\.34'"
@@ -259,9 +299,81 @@ else
         check "third-party licence texts complete" licences_ok "$lt" "$ln"
         check "licence check refuses a missing component" licences_refuse "$lt" "$ln"
         check "spec licence tag names the third-party part" file_has "$sp" '^License: +MPL-2\.0 AND .*Unicode-3\.0'
+        sig=$W/rs-root/root/usr/share/imvscan/signatures
+        lic=$(sed -n 's/^License: *//p' "$sp")
+        check "spec licence tag has the licence of every bundled rule source" rules_licensed "$sig" "$lic"
+        check "that check refuses the licence of the program alone" rules_refused "$sig" "$(sed -n 's/^Combined-License: //p' "$lt")"
+        check "spec requires the tools of the scriptlets and of the purge helper" sh -c "grep -q '^Requires: *coreutils findutils$' '$sp' && grep -q '^Requires(posttrans): /bin/sh coreutils sed$' '$sp'"
+        check_not "spec has no %config file" file_has "$sp" '^%config'
         check "spec marks the texts as licence files" file_has "$sp" '^%license .*/THIRD_PARTY_LICENSES\.txt$'
     fi
 fi
+
+# ---------------------------------------------------------------------------------------------
+# Upgrade from an RPM that shipped imvscan.toml as %config, with the scriptlets of the new package
+# and with rpm's own step between them (delete an unedited file, rename an edited one to .rpmsave).
+# The real rpm does the same in lifecycle.sh.
+t_case rpm-configuration-file
+T=$W/rt
+E=$T/etc/imvscan
+scriptlet() { # the text of one scriptlet as rpm runs it
+    awk -v s="%$1" '$0 == s {on = 1; next} on && /^%(pre|post|preun|postun|posttrans|files)$/ {exit} on' "$r/imvscan.spec" | sed 's/%%/%/g'
+}
+for s in pre posttrans; do
+    scriptlet "$s" > "$W/rpm-$s"
+    check "%$s: present, POSIX sh syntax" sh -c "[ -s '$W/rpm-$s' ] && sh -n '$W/rpm-$s'"
+done
+rpm_upgrade() { # $1 edited|unedited|absent; $2 skip = without %pre
+    [ "${2:-}" = skip ] || DPKG_ROOT=$T sh "$W/rpm-pre" 2 > "$W/rpm.log" 2>&1 || return 1
+    case $1 in
+        edited) mv "$E/imvscan.toml" "$E/imvscan.toml.rpmsave" ;;
+        unedited) rm "$E/imvscan.toml" ;;
+    esac
+    DPKG_ROOT=$T sh "$W/rpm-posttrans" 2 >> "$W/rpm.log" 2>&1
+}
+rpm_root() { rm -rf "$T"; mkdir -p "$E"; }
+names() { find "$E" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' '; }
+for s in edited unedited; do
+    rpm_root; echo "$s" > "$E/imvscan.toml"; chmod 0640 "$E/imvscan.toml"
+    i0=$(stat -c '%i %a %u:%g %Y' "$E/imvscan.toml")
+    check "$s file: scriptlets succeed" rpm_upgrade "$s"
+    check "$s file: same file, owner, mode and time, nothing beside it ($(names))" [ "$(stat -c '%i %a %u:%g %Y' "$E/imvscan.toml" 2>/dev/null):$(names)" = "$i0:imvscan.toml " ]
+    check "$s file: same content" [ "$(cat "$E/imvscan.toml")" = "$s" ]
+done
+rpm_root; echo old > "$E/imvscan.toml.rpmsave"
+check "no file, older .rpmsave: scriptlets succeed" rpm_upgrade absent
+check "an older .rpmsave is not taken for the configuration ($(names))" [ "$(names)" = "imvscan.toml.rpmsave " ]
+rpm_root; ln -s target "$E/imvscan.toml"
+check "symbolic link: scriptlets succeed" rpm_upgrade edited
+check "a symbolic link stays the same link" [ "$(readlink "$E/imvscan.toml")" = target ]
+rpm_root; echo kept > "$E/.imvscan.toml.kept-by-upgrade"
+check "after an interrupted transaction: scriptlets succeed" rpm_upgrade absent
+check "the file kept by it is used ($(names))" [ "$(names)$(cat "$E/imvscan.toml")" = "imvscan.toml kept" ]
+# File systems without hard links: a copy, and what is left when the copy fails or is killed.
+mkdir -p "$W/nolink" "$W/nocopy" "$W/killed"
+printf '#!/bin/sh\nexit 1\n' | tee "$W/nolink/ln" "$W/nocopy/ln" > "$W/killed/ln"
+# shellcheck disable=SC2016  # text of the stand-in script
+printf '#!/bin/sh\nfor f; do :; done\nprintf "[sc" > "$f"\nexit 1\n' > "$W/nocopy/cp"
+# shellcheck disable=SC2016  # text of the stand-in script
+printf '#!/bin/sh\nfor f; do :; done\nprintf "[sc" > "$f"\nkill -9 "$PPID"\n' > "$W/killed/cp"
+chmod 0755 "$W/nolink/ln" "$W/nocopy/ln" "$W/nocopy/cp" "$W/killed/ln" "$W/killed/cp"
+pre_with() { (PATH=$W/$1:$PATH; export PATH; DPKG_ROOT=$T sh "$W/rpm-pre" 2) > "$W/rpm.log" 2>&1; }
+rpm_root; echo mine > "$E/imvscan.toml"; chmod 0640 "$E/imvscan.toml"
+check "no hard links: %pre succeeds with a copy" pre_with nolink
+check "no hard links: the file comes back" rpm_upgrade edited skip
+check "no hard links: same content and mode, nothing beside it ($(names))" [ "$(names)$(cat "$E/imvscan.toml") $(stat -c %a "$E/imvscan.toml")" = "imvscan.toml mine 640" ]
+rpm_root; echo mine > "$E/imvscan.toml"
+check_not "failed copy: the upgrade is refused" pre_with nocopy
+check "failed copy: it says so" file_has "$W/rpm.log" 'refusing to upgrade'
+check "failed copy: the original is unchanged and alone ($(names))" [ "$(names)$(cat "$E/imvscan.toml")" = "imvscan.toml mine" ]
+rpm_root; echo mine > "$E/imvscan.toml"
+check_not "killed during the copy: %pre fails" pre_with killed
+check "killed during the copy: the original is unchanged" [ "$(cat "$E/imvscan.toml")" = mine ]
+rm "$E/imvscan.toml"
+check "killed during the copy, file then deleted: scriptlets succeed" rpm_upgrade absent
+check "a partial copy never becomes the configuration ($(names))" [ -z "$(names)" ]
+rpm_root; echo x > "$E/imvscan.toml"; rpm_upgrade edited skip
+check_not "without the %pre step the file is lost (this case sees the defect)" [ -e "$E/imvscan.toml" ]
 
 # ---------------------------------------------------------------------------------------------
 t_case portable

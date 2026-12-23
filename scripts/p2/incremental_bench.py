@@ -109,7 +109,7 @@ def main():
         return json.loads(o), t
 
     def scan(phase, extra=()):
-        c, o, e, t = run(a.binary, root, ["scan", *extra, tree])
+        c, o, e, t = run(a.binary, root, ["scan", "--format", "json", *extra, tree])
         r = json.loads(o)
         k, m = r["counts"], r["metrics"]
         line = {

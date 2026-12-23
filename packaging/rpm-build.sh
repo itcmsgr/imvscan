@@ -22,6 +22,7 @@
 #
 #   rpm-build.sh RPM_INPUT_DIR OUT_DIR
 set -eu
+unset CDPATH
 LC_ALL=C
 export LC_ALL
 in=$(cd "${1:?usage: rpm-build.sh RPM_INPUT_DIR OUT_DIR}" && pwd)

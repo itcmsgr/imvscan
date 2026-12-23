@@ -21,6 +21,7 @@
 // Assisted-by: Claude Code (Anthropic) — schema v4 incomplete-reason columns and comparable-scan lookup
 // Assisted-by: Claude Code (Anthropic) — automatic migration through the safe migration routine and shared writer lock
 // Assisted-by: Claude Code (Anthropic) — recorded file coverage and last fully covered scan
+// Assisted-by: Claude Code (Anthropic) — bounded boot-id read, created-only state directory mode and same-descriptor database inspection
 // =============================================================================
 //! Operational state: SQLite (`db/state.sqlite`, WAL).
 //!
@@ -231,11 +232,14 @@ pub enum DbFile {
 
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
-/// Classify the file at `path` (reads at most the 16-byte header; never writes).
+/// Classify the file at `path` (reads at most the 16-byte header; never writes). The file
+/// is opened once ([`crate::platform::open_regular`]); its type, size and header all come
+/// from that descriptor, so a file swapped at `path` meanwhile (for example for a FIFO) is
+/// never waited on or read instead.
 pub fn inspect(path: &Path) -> Result<DbFile, StateError> {
     let io = |e: std::io::Error| StateError::io(format!("{}: {e}", path.display()));
-    let m = match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let f = match crate::platform::open_regular(path, false) {
+        Err(e) if e.is_not_found() => {
             // A write-ahead log without its database must not be replayed onto a new one.
             let wal = wal_file(path);
             return Ok(match std::fs::metadata(&wal) {
@@ -245,17 +249,14 @@ pub fn inspect(path: &Path) -> Result<DbFile, StateError> {
                 _ => DbFile::Absent,
             });
         }
-        r => r.map_err(io)?,
+        Err(crate::platform::OpenError::NotRegular(_)) => return Ok(DbFile::Damaged("not a regular file".into())),
+        r => r.map_err(|e| io(e.into()))?,
     };
-    if !m.is_file() {
-        return Ok(DbFile::Damaged("not a regular file".into()));
-    }
-    if m.len() == 0 {
+    if f.metadata().map_err(io)?.len() == 0 {
         return Ok(DbFile::Damaged("empty file (0 bytes)".into()));
     }
     let mut head = Vec::with_capacity(SQLITE_MAGIC.len());
-    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).map_err(io)?, SQLITE_MAGIC.len() as u64), &mut head)
-        .map_err(io)?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, SQLITE_MAGIC.len() as u64), &mut head).map_err(io)?;
     if head != SQLITE_MAGIC {
         return Ok(DbFile::Damaged("file is not a database (no SQLite header)".into()));
     }
@@ -280,8 +281,17 @@ fn damaged_message(path: &Path, reason: &str) -> String {
     )
 }
 
+/// Byte cap of the kernel boot id (a 36-character UUID and a newline).
+const BOOT_ID_CAP: usize = 64;
+
+/// The kernel boot id, or `""` if it cannot be read. Read through the bounded kernel-file
+/// reader: a larger file is refused, never read into memory.
 pub fn boot_id() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|s| s.trim().to_string()).unwrap_or_default()
+    boot_id_from(Path::new("/proc/sys/kernel/random/boot_id"))
+}
+
+fn boot_id_from(path: &Path) -> String {
+    crate::platform::read_bounded(path, BOOT_ID_CAP).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 pub fn uid() -> i64 {
@@ -380,6 +390,19 @@ fn stamp(path: &Path) -> Option<Stamp> {
         mtime: (m.mtime(), m.mtime_nsec()),
         ctime: (m.ctime(), m.ctime_nsec()),
         wal: std::fs::metadata(wal_file(path)).ok().map(|w| w.len()),
+    })
+}
+
+/// The first of the files a writing connection uses that exists and that this user cannot write:
+/// the database, its migration lock, its log and its index. SQLite would open the others and give
+/// a missing log and index the mode of a read-only database; every later scan would then fail.
+pub fn unwritable(db: &Path) -> Option<StateError> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    [db.to_path_buf(), migrate::lock_path(db), wal_file(db), shm_file(db)].into_iter().find_map(|f| {
+        match accessat(CWD, &f, Access::READ_OK | Access::WRITE_OK, AtFlags::EACCESS) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => None,
+            Err(e) => Some(StateError::io(format!("{} cannot be written by this user: {}", f.display(), std::io::Error::from(e)))),
+        }
     })
 }
 
@@ -832,7 +855,7 @@ impl Db {
         Ok(self
             .conn
             .query_row(
-                "SELECT * FROM scans WHERE status = 'complete' AND result IS NOT NULL AND result != 'INCOMPLETE' \
+                "SELECT * FROM scans WHERE status = 'complete' AND result IS NOT NULL \
                  AND files_incomplete = 0 ORDER BY completed_unix DESC, id DESC LIMIT 1",
                 [],
                 ScanRow::from_row,
@@ -913,13 +936,18 @@ impl Db {
     /// scans with that policy.
     pub fn previous_comparable_scan(&self, row: &ScanRow) -> Result<Option<ScanRow>, StateError> {
         let Some(policy) = row.policy.as_deref() else { return Ok(None) };
-        let mut roots = row.roots.clone();
+        self.comparable_scan_before(policy, &row.roots, row.started_unix, &row.id)
+    }
+
+    /// The same for a scan that is described by its values, before it is recorded as complete.
+    pub fn comparable_scan_before(&self, policy: &str, roots: &[String], started: i64, id: &str) -> Result<Option<ScanRow>, StateError> {
+        let mut roots = roots.to_vec();
         roots.sort();
         let mut st = self.conn.prepare(
             "SELECT * FROM scans WHERE status = 'complete' AND policy = ?1 AND incomplete_by_reason IS NOT NULL \
              AND (started_unix < ?2 OR (started_unix = ?2 AND id < ?3)) ORDER BY started_unix DESC, id DESC LIMIT ?4",
         )?;
-        let mut rows = st.query(params![policy, row.started_unix, row.id, COMPARABLE_SCAN_WINDOW])?;
+        let mut rows = st.query(params![policy, started, id, COMPARABLE_SCAN_WINDOW])?;
         while let Some(r) = rows.next()? {
             let r = ScanRow::from_row(r)?;
             let mut rr = r.roots.clone();
@@ -997,17 +1025,38 @@ impl Db {
     }
 }
 
+/// The state directory is not used when any user could replace the database, whatever the user of
+/// this process and also with the sticky bit (also asked by `doctor`).
+pub fn refuse_world_writable(dir: &Path, mode: u32) -> Result<(), StateError> {
+    if mode & 0o002 == 0 {
+        return Ok(());
+    }
+    Err(StateError::prerequisite(format!(
+        "{}: the state directory is world-writable (mode {mode:04o}); it is left unchanged and not used. \
+         Make it private (for example `chmod 0700`), then retry",
+        dir.display()
+    )))
+}
+
 /// Create the database directory (and its parents) without following symlinks, checked
-/// against the trust rules, and make it private (0700, on its descriptor). An untrusted
-/// path is a prerequisite error (the command is refused before any write).
+/// against the trust rules. A directory created here is made private (0700, on its
+/// descriptor, whatever the umask). A directory that already existed is used as it is: its
+/// mode and owner are never changed (an administrator may have created it with another
+/// mode). An unsafe one is refused, never repaired: an untrusted path (for root, also a
+/// group- or world-writable one), and for any user a world-writable state directory
+/// (anyone could replace the database), are prerequisite errors (the command is refused
+/// before any write).
 fn ensure_state_dir(dir: &Path) -> Result<(), StateError> {
     let policy = crate::platform::paths::TrustPolicy::for_process();
-    let fd = crate::platform::ensure_dir(dir, 0o700, &policy).map_err(|e| match e {
+    let d = crate::platform::ensure_app_dir(dir, 0o700, &policy).map_err(|e| match e {
         crate::platform::DirError::Untrusted(u) => StateError::prerequisite(u.to_string()),
         e => StateError::io(e.to_string()),
     })?;
-    // Best effort, as before: a directory owned by someone else keeps its mode.
-    let _ = rustix::fs::fchmod(&fd, rustix::fs::Mode::from_raw_mode(0o700));
+    if !d.created() {
+        let st = rustix::fs::fstat(d.fd()).map_err(|e| StateError::io(format!("{}: {e}", dir.display())))?;
+        refuse_world_writable(dir, st.st_mode & 0o7777)?;
+    }
+    d.set_mode_if_created(0o700).map_err(|e| StateError::io(format!("{}: {e}", dir.display())))?;
     Ok(())
 }
 
@@ -1047,7 +1096,7 @@ fn create_new(path: &Path) -> Result<(), StateError> {
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(dir.join(format!(".{name}.new-{}-{nanos}-journal", std::process::id())));
     linked?;
-    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io)
+    crate::platform::sync_dir(dir).map_err(io)
 }
 
 pub fn bump(c: &Connection, name: &str, by: i64) -> Result<(), StateError> {
@@ -1124,11 +1173,12 @@ fn json_map(v: Option<String>) -> Option<std::collections::BTreeMap<String, u64>
 impl ScanRow {
     /// File coverage of the recorded scan, independent of its verdict: a DETECTED scan with
     /// incomplete files is PARTIAL. A job without a result, or a record without the number of
-    /// incomplete files, is UNKNOWN, never COMPLETE.
+    /// incomplete files, is UNKNOWN, never COMPLETE. INCOMPLETE with no file incomplete is a
+    /// duplicate analysis that could not finish: the files themselves are covered.
     pub fn file_coverage(&self) -> &'static str {
         use crate::reporting::{FILE_COVERAGE_PARTIAL, FILE_COVERAGE_UNKNOWN, file_coverage};
         match (self.status.as_str(), self.result.as_deref(), self.files_incomplete) {
-            ("interrupted", _, _) | ("complete", Some("INCOMPLETE"), _) => FILE_COVERAGE_PARTIAL,
+            ("interrupted", _, _) | ("complete", Some("INCOMPLETE"), None) => FILE_COVERAGE_PARTIAL,
             ("complete", Some(_), Some(n)) => file_coverage(n.unsigned_abs(), false),
             _ => FILE_COVERAGE_UNKNOWN,
         }
@@ -1176,16 +1226,14 @@ impl ScanRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private_dir::PrivateDir;
 
     /// Verdict and coverage are independent: over every combination, a record counts as fully
     /// covered only when the job completed with a result and no file incomplete, and the query
     /// and the predicate agree.
     #[test]
     fn full_coverage_query_and_predicate_agree_for_every_record() {
-        let dir = std::env::temp_dir().join(format!("imvscan-cov-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(&dir).unwrap();
+        let dir = PrivateDir::new("cov");
         let db = Db::open(&dir.join("db/state.sqlite")).unwrap();
         let mut full = Vec::new();
         for status in ["running", "complete", "interrupted", "failed"] {
@@ -1209,8 +1257,21 @@ mod tests {
                 }
             }
         }
-        assert_eq!(full, ["complete COMPLETE_NO_MATCH Some(0)", "complete DETECTED Some(0)"]);
+        assert_eq!(full, ["complete COMPLETE_NO_MATCH Some(0)", "complete DETECTED Some(0)", "complete INCOMPLETE Some(0)"]);
         drop(db);
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression (unbounded kernel read): the boot id was read with `read_to_string` and no
+    /// cap, so an oversized file was read whole. It is now refused (empty id, as for any
+    /// unreadable boot id) and never allocated in proportion to the file.
+    #[test]
+    fn boot_id_read_is_bounded() {
+        let base = PrivateDir::new("bootid");
+        std::fs::write(base.join("ok"), "0f3a6c1e-2b7d-4e2a-9a51-3c0d1f2e4b5a\n").unwrap();
+        std::fs::write(base.join("huge"), vec![b'a'; 4 * 1024 * 1024]).unwrap();
+        assert_eq!(boot_id_from(&base.join("ok")), "0f3a6c1e-2b7d-4e2a-9a51-3c0d1f2e4b5a");
+        assert_eq!(boot_id_from(&base.join("huge")), "", "oversized boot id refused, not read");
+        assert_eq!(boot_id_from(&base.join("missing")), "");
+        assert_eq!(boot_id().len(), 36, "unchanged on the real /proc");
     }
 }

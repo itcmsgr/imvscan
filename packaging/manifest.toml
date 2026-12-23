@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 #
-# Purpose: Packaging manifest: the single source of every installed path, mode, owner, conffile and lifecycle rule
+# Purpose: Packaging manifest: the single source of every installed path, mode, owner and lifecycle rule
 # Implements: ADR-018, ADR-019
 #
 # meta:type="config"
@@ -37,7 +37,6 @@
 #            the service identities (imvscan, imvscan-compile, ...) and the identity guard that
 #            makes them usable are not implemented yet (design §2.2); see `note`.
 #   targets  subset of [deb, rpm, portable]
-#   config   true = conffile (dpkg conffile / RPM %config(noreplace)); edits survive upgrades
 #   compress "gzip" = installed as <name>.gz (man pages, Debian changelog), gzip -n -9
 #   purge    "keep" | "explicit" (removed only by the purge-data helper)
 #
@@ -56,8 +55,9 @@ summary = "Linux malware scanner - PREVIEW, experimental"
 description = """
 PREVIEW VERSION, experimental - not for production use.
 iMVScan is a daemonless, read-only, report-only Linux malware scanner.
-Free detection rules (a selection of signature-base, Detection Rule License 1.1)
-are part of the package and ready after installation, without network access.
+Free detection rules (selections of signature-base, ReversingLabs, Stratosphere,
+ESET and bartblaze rules, each under its own licence) are part of the package
+and ready after installation, without network access.
 Installing this package starts nothing: no timer, no service and no scan.
 Run `imvscan doctor` after installation."""
 license = "MPL-2.0"
@@ -166,6 +166,46 @@ targets = ["deb", "rpm", "portable"]
 note = "Bundled detection rules (DRL-1.1, two files BSD-2-Clause), pinned revision with digests; compiled locally after install"
 
 [[path]]
+path = "/usr/share/imvscan/signatures/bartblaze-yara"
+kind = "glob"
+class = "data"
+source = "data/signatures/bartblaze-yara/*"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Bundled detection rules (MIT), pinned revision with digests; compiled locally after install"
+
+[[path]]
+path = "/usr/share/imvscan/signatures/eset-malware-ioc"
+kind = "glob"
+class = "data"
+source = "data/signatures/eset-malware-ioc/*"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Bundled detection rules (BSD-2-Clause), pinned revision with digests; compiled locally after install"
+
+[[path]]
+path = "/usr/share/imvscan/signatures/reversinglabs-yara"
+kind = "glob"
+class = "data"
+source = "data/signatures/reversinglabs-yara/*"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Bundled detection rules (MIT), pinned revision with digests; compiled locally after install"
+
+[[path]]
+path = "/usr/share/imvscan/signatures/stratosphere-yara"
+kind = "glob"
+class = "data"
+source = "data/signatures/stratosphere-yara/*"
+mode = "0644"
+dir_mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "Bundled detection rules (CC-BY-SA-4.0), pinned revision with digests; compiled locally after install"
+
+[[path]]
 path = "/usr/share/imvscan/examples"
 kind = "dir"
 class = "data"
@@ -179,11 +219,13 @@ class = "data"
 source = "packaging/files/imvscan.toml"
 mode = "0644"
 targets = ["deb", "rpm", "portable"]
-note = "Pristine copy of the configuration template, for comparison and merging"
+note = "Configuration template; the program works without a configuration file"
 
 # --------------------------------------------------------------------------------------------
 # Administrator configuration (/etc). Persistent directories are created when missing and are
-# never in the payload, so neither dpkg nor rpm removes them; admin files are never shipped.
+# never in the payload, so neither dpkg nor rpm removes them. No package ships a file below /etc
+# (pkgtool rule M11): the administrator creates imvscan.toml from the template in
+# /usr/share/imvscan/examples, so no package operation asks about it, replaces it or renames it.
 # --------------------------------------------------------------------------------------------
 [[path]]
 path = "/etc/imvscan"
@@ -192,15 +234,6 @@ class = "admin"
 mode = "0750"
 targets = ["deb", "rpm", "portable"]
 note = "Design group is imvscan (root:imvscan 0750) once the identities ship"
-
-[[path]]
-path = "/etc/imvscan/imvscan.toml"
-kind = "file"
-class = "config"
-source = "packaging/files/imvscan.toml"
-mode = "0640"
-config = true
-targets = ["deb", "rpm", "portable"]
 
 [[path]]
 path = "/etc/imvscan/conf.d"
@@ -340,10 +373,26 @@ mode = "0644"
 targets = ["deb", "rpm", "portable"]
 
 [[path]]
-path = "{docdir}/docs/releases/0.1.0.md"
+path = "{docdir}/docs/operations/INSTALLATION.md"
 kind = "file"
 class = "doc"
-source = "docs/releases/0.1.0.md"
+source = "docs/operations/INSTALLATION.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/operations/REPORTS.md"
+kind = "file"
+class = "doc"
+source = "docs/operations/REPORTS.md"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "{docdir}/docs/releases/0.2.0.md"
+kind = "file"
+class = "doc"
+source = "docs/releases/0.2.0.md"
 mode = "0644"
 targets = ["deb", "rpm", "portable"]
 

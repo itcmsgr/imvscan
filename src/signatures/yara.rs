@@ -14,6 +14,7 @@
 // meta:mutates="none"
 //
 // Assisted-by: Claude Code (Anthropic) — YARA-X integration and compile-error accounting tests
+// Assisted-by: Claude Code (Anthropic) — single-open bounded YARA source read
 // =============================================================================
 //! YARA rules compiled with YARA-X (Pulley; ADR-027).
 //!
@@ -44,8 +45,7 @@ pub struct YaraRules {
 
 /// Author of a rule from its metadata (`author`, any case; several are joined).
 pub fn rule_author(r: &yara_x::Rule<'_, '_>) -> Option<String> {
-    let v: Vec<String> = r
-        .metadata()
+    let v: Vec<String> = yara_x::Rule::metadata(r)
         .filter(|(k, _)| k.eq_ignore_ascii_case("author"))
         .filter_map(|(_, v)| match v {
             yara_x::MetaValue::String(s) => Some(s.to_string()),
@@ -125,16 +125,29 @@ pub struct YaraText {
     pub text: Result<String, String>,
 }
 
-/// Read one YARA source from disk (bounded by `MAX_RULE_FILE`).
+/// Read one YARA source from disk (bounded by `MAX_RULE_FILE`). The file is opened once;
+/// its size is taken from that descriptor and at most `MAX_RULE_FILE` bytes are read from
+/// it (no `stat` of the path followed by a second open).
 pub fn read_text(path: &Path) -> YaraText {
-    match std::fs::metadata(path) {
-        Ok(m) if m.len() > MAX_RULE_FILE => YaraText { original_bytes: 0, text: Err("file_too_large".to_string()) },
-        Ok(m) => YaraText {
-            original_bytes: m.len(),
-            text: std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|_| "not_utf8".to_string())),
-        },
-        Err(e) => YaraText { original_bytes: 0, text: Err(e.to_string()) },
+    use std::io::Read;
+    let too_large = || YaraText { original_bytes: 0, text: Err("file_too_large".to_string()) };
+    let mut f = match crate::platform::open_regular(path, false) {
+        Ok(f) => f,
+        Err(e) => return YaraText { original_bytes: 0, text: Err(e.to_string()) },
+    };
+    let len = match crate::platform::file_len(&f) {
+        Ok(n) if n > MAX_RULE_FILE => return too_large(),
+        Ok(n) => n,
+        Err(e) => return YaraText { original_bytes: 0, text: Err(e.to_string()) },
+    };
+    let mut b = Vec::new();
+    if let Err(e) = (&mut f).take(MAX_RULE_FILE + 1).read_to_end(&mut b) {
+        return YaraText { original_bytes: len, text: Err(e.to_string()) };
     }
+    if b.len() as u64 > MAX_RULE_FILE {
+        return too_large();
+    }
+    YaraText { original_bytes: len, text: String::from_utf8(b).map_err(|_| "not_utf8".to_string()) }
 }
 
 pub fn compile(files: &[&Source], coverage: &mut Vec<SourceCoverage>, excl: &mut Exclusions) -> Result<YaraRules, String> {

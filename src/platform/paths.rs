@@ -16,6 +16,7 @@
 // Assisted-by: Claude Code (Anthropic) — path-resolution implementation and tests
 // Assisted-by: ChatGPT (OpenAI) — portability, FHS layout and path-mode design (HLD-AMD-001 §2)
 // Assisted-by: Claude Code (Anthropic) — application path trust rules and their validation
+// Assisted-by: Claude Code (Anthropic) — unmanaged-entry violation
 // =============================================================================
 //! PathResolver — the single authority for application paths (HLD-AMD §2.3).
 //!
@@ -196,6 +197,13 @@ pub enum Violation {
     },
     /// The path contains a `..` component.
     ParentComponent,
+    /// Below a managed directory, an entry iMVScan's own user did not create: owned by
+    /// another user, or a regular file with more than one hard link. Its permissions are
+    /// left unchanged.
+    Unmanaged {
+        uid: u32,
+        links: u64,
+    },
 }
 
 impl std::fmt::Display for Violation {
@@ -211,6 +219,9 @@ impl std::fmt::Display for Violation {
                 write!(f, "is group- or world-writable without the sticky bit (mode {mode:04o})")
             }
             Violation::ParentComponent => f.write_str("contains a '..' component"),
+            Violation::Unmanaged { uid, links } => {
+                write!(f, "was not created by this user (owner uid {uid}, {links} hard link(s)); its permissions were left unchanged")
+            }
         }
     }
 }

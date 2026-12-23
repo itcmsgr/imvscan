@@ -27,19 +27,18 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-p3-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         Root(r)
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -170,12 +169,6 @@ impl Root {
             let id = f.trim_end_matches(".json");
             assert!(rows.iter().any(|(i, s, _)| i == id && s == "complete"), "report {f} has no complete record (rows {rows:?})");
         }
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.0).status();
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -718,8 +711,8 @@ fn unwritable_reports_or_db_directory_never_yields_complete() {
     assert_eq!(rows.iter().filter(|x| x.1 == "complete").count(), 1, "{rows:?}");
     r.assert_consistent();
 
-    // Database read-only (the state directory itself is re-asserted to 0700 by `Db::open`, so
-    // the database file is write-protected instead): refused, never a result.
+    // Database read-only (the database file is write-protected; an existing state directory
+    // is never re-moded by `Db::open`): refused, never a result.
     let dbf = r.db_path();
     fs::set_permissions(&dbf, fs::Permissions::from_mode(0o400)).unwrap();
     let (c, v, e) = r.scan(&[]);

@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:scan-report:0.5",
+  "$id": "urn:imvscan:schema:scan-report:0.6",
   "title": "imvscan scan --format json; report show output",
   "description": "JSON written to stdout by `imvscan scan --format json; report show`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.5",
+  "x-imvscan-schema-version": "0.6",
   "type": "object",
   "properties": {
     "schema_version": {
-      "const": "0.5"
+      "const": "0.6"
     },
     "scan_id": {
       "type": "string"
@@ -72,7 +72,7 @@
         "mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/mode"
+              "$ref": "#/$defs/scan_mode"
             },
             {
               "type": "null"
@@ -130,7 +130,8 @@
       "enum": [
         0,
         1,
-        2
+        2,
+        4
       ]
     },
     "files": {
@@ -164,6 +165,55 @@
       ],
       "additionalProperties": false
     },
+    "duplicates": {
+      "$ref": "#/$defs/duplicates"
+    },
+    "previous_detections": {
+      "type": "object",
+      "properties": {
+        "previous_scan_id": {
+          "type": "string"
+        },
+        "not_verified": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "not_checked",
+                  "container_not_unpacked",
+                  "normalized_view_missing",
+                  "not_known"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "previous_scan_id",
+        "not_verified",
+        "omitted"
+      ],
+      "additionalProperties": false
+    },
     "scope_coverage": {
       "$ref": "#/$defs/scope_coverage"
     },
@@ -178,6 +228,12 @@
     },
     "signatures": {
       "$ref": "#/$defs/signatures"
+    },
+    "overview": {
+      "$ref": "#/$defs/overview"
+    },
+    "detection_groups": {
+      "$ref": "#/$defs/detection_groups"
     }
   },
   "required": [
@@ -389,6 +445,10 @@
             "yara_error": {
               "type": "integer",
               "minimum": 0
+            },
+            "content_incomplete": {
+              "type": "integer",
+              "minimum": 0
             }
           },
           "required": [
@@ -400,7 +460,8 @@
             "match_budget",
             "hash_incomplete",
             "sparse_hole_budget",
-            "yara_error"
+            "yara_error",
+            "content_incomplete"
           ],
           "additionalProperties": false
         }
@@ -485,6 +546,332 @@
       ],
       "additionalProperties": false
     },
+    "detection_groups": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "site",
+                  "directory"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "files": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "findings": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "files",
+              "findings"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "groups_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "total",
+        "groups",
+        "groups_omitted",
+        "files_omitted"
+      ],
+      "additionalProperties": false
+    },
+    "duplicates": {
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "const": "sha256"
+        },
+        "min_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "files_compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_empty": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_below_min_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "objects_not_examined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "size_groups": {
+          "type": "object",
+          "properties": {
+            "examined": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "confirmed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "distinct": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unresolved": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "examined",
+            "confirmed",
+            "distinct",
+            "unresolved"
+          ],
+          "additionalProperties": false
+        },
+        "groups_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "redundant_copies": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recoverable_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups_sharing_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_to_verify": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hardlinks_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reads": {
+          "type": "object",
+          "properties": {
+            "digests_from_scan": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "partial_reads": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "partial_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "full_reads": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "full_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "digests_from_scan",
+            "partial_reads",
+            "partial_bytes",
+            "full_reads",
+            "full_bytes"
+          ],
+          "additionalProperties": false
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sha256": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "recoverable_bytes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "physical_sharing_unknown": {
+                "type": "boolean"
+              },
+              "copies": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/physical_copy"
+                }
+              },
+              "copies_omitted": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "sha256",
+              "size",
+              "recoverable_bytes",
+              "physical_sharing_unknown",
+              "copies",
+              "copies_omitted"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "groups_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "inodes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes_to_verify": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "members": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "cause": {
+                      "type": "string",
+                      "enum": [
+                        "changed_during_scan",
+                        "permission_denied",
+                        "io_error",
+                        "sparse_hole_budget",
+                        "interrupted",
+                        "deadline",
+                        "peer_unresolved"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "cause"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "members_omitted": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "size",
+              "inodes",
+              "bytes_to_verify",
+              "members",
+              "members_omitted"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unresolved_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hardlinks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/physical_copy"
+          }
+        },
+        "hardlinks_omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "algorithm",
+        "min_size",
+        "complete",
+        "files_compared",
+        "files_empty",
+        "files_below_min_size",
+        "objects_not_examined",
+        "size_groups",
+        "groups_total",
+        "redundant_copies",
+        "recoverable_bytes",
+        "groups_sharing_unknown",
+        "bytes_to_verify",
+        "hardlinks_total",
+        "reads",
+        "groups",
+        "groups_omitted",
+        "unresolved",
+        "unresolved_omitted",
+        "hardlinks",
+        "hardlinks_omitted"
+      ],
+      "additionalProperties": false
+    },
     "file_coverage": {
       "type": "string",
       "enum": [
@@ -501,6 +888,9 @@
         },
         "path_lossy": {
           "const": true
+        },
+        "path_hex": {
+          "type": "string"
         },
         "size": {
           "type": "integer",
@@ -538,6 +928,29 @@
             "hit",
             "hash_reevaluated"
           ]
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        },
+        "modified_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -574,6 +987,28 @@
         },
         "author": {
           "type": "string"
+        },
+        "rule_metadata": {
+          "type": "object",
+          "properties": {
+            "confidence": {
+              "type": "string"
+            },
+            "score": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "content_view": {
+          "type": "string",
+          "enum": [
+            "normalized_text",
+            "normalized_html"
+          ]
         }
       },
       "required": [
@@ -670,13 +1105,203 @@
       ],
       "additionalProperties": false
     },
-    "mode": {
-      "type": "string",
-      "enum": [
-        "system",
-        "user",
-        "portable"
-      ]
+    "overview": {
+      "type": "object",
+      "properties": {
+        "headline": {
+          "type": "string"
+        },
+        "attention": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "not_checked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "incomplete",
+                  "policy",
+                  "not_unpacked",
+                  "rules"
+                ]
+              },
+              "count": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "kind",
+              "count",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "duplicates": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "next_steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "headline",
+        "attention",
+        "not_checked",
+        "next_steps"
+      ],
+      "additionalProperties": false
+    },
+    "owner": {
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "uid",
+        "gid",
+        "user"
+      ],
+      "additionalProperties": false
+    },
+    "physical_copy": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "paths_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "device": {
+          "type": "string"
+        },
+        "inode": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allocated_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sparse": {
+          "type": "boolean"
+        },
+        "may_share_extents": {
+          "type": "boolean"
+        },
+        "links_elsewhere": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "paths",
+        "paths_omitted",
+        "device",
+        "inode",
+        "allocated_bytes",
+        "sparse",
+        "may_share_extents",
+        "links_elsewhere"
+      ],
+      "additionalProperties": false
     },
     "reason": {
       "anyOf": [
@@ -690,6 +1315,7 @@
             "match_budget",
             "hash_incomplete",
             "sparse_hole_budget",
+            "content_incomplete",
             "symlink",
             "other_mount",
             "own_rule_file"
@@ -740,6 +1366,18 @@
           },
           "required": [
             "container_not_unpacked"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "pseudo_filesystem": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pseudo_filesystem"
           ],
           "additionalProperties": false
         }
@@ -973,6 +1611,15 @@
       ],
       "additionalProperties": false
     },
+    "scan_mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "portable",
+        "rules-dir"
+      ]
+    },
     "scope_coverage": {
       "type": "object",
       "properties": {
@@ -1001,6 +1648,9 @@
             "type": "object",
             "properties": {
               "path": {
+                "type": "string"
+              },
+              "path_hex": {
                 "type": "string"
               },
               "reason": {
@@ -1036,6 +1686,9 @@
       ],
       "additionalProperties": false
     },
+    "sha256": {
+      "type": "string"
+    },
     "signatures": {
       "type": "object",
       "properties": {
@@ -1066,6 +1719,26 @@
             "properties": {
               "provider": {
                 "type": "string"
+              },
+              "version": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "version_date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "revision": {
                 "anyOf": [

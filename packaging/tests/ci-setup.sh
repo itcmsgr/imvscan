@@ -28,6 +28,7 @@
 #   ci-setup.sh build | rpmbuild | lifecycle | lint-deb
 #   CI_SETUP_DRY_RUN=1 prints the install command instead of running it (used by the self-test).
 set -eu
+unset CDPATH
 role=${1:?usage: ci-setup.sh build|rpmbuild|lifecycle|lint-deb}
 here=$(cd "$(dirname "$0")" && pwd)
 PREREQS=${CI_SETUP_PREREQS:-$here/../prereqs.tsv}

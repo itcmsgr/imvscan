@@ -19,6 +19,7 @@
 // Assisted-by: Claude Code (Anthropic) — bounded default health, full verification option and incomplete-reason comparison
 // Assisted-by: Claude Code (Anthropic) — migration state in health and status, NO_BASELINE info level
 // Assisted-by: Claude Code (Anthropic) — file coverage next to the verdict in report, status, stats and health
+// Assisted-by: Claude Code (Anthropic) — administrator summary, comparison and HTML commands
 // =============================================================================
 //! Report, stats, status and doctor commands.
 //!
@@ -28,6 +29,8 @@
 //! | summary      | `report latest` / `show`   | persisted canonical report                    |
 //! | history      | `report list`              | scan records (state DB)                       |
 //! | detections   | `report detections`        | persisted canonical report (`files[].findings`)|
+//! | changes      | `report compare`           | persisted reports of two comparable scans     |
+//! | page         | `report html`              | persisted canonical report, as `latest`       |
 //! | coverage     | `report coverage`          | persisted canonical report (counts, reasons)  |
 //! | performance  | `report performance`       | persisted canonical report (`metrics`)        |
 //! | feeds        | `report feeds`             | active generation manifest + feed registry    |
@@ -50,9 +53,12 @@ use serde_json::{Value, json};
 use imvscan::generation;
 use imvscan::platform::paths::Paths;
 use imvscan::reporting::{EXIT_CONFIG, FILE_COVERAGE_COMPLETE, FILE_COVERAGE_PARTIAL, FILE_COVERAGE_UNKNOWN, file_coverage};
+use imvscan::scanjob;
 use imvscan::state::{Db, JobLiveness, ScanRow, job_liveness};
 
+use imvscan::reporting::compare::{self, Comparison};
 use imvscan::reporting::escape::field;
+use imvscan::reporting::operator;
 
 use crate::output::{errln, outln};
 use crate::{config_error, print_json, tryc};
@@ -83,9 +89,35 @@ pub enum ReportCmd {
     Detections {
         /// Scan id (default: the latest completed scan).
         scan_id: Option<String>,
+        /// Show at most N files (0: all). The number left out is stated; JSON always has all.
+        #[arg(long, value_name = "N", default_value_t = operator::FILES_TEXT_MAX)]
+        limit: usize,
         /// Output JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
+    },
+    /// Changes since the previous scan of the same paths: new, still present and gone detections (default: latest).
+    ///
+    /// Compares the persisted report with that of the previous completed scan of the same roots
+    /// and scan policy. Nothing is scanned. A file detected before counts as gone only if it, and
+    /// every directory above it, was checked this time; otherwise it is listed as not verified.
+    Compare {
+        /// Scan id (default: the latest completed scan).
+        scan_id: Option<String>,
+        /// Output JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report of a scan as one HTML page (default: latest).
+    ///
+    /// The page is static and self-contained: no script and no remote resource. It holds the paths
+    /// and SHA-256 of the detected files, so keep it as private as the report itself.
+    Html {
+        /// Scan id (default: the latest completed scan).
+        scan_id: Option<String>,
+        /// Write the page to this file atomically (mode 0640) instead of stdout.
+        #[arg(long, value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
     },
     /// Coverage of a scan: complete / partial / not scanned, with reasons (default: latest).
     Coverage {
@@ -157,6 +189,9 @@ fn row_for(db: &Db, id: Option<&str>) -> Result<ScanRow, String> {
     }
 }
 
+/// Largest persisted report read back into memory.
+const REPORT_READ_MAX: u64 = 2 << 30;
+
 fn load_report(p: &Paths, row: &ScanRow) -> Result<Value, String> {
     let rp = row.report_path.as_deref().ok_or_else(|| format!("scan {} has no persisted report (status {})", row.id, row.status))?;
     let path = std::path::Path::new(rp);
@@ -164,8 +199,10 @@ fn load_report(p: &Paths, row: &ScanRow) -> Result<Value, String> {
     if path.parent() != Some(p.reports.as_path()) {
         return Err(format!("report path {rp} is outside {}", p.reports.display()));
     }
-    let v: Value = serde_json::from_slice(&std::fs::read(path).map_err(|e| format!("{rp}: {e} (removed by retention?)"))?)
-        .map_err(|e| format!("{rp}: {e}"))?;
+    let v: Value = serde_json::from_slice(
+        &imvscan::platform::read_regular(path, true, REPORT_READ_MAX).map_err(|e| format!("{rp}: {e} (removed by retention?)"))?,
+    )
+    .map_err(|e| format!("{rp}: {e}"))?;
     if v["scan_id"] != row.id.as_str() {
         return Err(format!("{rp}: report does not belong to scan {}", row.id));
     }
@@ -183,6 +220,10 @@ fn verdict(result: &str, coverage: &str, incomplete: Option<u64>) -> String {
     };
     match result {
         "DETECTED" => format!("DETECTED — at least one rule matched; {files}"),
+        // With every file scanned, only a requested duplicate analysis leaves a result incomplete.
+        "INCOMPLETE" if coverage == FILE_COVERAGE_COMPLETE => {
+            "INCOMPLETE — every file was scanned and no rule matched, but the duplicate analysis is incomplete".to_string()
+        }
         "INCOMPLETE" => "INCOMPLETE — some files were not fully scanned; this is NOT a clean result".to_string(),
         "COMPLETE_NO_MATCH" if coverage == FILE_COVERAGE_COMPLETE => format!("CLEAN — no rule matched, {files}"),
         "COMPLETE_NO_MATCH" => format!("NOT PROVEN CLEAN — no rule matched; {files}"),
@@ -218,12 +259,28 @@ fn report_verdict(v: &Value) -> String {
     s
 }
 
+/// The comparison of the report `v` of scan `row` with the previous comparable scan.
+fn comparison(p: &Paths, db: &Db, row: &ScanRow, v: &Value) -> Result<Comparison, String> {
+    let Some(prev) = db.previous_comparable_scan(row).map_err(|e| e.to_string())? else {
+        return Ok(Comparison { baseline: compare::NO_BASELINE, previous_scan_id: None, previous_completed_at: None, changes: None });
+    };
+    // The record can outlive its report (removed by hand, or damaged): say so, compare nothing.
+    let changes = load_report(p, &prev).ok().map(|b| compare::changes(v, &b));
+    Ok(Comparison {
+        baseline: if changes.is_some() { compare::PREVIOUS_SCAN } else { compare::PREVIOUS_REPORT_UNAVAILABLE },
+        previous_scan_id: Some(prev.id),
+        previous_completed_at: prev.completed_at,
+        changes,
+    })
+}
+
 fn summary(v: &Value) -> Value {
     json!({
         "scan_id": v["scan_id"], "started_at": v["started_at"], "completed_at": v["completed_at"],
         "generation": v["options"]["generation"], "roots": v["roots"],
         "result": v["result"], "verdict": report_verdict(v), "file_coverage": report_coverage(v), "exit_code": v["exit_code"],
         "counts": v["counts"],
+        "overview": operator::overview(&operator::Facts::from_report(v)), "detection_groups": operator::groups_of_report(v),
     })
 }
 
@@ -312,15 +369,24 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
                 errln!("imvscan: notice: the most recent scan job {} is {}; showing the latest completed scan", any.id, shown_status(&any));
             }
             let row = tryc!(row_for(&db, None));
-            let s = summary(&tryc!(load_report(p, &row)));
+            let v = tryc!(load_report(p, &row));
+            let mut s = summary(&v);
+            let compared = tryc!(comparison(p, &db, &row, &v));
+            s["comparison"] = json!(compared);
             if *json {
                 print_json(&s)
             } else {
+                let o = operator::overview(&operator::Facts::from_report(&v));
+                let mut text = operator::summary_text(&operator::Head::from_report(&v), &o, Some(&compared.line()));
+                text.push('\n');
+                text += &operator::groups_text(&operator::groups_of_report(&v));
+                text += "DETAILS";
+                outln!("{text}");
                 print_summary(&s)
             }
             0
         }
-        ReportCmd::Detections { scan_id, json } => {
+        ReportCmd::Detections { scan_id, limit, json } => {
             let row = tryc!(row_for(&db, scan_id.as_deref()));
             let v = tryc!(load_report(p, &row));
             let det: Vec<Value> = v["files"]
@@ -328,30 +394,50 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
                 .map(|a| {
                     a.iter()
                         .filter(|f| f["findings"].as_array().is_some_and(|x| !x.is_empty()))
-                        .map(|f| json!({ "path": f["path"], "sha256": f["sha256"], "coverage": f["coverage"], "findings": f["findings"] }))
+                        .map(|f| json!({ "path": f["path"], "sha256": f["sha256"], "size": f["size"], "owner": f["owner"], "modified_at": f["modified_at"], "coverage": f["coverage"], "findings": f["findings"] }))
                         .collect()
                 })
                 .unwrap_or_default();
             let out = json!({ "scan_id": v["scan_id"], "result": v["result"], "verdict": report_verdict(&v), "file_coverage": report_coverage(&v),
-                              "files_detected": v["counts"]["files_detected"], "detections_by_provider": v["counts"]["detections_by_provider"], "files": det });
+                              "files_detected": v["counts"]["files_detected"], "detections_by_provider": v["counts"]["detections_by_provider"],
+                              "detection_groups": operator::groups_of_report(&v), "files": det });
             if *json {
                 print_json(&out);
             } else {
                 // The report's own file entries (they carry path_lossy for the human marker).
-                for f in v["files"].as_array().into_iter().flatten() {
-                    for x in f["findings"].as_array().into_iter().flatten() {
-                        outln!(
-                            "{}  [{} {}] {}{}{}",
-                            field(f["path"].as_str().unwrap_or("")),
-                            field(x["provider"].as_str().unwrap_or("")),
-                            field(x["engine"].as_str().unwrap_or("")),
-                            field(x["rule_id"].as_str().unwrap_or("")),
-                            x["author"].as_str().map(|a| format!("  (rule author: {})", field(a))).unwrap_or_default(),
-                            lossy_note(f)
-                        );
+                let mut text = operator::groups_text(&operator::groups_of_report(&v));
+                let rest = "use --limit 0 to show all, or --json";
+                text += &operator::files_text(operator::detected(&v), det.len() as u64, *limit, rest);
+                crate::output::text(&text);
+                outln!("{} file(s) detected — {}", det.len(), out["verdict"].as_str().unwrap_or(""));
+            }
+            0
+        }
+        ReportCmd::Compare { scan_id, json } => {
+            let row = tryc!(row_for(&db, scan_id.as_deref()));
+            let v = tryc!(load_report(p, &row));
+            let compared = tryc!(comparison(p, &db, &row, &v));
+            if *json {
+                print_json(&json!({ "scan_id": v["scan_id"], "result": v["result"], "verdict": report_verdict(&v),
+                                    "file_coverage": report_coverage(&v), "comparison": compared }));
+            } else {
+                outln!("Scan       : {}  ({})", field(&row.id), field(row.completed_at.as_deref().unwrap_or("not completed")));
+                crate::output::text(&compared.text());
+                outln!("Result     : {}", report_verdict(&v));
+            }
+            0
+        }
+        ReportCmd::Html { scan_id, output } => {
+            let row = tryc!(row_for(&db, scan_id.as_deref()));
+            let v = tryc!(load_report(p, &row));
+            let page = imvscan::reporting::html::page(&v, &tryc!(comparison(p, &db, &row, &v)));
+            match output {
+                Some(o) => {
+                    if let Err(e) = crate::write_report_file(o, &page) {
+                        return crate::operational_failure(e);
                     }
                 }
-                outln!("{} file(s) detected — {}", det.len(), out["verdict"].as_str().unwrap_or(""));
+                None => crate::output::raw(&page),
             }
             0
         }
@@ -434,6 +520,18 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
     }
 }
 
+/// Counts of a generation that another program version compiled are not those of a scan.
+fn other_version(m: &generation::GenManifest) -> Option<String> {
+    (!m.by_this_program()).then(|| {
+        format!(
+            "counted by version {}, which compiled this generation; this program is version {} and may execute other rules: \
+             `imvscan signatures compile` counts them again",
+            m.engine_version,
+            env!("CARGO_PKG_VERSION")
+        )
+    })
+}
+
 fn feeds(p: &Paths, json_out: bool) -> i32 {
     let cur = tryc!(generation::current(p));
     let Some(id) = cur else {
@@ -444,6 +542,7 @@ fn feeds(p: &Paths, json_out: bool) -> i32 {
     let providers = reg.map(|r| r.status(p, &imvscan::state::now()[..10]));
     let out = json!({
         "generation": id, "created_at": m.created_at, "engine_version": m.engine_version,
+        "program_version": env!("CARGO_PKG_VERSION"), "compiled_by_this_version": m.by_this_program(),
         "by_provider": m.coverage.get("by_provider"), "exclusions": m.coverage.get("exclusions"),
         "excluded_providers": m.excluded_providers, "global_exclusion_providers": m.global_exclusion_providers,
         "sources": m.sources.iter().map(|s| json!({ "provider": s.provider, "format": s.format, "path": s.path, "size": s.size, "sha256": s.sha256 })).collect::<Vec<_>>(),
@@ -453,7 +552,10 @@ fn feeds(p: &Paths, json_out: bool) -> i32 {
     if json_out {
         print_json(&out);
     } else {
-        outln!("Generation : {}  created {}", field(&id), field(&m.created_at));
+        outln!("Generation : {}  created {}  compiled by version {}", field(&id), field(&m.created_at), field(&m.engine_version));
+        if let Some(n) = other_version(&m) {
+            outln!("Note       : {}", field(&n));
+        }
         if let Some(bp) = m.coverage.get("by_provider").and_then(|v| v.as_object()) {
             for (prov, g) in bp {
                 outln!(
@@ -558,6 +660,13 @@ fn generation_check(p: &Paths, depth: Depth) -> Value {
         Ok(None) => return check("signature_generation", "fail", "no active signature generation"),
         Err(e) => return check("signature_generation", "fail", e.to_string()),
     };
+    // A scan refuses a rule set without an executable rule.
+    match generation::read_manifest(p, &id) {
+        Ok(m) if m.rules_active() == 0 => {
+            return check("signature_generation", "fail", format!("{id}: no executable rule; every scan is refused"));
+        }
+        _ => {}
+    }
     if depth == Depth::Full {
         return match generation::verify(p, &id) {
             Ok((_, m)) => check("signature_generation", "ok", format!("{id} verified: {} source digest(s) re-hashed", m.sources.len())),
@@ -628,6 +737,11 @@ fn health_checks(p: &Paths, depth: Depth) -> (Vec<Value>, Option<Value>) {
         }
     }
     out.push(generation_check(p, depth));
+    if let Some(n) =
+        generation::current(p).ok().flatten().and_then(|id| generation::read_manifest(p, &id).ok()).and_then(|m| other_version(&m))
+    {
+        out.push(check("signature_generation_version", "info", n));
+    }
     out.push(lock_check(p));
     let snap = p.metrics.join("snapshot.json");
     match std::fs::metadata(&snap).and_then(|m| m.modified()) {
@@ -812,6 +926,11 @@ fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<V
                     let inc_level = inc_chk["level"].as_str().unwrap_or("warn").to_string();
                     let at = c.completed_at.clone().unwrap_or_default();
                     match c.result.as_deref() {
+                        Some("INCOMPLETE") if c.files_incomplete == Some(0) => out.push(check(
+                            "last_completed_scan",
+                            "info",
+                            format!("{} completed {at} INCOMPLETE (no file incomplete; the duplicate analysis is incomplete)", c.id),
+                        )),
                         Some("INCOMPLETE") => out.push(check(
                             "last_completed_scan",
                             &inc_level,
@@ -925,6 +1044,7 @@ fn overall(checks: &[Value]) -> &'static str {
 
 fn health(p: &Paths, json_out: bool, depth: Depth) -> i32 {
     let mut checks = vec![match imvscan::config::Loaded::load(p, &Default::default()) {
+        Ok(l) if !l.warnings.is_empty() => check("configuration", "warn", l.warnings.join("; ")),
         Ok(l) => check("configuration", "ok", format!("schema v{}", l.schema_version)),
         Err(e) => check("configuration", "fail", e.to_string()),
     }];
@@ -1083,8 +1203,9 @@ fn writable(dir: &std::path::Path) -> rustix::io::Result<()> {
 }
 
 /// Read-only directory check: existence, type, mode, owner and effective write access.
-/// A missing directory is a finding; it is never created here.
-fn dir_check(name: &str, dir: &std::path::Path) -> Value {
+/// A missing directory is a finding; it is never created here. `state`: it is the state directory
+/// and scans use it.
+fn dir_check(name: &str, dir: &std::path::Path, state: bool) -> Value {
     use std::os::unix::fs::MetadataExt;
     let d = dir.display();
     match std::fs::metadata(dir) {
@@ -1093,6 +1214,14 @@ fn dir_check(name: &str, dir: &std::path::Path) -> Value {
             let (mode, uid) = (m.mode() & 0o7777, m.uid());
             match writable(dir) {
                 Err(e) => check(name, "fail", format!("{d} is not writable by this user: {e} (mode {mode:04o}, owner uid {uid})")),
+                // The scan refuses this state directory, so a warning would be wrong.
+                Ok(()) if state && imvscan::state::refuse_world_writable(dir, mode).is_err() => check(
+                    name,
+                    "fail",
+                    format!(
+                        "{d} is world-writable (mode {mode:04o}, owner uid {uid}): every scan is refused; make it private (chmod 0700)"
+                    ),
+                ),
                 // World-writable without the sticky bit: anyone could replace state or reports.
                 Ok(()) if mode & 0o002 != 0 && mode & 0o1000 == 0 => {
                     check(name, "warn", format!("{d} writable, but world-writable (mode {mode:04o}, owner uid {uid})"))
@@ -1120,20 +1249,41 @@ fn dir_check(name: &str, dir: &std::path::Path) -> Value {
     }
 }
 
+/// The files of the state database as a writing command checks them before it opens them: one that
+/// this user cannot write stops every scan.
+fn db_file_check(db: &std::path::Path) -> Option<Value> {
+    imvscan::state::unwritable(db).map(|e| check("state_database_access", "fail", format!("{e}; every scan fails")))
+}
+
+/// The configured scan roots, which a scan without paths uses.
+fn roots_check(cfg: &imvscan::config::Config) -> Value {
+    let roots: Vec<std::path::PathBuf> = cfg.scan.roots.iter().map(Into::into).collect();
+    if roots.is_empty() {
+        return check("scan_roots", "info", "scan.roots is empty: `imvscan scan` needs paths on the command line");
+    }
+    match scanjob::refuse_pseudo_roots(&scanjob::resolve_roots(&roots).0) {
+        Ok(()) => check("scan_roots", "ok", format!("{} configured", roots.len())),
+        Err(e) => check("scan_roots", "fail", format!("a scan without paths is refused: {e}")),
+    }
+}
+
 /// `doctor`: strictly read-only (nothing is created or written, including the state database).
 pub fn doctor(p: &Paths, json_out: bool) -> i32 {
     let mut checks = Vec::new();
+    let mut stateful = true;
     match imvscan::config::Loaded::load(p, &Default::default()) {
         Ok(l) => {
-            checks.push(check(
-                "configuration",
-                "ok",
-                format!(
-                    "schema v{}; files: {}",
-                    l.schema_version,
-                    if l.files.is_empty() { "defaults only".into() } else { l.files.join(", ") }
-                ),
-            ));
+            stateful = l.config.state.enabled;
+            checks.push(roots_check(&l.config));
+            if let Err(e) = scanjob::check_settings(&l.config) {
+                checks.push(check("scan_settings", "fail", e.to_string()));
+            }
+            let files = if l.files.is_empty() { "defaults only".into() } else { l.files.join(", ") };
+            checks.push(if l.warnings.is_empty() {
+                check("configuration", "ok", format!("schema v{}; files: {files}", l.schema_version))
+            } else {
+                check("configuration", "warn", format!("{}; files: {files}", l.warnings.join("; ")))
+            });
             let b = l.config.limits.memory_budget_mib;
             if b == 0 {
                 checks.push(check("memory_budget", "warn", "limits.memory_budget_mib = 0 (no budget enforced)"));
@@ -1150,7 +1300,10 @@ pub fn doctor(p: &Paths, json_out: bool) -> i32 {
     }
     for (name, dir) in [("signatures_dir", &p.signatures), ("db_dir", &p.db_dir), ("reports_dir", &p.reports), ("metrics_dir", &p.metrics)]
     {
-        checks.push(dir_check(name, dir));
+        checks.push(dir_check(name, dir, stateful && name == "db_dir"));
+    }
+    if stateful {
+        checks.extend(db_file_check(&p.db_file()));
     }
     let euid = rustix::process::geteuid().as_raw();
     checks.push(if euid == 0 {

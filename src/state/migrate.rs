@@ -106,7 +106,11 @@ pub(crate) fn lock_path(db: &Path) -> PathBuf {
     s.into()
 }
 
+/// Every writing path starts here, so nothing is created beside a database that cannot be written.
 pub(crate) fn open_lock(db: &Path) -> Result<std::fs::File, StateError> {
+    if let Some(e) = super::unwritable(db) {
+        return Err(e);
+    }
     let lp = lock_path(db);
     std::fs::OpenOptions::new()
         .create(true)
@@ -177,7 +181,7 @@ pub struct StatusRecord {
 }
 
 pub fn read_status(db: &Path) -> Option<StatusRecord> {
-    serde_json::from_slice(&std::fs::read(status_path(db)).ok()?).ok()
+    serde_json::from_slice(&crate::platform::read_regular(&status_path(db), true, 1 << 20).ok()?).ok()
 }
 
 fn write_status(db: &Path, rec: &StatusRecord) -> Result<(), String> {
@@ -658,8 +662,8 @@ fn backup(path: &Path, conn: &Connection, from: i64) -> Result<PathBuf, StateErr
                 .map_err(|e| e.to_string())?,
         );
         conn.execute("VACUUM INTO ?1", params![target]).map_err(|e| e.to_string())?;
-        std::fs::File::open(&bp).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
-        std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        crate::platform::open_regular(&bp, true).map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+        crate::platform::sync_dir(dir).map_err(|e| e.to_string())?;
         let c = Connection::open_with_flags(&bp, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(|e| e.to_string())?;
         let v: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(|e| e.to_string())?;

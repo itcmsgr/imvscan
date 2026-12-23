@@ -24,6 +24,7 @@ make check RANGE=main..HEAD   # the same, commit attribution limited to the new 
 | Shell, Python, workflow, packaging scripts | `make lint-scripts shellcheck packaging-check` | `make check` |
 | Documentation | `make docs-check headers-check` | `make check` |
 | Release | - | `make release-check NOTES=...`, then the package tests |
+| Published release | - | After publication: `make published-check VERSION=... DIGEST=...` (read-only, needs the network) |
 
 Checked only on GitHub: RPM build, package lifecycle on fifteen distribution versions with a real root, full disk, lintian. The run prints them by name.
 
@@ -35,6 +36,16 @@ The record belongs to the tree. A sign-off changes the commit id but not the tre
 
 The pre-push hook refuses a commit without a valid record, without correct attribution or without the author's sign-off. A hook can be bypassed by hand; doing so breaks this policy, and CI still reports the failure.
 
+Tests remove what they create: `make test` gives them a private temporary directory (`scripts/ci/no-leftovers.sh`) and fails when something is left there.
+
+## Temporary directories in tests
+
+Other local users can write to `/tmp`. A name that they can guess (a fixed text, a process id, a counter) can be created first by one of them, and the test then uses their directory or follows their symlink.
+
+- Rust tests, unit tests and fuzz targets use `PrivateDir` from `tests/support/private_dir.rs`: random name, mode 0700, an error if the name exists, removed at the end. No other code calls `std::env::temp_dir`.
+- Python uses `tempfile.TemporaryDirectory` or `mkdtemp`. Shell scripts follow the rule below.
+- `make lint-scripts` refuses anything else (`check-temp-names.py`, `check-shell-rules.py`), without a list of exceptions.
+
 ## Shell rules
 
 Checked by ShellCheck at its strictest level, by `sh -n` or `bash -n`, and by `scripts/ci/check-shell-rules.py`. They apply to every script: with or without a `.sh` suffix, hooks, package maintainer scripts and the scripts generated from them.
@@ -43,7 +54,8 @@ Checked by ShellCheck at its strictest level, by `sh -n` or `bash -n`, and by `s
 - `set -eu`; in bash also `pipefail` where a pipeline result matters. No `|| true` without a visible reason.
 - Under `pipefail`, no pipeline ends in `grep -q`: use a here-string or a file. grep stops early, the writer is killed, and the result is wrong at random.
 - Quote every variable. Paths go after `--`. File lists are NUL separated.
-- Temporary files only from `mktemp`, removed by a `trap`. No fixed name under `/tmp`.
+- Temporary files only from `mktemp`, removed by a `trap`. No fixed name and no process id in a name under `/tmp`, `/var/tmp`, `/dev/shm` or `TMPDIR`. Where two scripts must share a fixed name, `mkdir` without `-p` creates it.
+- A script that uses `cd` runs `unset CDPATH` first. With a `CDPATH` of the caller, `$(cd DIR && pwd)` can give another directory, in two lines.
 - No `eval` of data. No secret in an argument, in output or in a log.
 - Files get their final mode when they are created.
 - A ShellCheck suppression names one rule, stands above one command and states the reason on the same line. No blanket suppression, no `.shellcheckrc`.

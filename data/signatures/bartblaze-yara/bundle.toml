@@ -1,0 +1,32 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Bundled bartblaze Yara-rules: pinned revision, selected files, licence
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — rule selection and licence record
+# =============================================================================
+# Files are unmodified upstream files at the pinned revision; scripts/release/signature-bundle.py checks them.
+source = "https://github.com/bartblaze/Yara-rules"
+revision = "53d575275173d1beba460e4d7bd911cd1daf27ea"
+revision_date = "2026-12-08T15:28:48Z"
+licence = "MIT"
+upstream_dir = "rules"
+licence_sha256 = "a90123cce1ab170abaa97396f6a0b8a8c8d061f1e774f2a7eb2a421925fb5a0e"
+rule_count = 2
+# Selection: web shells hidden in image files, and the trojanised Monero programs of 2019.
+# Not selected: malware and tools for Windows; browser adware (LNKR); rules for programs that are also in
+# legitimate use (Impacket, Responder, Rclone, PyInstaller, AutoIT, Mythic); rules that need the pe, dotnet or hash module.
+files = [
+    "crimeware/Monero_Compromise.yar",
+    "generic/Webshell_in_image.yar",
+]

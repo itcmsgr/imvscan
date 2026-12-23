@@ -31,16 +31,16 @@ import subprocess
 import sys
 import tomllib
 
-BUNDLE = "data/signatures/signature-base/"
+BUNDLES = "data/signatures/"  # one directory per bundled rule source
 DATA = re.compile(r"\.(hdb|hsb|hdu|ndb|ndu|ldb|mdb|msb|ign2?|cvd|cld|cud|yar|yara)$", re.I)
 MAX_FIXTURE = 65536
 
 
 def problems(files, listed, feeds):
-    """files: {path: size}; listed: bundle file names; feeds: {path: parsed definition}."""
+    """files: {path: size}; listed: paths of the bundled files; feeds: {path: parsed definition}."""
     bad = []
     for p, size in files.items():
-        if DATA.search(p) and not p.startswith("tests/fixtures/") and not (p.startswith(BUNDLE) and p[len(BUNDLE):] in listed):
+        if DATA.search(p) and not p.startswith("tests/fixtures/") and p not in listed:
             bad.append(f"{p}: signature data outside the listed bundle")
         if p.startswith("tests/fixtures/") and size > MAX_FIXTURE:
             bad.append(f"{p}: fixture larger than {MAX_FIXTURE} bytes")
@@ -51,6 +51,11 @@ def problems(files, listed, feeds):
             bad.append(f"{p}: enabled, but its data is not part of the package")
         if pol.get("allow_local_compilation") is not False and not own:
             bad.append(f"{p}: permits compilation without a recorded permission")
+    # One definition for each bundled source and the reverse: a source without one could not be switched off.
+    dirs = {p[len(BUNDLES):].split("/")[0] for p in files if p.startswith(BUNDLES)}
+    defs = {os.path.basename(p)[:-5] for p, d in feeds.items() if d.get("acquisition", {}).get("method") == "bundled"}
+    bad += [f"{BUNDLES}{i}: no provider definition with method bundled" for i in sorted(dirs - defs)]
+    bad += [f"data/feeds/{i}.toml: method bundled, but no directory {BUNDLES}{i}" for i in sorted(defs - dirs)]
     return bad
 
 
@@ -65,8 +70,14 @@ def check():
     if not files or not feeds:
         print("data-policy: no tracked file or no provider definition found; refusing to report a pass")
         return 2
-    with open(BUNDLE + "manifest.json", encoding="utf-8") as fh:
-        listed = {f["name"] for f in json.load(fh)["files"]}
+    listed = set()
+    for n in files:
+        if re.fullmatch(re.escape(BUNDLES) + r"[^/]+/manifest\.json", n):
+            with open(n, encoding="utf-8") as fh:
+                listed |= {os.path.dirname(n) + "/" + f["name"] for f in json.load(fh)["files"]}
+    if not listed:
+        print("data-policy: no bundled rule file found; refusing to report a pass")
+        return 2
     bad = problems(files, listed, feeds)
     for b in bad:
         print(f"data-policy: {b}")
@@ -78,16 +89,21 @@ def check():
 def self_test():
     off = {"acquisition": {"method": "local-import", "enabled": False}, "policy": {"allow_local_compilation": False}}
     own = {"acquisition": {"method": "bundled", "enabled": True}, "policy": {"redistribution": True, "allow_local_compilation": True}}
+    src, g = BUNDLES + "src/", {"data/feeds/src.toml": own}
     cases = [
-        ("valid", {BUNDLE + "a.yar": 1, "tests/fixtures/x.hdb": 5}, {"f": off, "g": own}, False),
+        ("valid", {src + "a.yar": 1, "tests/fixtures/x.hdb": 5}, {"f": off, **g}, False),
         ("database in the tree", {"data/x.hdb": 1}, {}, True), ("rule file elsewhere", {"src/x.yar": 1}, {}, True),
-        ("unlisted file in the bundle", {BUNDLE + "b.yar": 1}, {}, True), ("large fixture", {"tests/fixtures/x": MAX_FIXTURE + 1}, {}, True),
+        ("unlisted file in the bundle", {src + "a.yar": 1, src + "b.yar": 1}, g, True), ("large fixture", {"tests/fixtures/x": MAX_FIXTURE + 1}, {}, True),
         ("provider enabled", {}, {"f": {**off, "acquisition": {"method": "local-import", "enabled": True}}}, True),
         ("enabled not stated", {}, {"f": {**off, "acquisition": {}}}, True),
         ("compilation permitted", {}, {"f": {**off, "policy": {"allow_local_compilation": True}}}, True),
         ("bundled without redistribution", {}, {"f": {**own, "policy": {"redistribution": False, "allow_local_compilation": True}}}, True),
+        ("listed name in another directory", {src + "a.yar": 1, BUNDLES + "a.yar": 1}, g, True),
+        ("bundled source without a definition", {src + "a.yar": 1}, {}, True),
+        ("bundled source with a definition of another method", {src + "a.yar": 1}, {"data/feeds/src.toml": off}, True),
+        ("definition without its directory", {src + "a.yar": 1}, {**g, "data/feeds/other.toml": own}, True),
     ]
-    fail = [n for n, f, d, want in cases if bool(problems(f, {"a.yar"}, d)) != want]
+    fail = [n for n, f, d, want in cases if bool(problems(f, {src + "a.yar"}, d)) != want]
     print(f"data-policy self-test: FAIL: {', '.join(fail)}" if fail else f"data-policy self-test: OK ({len(cases)} cases)")
     return 1 if fail else 0
 

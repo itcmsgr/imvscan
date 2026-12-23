@@ -85,24 +85,28 @@ def deny_patterns(root, tracked=True):
     return out
 
 
-BUNDLE = "data/signatures/signature-base/"
+BUNDLES = "data/signatures/"  # one directory per bundled rule source
+BUNDLE_DIR = re.compile(r":\(top,glob\)data/signatures/[a-z0-9][a-z0-9-]*/[^/]+$")
 BUNDLE_OWN = ("bundle.toml", "manifest.json", "LICENSE")
 
 
 def bundle_files(root):
-    p = os.path.join(root, BUNDLE, "manifest.json")
-    if not os.path.isfile(p):
-        return set()
-    with open(p, encoding="utf-8") as fh:
-        return {BUNDLE + f["name"] for f in json.load(fh)["files"]}
+    """Rule files that the manifests of the bundled sources list."""
+    out = set()
+    for p in split0(git(root, "ls-files", "-z", "--cached", "--full-name", "--", ":(top,glob)" + BUNDLES + "*/manifest.json")):
+        if not os.path.isfile(os.path.join(root, p)):
+            continue
+        with open(os.path.join(root, p), encoding="utf-8") as fh:
+            out |= {os.path.dirname(p) + "/" + f["name"] for f in json.load(fh)["files"]}
+    return out
 
 
 def exceptions(root):
     """Rule files that the "!path" lines of the tracked deny list exempt: only names that the manifest of the bundle lists."""
     with open(os.path.join(root, "scripts/ci/sync-deny.pathspec"), encoding="utf-8") as fh:
         pats = [":(top,glob)" + x.rstrip("\n")[1:] for x in fh if x.startswith("!")]
-    if any(not p.startswith(":(top,glob)" + BUNDLE) for p in pats):
-        raise GateError("sync-deny.pathspec: an exception outside " + BUNDLE)
+    if any(not BUNDLE_DIR.match(p) for p in pats):
+        raise GateError("sync-deny.pathspec: an exception outside a source directory of " + BUNDLES)
     local = deny_patterns(root, tracked=False)
     if not pats:
         return set()
@@ -153,9 +157,10 @@ def main(argv):
     denied = split0(git(root, "ls-files", "-z", "--cached", "--full-name", "--", *deny_patterns(root)))
     excepted = exceptions(root)
     denied = [rel for rel in denied if rel not in excepted]
-    known = bundle_files(root) | {BUNDLE + n for n in BUNDLE_OWN}
+    listed = bundle_files(root)
+    known = listed | {os.path.dirname(p) + "/" + n for p in listed for n in BUNDLE_OWN}
     problems += [f"file is not listed in the manifest of the bundled rules: {rel}"
-                 for rel in tracked if rel.startswith(BUNDLE) and rel not in known]
+                 for rel in tracked if rel.startswith(BUNDLES) and rel not in known]
     problems += [f"denied file is tracked: {rel}" for rel in denied]
 
     # 3 and 4. content of every tracked file

@@ -6,7 +6,7 @@
 
 iMVScan — Intelligent Malware & Virus Scanner (prototype, read-only, report-only)
 
-Version 0.1.0. Machine-readable form: `imvscan help --json` (schema `docs/schemas/help.schema.json`).
+Version 0.2.0. Machine-readable form: `imvscan help --json` (schema `docs/schemas/help.schema.json`).
 
 ## Global options
 
@@ -34,6 +34,8 @@ A refusal exits with status 3 (`CONFIG`). Source: `imvscan::platform::paths::TRU
 | [`imvscan report list`](#imvscan-report-list) | implemented | P2 | Recorded scans, newest first |
 | [`imvscan report show`](#imvscan-report-show) | implemented | P2 | Full canonical report of one scan (JSON) |
 | [`imvscan report detections`](#imvscan-report-detections) | implemented | P2 | Detections of a scan (default: latest) |
+| [`imvscan report compare`](#imvscan-report-compare) | implemented | v0.2.0 | Changes since the previous scan of the same paths: new, still present and gone detections (default: latest) |
+| [`imvscan report html`](#imvscan-report-html) | implemented | v0.2.0 | Report of a scan as one HTML page (default: latest) |
 | [`imvscan report coverage`](#imvscan-report-coverage) | implemented | P2 | Coverage of a scan: complete / partial / not scanned, with reasons (default: latest) |
 | [`imvscan report performance`](#imvscan-report-performance) | implemented | P2 | Performance of a scan: time, throughput, memory, cache (default: latest) |
 | [`imvscan report feeds`](#imvscan-report-feeds) | implemented | P2 | Signature feeds of the active generation: providers, rules, exclusions |
@@ -147,12 +149,14 @@ Usage: imvscan scan [OPTIONS] [PATHS]...
 | `--workers <N>` | Worker threads (config: scan.workers) |  |  |
 | `--max-body-size <BYTES>` | Bounded body buffer in bytes (config: scan.max_body_size). Larger files: hashes only, partial coverage |  |  |
 | `--yara-timeout <SECONDS>` | Per-file YARA-X timeout in seconds (config: scan.yara_timeout_s) |  |  |
-| `--cross-mounts` | Descend into other mounted filesystems (config: scan.cross_mounts) |  |  |
+| `--cross-mounts` | Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config: scan.cross_mounts) |  |  |
 | `--sparse-hole-base <BYTES|unlimited>` | Sparse-file hole budget base in bytes, or `unlimited` to disable the budget (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data |  |  |
 | `--sparse-hole-factor <N>` | Sparse-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor) |  |  |
+| `--duplicates` | Also report exact duplicate files (report only: nothing is deleted, moved or linked).  Files of equal size are compared by SHA-256 in the same scan; files the scan did not read completely are read when another file could equal them. Hardlinks are one copy. Duplicates never change the exit code; if a size group could not be decided, the result is INCOMPLETE (exit 2) unless a rule matched. |  |  |
+| `--duplicates-min-size <BYTES>` | Smallest file size to compare with --duplicates [default: 1]. Empty files are never duplicates |  |  |
 | `--all` | Include NO_MATCH and SKIPPED files and not-unpacked containers in the report (otherwise counted only) |  |  |
-| `--format <FORMAT>` | Report format on stdout (and in --output) | `json`, `human` | `json` |
-| `--output <FILE>` | Also write the report to this file atomically |  |  |
+| `--format <FORMAT>` | Report format on stdout or in the --output file. Without it: human on a terminal, json in a pipe, in a file and with --output. Scripts should name the format | `json`, `human` |  |
+| `--output <FILE>` | Write the report to this file (atomically) instead of stdout |  |  |
 | `<PATHS>...` | Paths to scan (default: config scan.roots).  Symlinks in a given path are resolved once, with or without a trailing slash, and the report keeps both forms; symlinks below it are never followed. A dangling or looping symlink is an error for that path. |  |  |
 
 ## imvscan report
@@ -219,7 +223,42 @@ Usage: imvscan report detections [OPTIONS] [SCAN_ID]
 | Option | Description | Values | Default |
 |---|---|---|---|
 | `<SCAN_ID>` | Scan id (default: the latest completed scan) |  |  |
+| `--limit <N>` | Show at most N files (0: all). The number left out is stated; JSON always has all |  | `50` |
 | `--json` | Output JSON instead of human-readable text |  |  |
+
+## imvscan report compare
+
+Changes since the previous scan of the same paths: new, still present and gone detections (default: latest).
+
+Compares the persisted report with that of the previous completed scan of the same roots and scan policy. Nothing is scanned. A file detected before counts as gone only if it, and every directory above it, was checked this time; otherwise it is listed as not verified.
+
+Status: **implemented** (v0.2.0)
+
+```text
+Usage: imvscan report compare [OPTIONS] [SCAN_ID]
+```
+
+| Option | Description | Values | Default |
+|---|---|---|---|
+| `<SCAN_ID>` | Scan id (default: the latest completed scan) |  |  |
+| `--json` | Output JSON instead of human-readable text |  |  |
+
+## imvscan report html
+
+Report of a scan as one HTML page (default: latest).
+
+The page is static and self-contained: no script and no remote resource. It holds the paths and SHA-256 of the detected files, so keep it as private as the report itself.
+
+Status: **implemented** (v0.2.0)
+
+```text
+Usage: imvscan report html [OPTIONS] [SCAN_ID]
+```
+
+| Option | Description | Values | Default |
+|---|---|---|---|
+| `<SCAN_ID>` | Scan id (default: the latest completed scan) |  |  |
+| `--output <FILE>` | Write the page to this file atomically (mode 0640) instead of stdout |  |  |
 
 ## imvscan report coverage
 

@@ -25,6 +25,7 @@
 #   MDFILE (optional) receives the rendered Markdown report.
 # Exit status: 0 = all assertions hold, 1 = a violation, 2 = usage or environment error.
 set -eu
+unset CDPATH
 BIN=${1:?usage: runtime-evidence.sh BIN OUTDIR [MDFILE]}
 OUT=${2:?usage: runtime-evidence.sh BIN OUTDIR [MDFILE]}
 MD=${3:-}

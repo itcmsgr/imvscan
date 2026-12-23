@@ -36,6 +36,21 @@ pub struct Identity {
     pub ctime: (i64, u32),
 }
 
+/// Physical storage facts of the same `statx` as the identity. Not part of the identity:
+/// the scan never decides on them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Storage {
+    /// Allocated 512-byte blocks.
+    pub blocks: u64,
+    pub nlink: u32,
+}
+
+impl Storage {
+    pub fn from_statx(s: &Statx) -> Self {
+        Storage { blocks: s.stx_blocks, nlink: s.stx_nlink }
+    }
+}
+
 impl Identity {
     pub fn from_statx(s: &Statx) -> Self {
         Identity {

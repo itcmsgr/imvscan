@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-detections:0.5",
+  "$id": "urn:imvscan:schema:report-detections:0.6",
   "title": "imvscan report detections --json output",
   "description": "JSON written to stdout by `imvscan report detections --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.5",
+  "x-imvscan-schema-version": "0.6",
   "type": "object",
   "properties": {
     "scan_id": {
@@ -29,6 +29,9 @@
         "minimum": 0
       }
     },
+    "detection_groups": {
+      "$ref": "#/$defs/detection_groups"
+    },
     "files": {
       "type": "array",
       "items": {
@@ -38,6 +41,37 @@
             "type": "string"
           },
           "sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/sha256"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/owner"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_at": {
             "anyOf": [
               {
                 "type": "string"
@@ -60,6 +94,9 @@
         "required": [
           "path",
           "sha256",
+          "size",
+          "owner",
+          "modified_at",
           "coverage",
           "findings"
         ],
@@ -74,6 +111,7 @@
     "file_coverage",
     "files_detected",
     "detections_by_provider",
+    "detection_groups",
     "files"
   ],
   "additionalProperties": false,
@@ -86,6 +124,63 @@
         "NOT_SCANNED",
         "NOT_UNPACKED"
       ]
+    },
+    "detection_groups": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "site",
+                  "directory"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "files": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "findings": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "files",
+              "findings"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "groups_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "total",
+        "groups",
+        "groups_omitted",
+        "files_omitted"
+      ],
+      "additionalProperties": false
     },
     "file_coverage": {
       "type": "string",
@@ -120,6 +215,28 @@
         },
         "author": {
           "type": "string"
+        },
+        "rule_metadata": {
+          "type": "object",
+          "properties": {
+            "confidence": {
+              "type": "string"
+            },
+            "score": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "content_view": {
+          "type": "string",
+          "enum": [
+            "normalized_text",
+            "normalized_html"
+          ]
         }
       },
       "required": [
@@ -131,6 +248,35 @@
       ],
       "additionalProperties": false
     },
+    "owner": {
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "uid",
+        "gid",
+        "user"
+      ],
+      "additionalProperties": false
+    },
     "result": {
       "type": "string",
       "enum": [
@@ -138,6 +284,9 @@
         "DETECTED",
         "INCOMPLETE"
       ]
+    },
+    "sha256": {
+      "type": "string"
     },
     "verdict_text": {
       "type": "string"

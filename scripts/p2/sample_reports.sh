@@ -37,7 +37,7 @@ printf 'notes\n' > "$R/tree/home/notes.txt"
 printf 'schema_version = 1\n[scan]\nworkers = 2\n' > "$R/etc/imvscan/imvscan.toml"
 
 run 01-signatures-compile.json signatures compile
-run 02-scan-detected.json scan --all "$R/tree"
+run 02-scan-detected.json scan --format json --all "$R/tree"
 run 03-scan-human-warm-cache.txt scan --format human "$R/tree"
 run 04-report-latest.txt report latest
 run 05-report-list.txt report list

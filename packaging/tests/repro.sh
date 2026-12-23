@@ -25,6 +25,7 @@
 #   repro.sh --compare DIR_A DIR_B            (compare two existing build outputs)
 # shell-rules: no errexit, test harness: failures are counted and decide the exit code at the end
 set -u
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib.sh
@@ -36,7 +37,7 @@ export LC_ALL=C
 compare() { # A B
     t_case compare
     n=0
-    for f in "$1"/*.deb "$1"/*.tar.gz "$1"/*.rpm "$1"/*.cdx.json "$1"/rpm-input/imvscan.spec "$1"/rpm-input/stage.tar; do
+    for f in "$1"/*.deb "$1"/*.tar.gz "$1"/*.rpm "$1"/*.cdx.json "$1"/install.sh "$1"/rpm-input/imvscan.spec "$1"/rpm-input/stage.tar; do
         [ -f "$f" ] || continue
         rel=${f#"$1"/}
         n=$((n + 1))

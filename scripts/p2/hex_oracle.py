@@ -84,7 +84,7 @@ def inst(r, content, alpha):
 
 
 def scan(binary, rules, data):
-    o = subprocess.run([binary, "scan", "--rules", rules, "--all", "--workers", "4", data], capture_output=True)
+    o = subprocess.run([binary, "scan", "--format", "json", "--rules", rules, "--all", "--workers", "4", data], capture_output=True)
     rep = json.loads(o.stdout)
     files = {}
     for f in rep["files"]:

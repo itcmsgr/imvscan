@@ -1,0 +1,37 @@
+{
+  "provider": "stratosphere-yara",
+  "id": "bundled-20210708-2a4033559bea-7e370e76",
+  "imported_at": "2021-07-08T17:51:45Z",
+  "files": [
+    {
+      "name": "generic_backdoor_ircflubotnet.yar",
+      "format": "yara",
+      "size": 338,
+      "sha256": "29f30146ca8f6678c2878b3331dd99d3fbae1057e341fb730a7dcb6a17ebe666"
+    },
+    {
+      "name": "linux_backdoor_godlua.yar",
+      "format": "yara",
+      "size": 1050,
+      "sha256": "9ea69ae0c4b8cb8a4bafa47eddee79769523b90383e825b62423ec324b13fb99"
+    },
+    {
+      "name": "linux_ddos_freakout.yar",
+      "format": "yara",
+      "size": 820,
+      "sha256": "aa56f0866440eaf97241554a45c86ac7889084fdb4136ccc3ecb46967c57beba"
+    },
+    {
+      "name": "linux_miner_doki.yar",
+      "format": "yara",
+      "size": 627,
+      "sha256": "c5f10f97cf6e0700fe426f3b8b2d4bf87c045a9fc9b20080bf20d05db2cb6c1c"
+    },
+    {
+      "name": "linux_trojan_anchorTrickbot.yar",
+      "format": "yara",
+      "size": 1289,
+      "sha256": "2cf3cbf65fbcd06062353a3505aaa72b6e86741a9b925626e830b1742a3f72e5"
+    }
+  ]
+}

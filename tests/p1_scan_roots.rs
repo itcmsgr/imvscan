@@ -26,11 +26,12 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::PrivateDir;
 
 /// The EICAR anti-malware test string, assembled at run time so it never appears whole in
 /// the repository.
@@ -42,15 +43,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-struct Root(PathBuf);
+struct Root(PrivateDir);
 impl Root {
     /// A portable root with one local rule (EICAR) in both a generation and a `--rules` directory.
     fn new(tag: &str) -> Self {
-        let r = std::env::temp_dir().join(format!("imvscan-sr-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
-        let _ = fs::remove_dir_all(&r);
-        fs::create_dir_all(&r).unwrap();
+        let r = PrivateDir::new(tag);
         // Canonical, so expected paths do not depend on symlinks in the temporary directory.
-        let r = Root(fs::canonicalize(&r).unwrap());
+        let r = Root(r);
         let rule = format!("Test.EICAR:0:*:{}\n", hex(b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"));
         r.w("etc/imvscan/rules.d/local.ndb", rule.as_bytes());
         r.w("rules/local.ndb", rule.as_bytes());
@@ -86,11 +85,6 @@ impl Root {
         let (c, v, e) = self.run(&a);
         assert!(v.is_object(), "no JSON report (exit {c}): {e}");
         (c, v)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -231,6 +225,49 @@ fn resolved_root_without_symlinks_has_no_given_paths() {
         assert_eq!(v["roots"], serde_json::json!([tree]));
         assert!(v.get("roots_given").is_none(), "absent when nothing differs (backward compatible): {v:#}");
     }
+}
+
+/// A root on a pseudo filesystem (directory or file, also reached through a symlink) is
+/// refused before anything is scanned: exit 3, no report, no scan record, even next to a
+/// valid root.
+#[test]
+fn a_root_on_a_pseudo_filesystem_is_refused_without_a_result() {
+    let r = Root::new("pseudo");
+    r.w("clean/a.txt", b"clean");
+    symlink("/proc/sys/kernel/random", r.p("to-proc")).unwrap();
+    let clean = s(&r.p("clean"));
+    let rules = s(&r.p("rules"));
+    for given in ["/proc/sys/kernel/random".to_string(), "/proc/version".to_string(), s(&r.p("to-proc"))] {
+        for stateful in [false, true] {
+            let mut a = vec!["scan", "--format", "json"];
+            if !stateful {
+                a.extend(["--rules", &rules]);
+            }
+            a.extend([clean.as_str(), given.as_str()]);
+            let (code, v, e) = r.run(&a);
+            let ctx = format!("{} {given}: {e} {v:#}", mode(stateful));
+            assert_eq!(code, 3, "{ctx}");
+            assert!(v.is_null(), "no report: {ctx}");
+            assert!(e.contains("pseudo filesystem (proc)"), "{ctx}");
+        }
+    }
+    let (_, v, _) = r.run(&["report", "list", "--format", "json"]);
+    assert!(!v.to_string().contains("SCAN-"), "a refused scan leaves no record: {v:#}");
+}
+
+/// The report of a scan that crosses mounts names the pseudo filesystems it left out.
+/// `/dev` holds a mounted devpts, so no privilege is needed.
+#[test]
+fn an_excluded_pseudo_filesystem_is_a_counted_scope_exclusion() {
+    let r = Root::new("devpts");
+    let rules = s(&r.p("rules"));
+    let (_, v, e) = r.run(&["scan", "--all", "--format", "json", "--cross-mounts", "--rules", &rules, "/dev"]);
+    let sc = &v["scope_coverage"];
+    assert!(sc["policy_excluded_by_reason"]["pseudo_filesystem"].as_u64() >= Some(1), "{e} {sc:#}");
+    assert_ne!(sc["coverage"], "COMPLETE", "{sc:#}");
+    let f = file(&v, "/dev/pts");
+    assert_eq!((&f["disposition"], &f["verdict"]), (&Value::from("SKIPPED"), &Value::from("NOT_EVALUATED")));
+    assert_eq!(f["reasons"], serde_json::json!([{ "pseudo_filesystem": "devpts" }]));
 }
 
 /// A subdirectory replaced by another directory between discovery and open is reported

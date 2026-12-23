@@ -26,6 +26,7 @@
 #   scripts/ci/check-headers.sh --self-test        prove every rule can fail (falsifiability)
 # Exit: 0 ok · 1 violations · 2 usage or manifest error.
 set -eu
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
 if [ "${1:-}" = "--self-test" ]; then

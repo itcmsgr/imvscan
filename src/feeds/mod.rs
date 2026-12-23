@@ -15,6 +15,7 @@
 //
 // Assisted-by: Claude Code (Anthropic) — registry and handoff implementation and lifecycle tests
 // Assisted-by: ChatGPT (OpenAI) — signature-provider, BYOL and staging-handoff design
+// Assisted-by: Claude Code (Anthropic) — managed-directory mode changes and same-descriptor import copy
 // =============================================================================
 //! Single Feed Registry (ADR-037) and the local-import staging handoff (ADR-034).
 //!
@@ -30,7 +31,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -212,7 +213,8 @@ fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, FeedError> {
 }
 
 fn read_toml<T: for<'de> Deserialize<'de>>(p: &Path) -> Result<T, FeedError> {
-    let s = std::fs::read_to_string(p).map_err(|e| FeedError(format!("{}: {e}", p.display())))?;
+    // An administrator may link to a settings file kept elsewhere.
+    let s = crate::platform::read_regular_text(p, false, 1 << 20).map_err(|e| FeedError(format!("{}: {e}", p.display())))?;
     toml::from_str(&s).map_err(|e| FeedError(format!("{}: {}", p.display(), e.message())))
 }
 
@@ -284,8 +286,8 @@ impl Registry {
         let credential = match &cred_ref {
             None => "not required".to_string(),
             Some(r) if !valid_id(r) => "invalid reference".to_string(),
-            Some(r) => match std::fs::metadata(paths.secrets.join(r)) {
-                Ok(m) if m.permissions().mode() & 0o077 != 0 => "present, permissions too open".to_string(),
+            Some(r) => match crate::platform::open_path(&paths.secrets.join(r)) {
+                Ok((_, st)) if st.st_mode & 0o077 != 0 => "present, permissions too open".to_string(),
                 Ok(_) => "present".to_string(),
                 Err(_) => "missing".to_string(),
             },
@@ -374,15 +376,50 @@ pub fn sha256_hex(b: &[u8]) -> String {
     sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Size and SHA-256 of the regular file `p` (opened once, [`crate::platform::open_regular`]).
+/// For a check only: a caller that also uses the content reads it from the descriptor it
+/// hashed ([`copy_hashed`]), never by opening the path again.
 pub fn sha256_file(p: &Path) -> std::io::Result<(u64, String)> {
-    let mut f = std::fs::File::open(p)?;
+    let mut f = crate::platform::open_regular(p, false)?;
     let mut h = Sha256::new();
     let n = std::io::copy(&mut f, &mut h)?;
-    Ok((n, h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    Ok((n, hex_digest(h)))
+}
+
+fn hex_digest(h: Sha256) -> String {
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes through to `out` and hashes exactly the bytes written.
+struct HashingWriter<'a, W: Write> {
+    out: &'a mut W,
+    h: Sha256,
+    n: u64,
+}
+
+impl<W: Write> Write for HashingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let k = self.out.write(buf)?;
+        self.h.update(&buf[..k]);
+        self.n += k as u64;
+        Ok(k)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Copy `inp` to `out` in one pass and return the size and SHA-256 of the bytes copied:
+/// what is verified is exactly what was written, read from the one open descriptor.
+pub fn copy_hashed(inp: &mut std::fs::File, out: &mut impl Write) -> std::io::Result<(u64, String)> {
+    let mut w = HashingWriter { out, h: Sha256::new(), n: 0 };
+    std::io::copy(inp, &mut w)?;
+    let n = w.n;
+    Ok((n, hex_digest(w.h)))
 }
 
 fn fsync_dir(p: &Path) -> std::io::Result<()> {
-    std::fs::File::open(p)?.sync_all()
+    crate::platform::sync_dir(p)
 }
 
 pub fn handoff_dir(paths: &Paths, provider: &str) -> PathBuf {
@@ -412,18 +449,15 @@ pub fn snapshot_time(id: &str) -> Option<String> {
 pub fn import(paths: &Paths, provider: &str, src: &Path, now: &str) -> Result<SnapshotManifest, FeedError> {
     let base = paths.feeds_state.join(provider);
     let hand = handoff_dir(paths, provider);
-    crate::platform::ensure_dir(&hand, crate::platform::DIR_MODE, &crate::platform::paths::TrustPolicy::for_process())
+    let hand_dir = crate::platform::ensure_app_dir(&hand, crate::platform::DIR_MODE, &crate::platform::paths::TrustPolicy::for_process())
         .map_err(|e| FeedError(e.to_string()))?;
     let id = snapshot_id(now, std::process::id());
     let staging = base.join(format!(".staging-{id}"));
     std::fs::create_dir(&staging).map_err(|e| FeedError(format!("{}: {e}", staging.display())))?;
     let result = (|| {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(src)
-            .map_err(|e| FeedError(format!("{}: {e}", src.display())))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
-            .collect();
-        entries.sort();
+        // Regular files only, as listed (symlinks are not followed); the type is checked
+        // again on the descriptor that is copied.
+        let entries = crate::platform::regular_entries(src).map_err(|e| FeedError(format!("{}: {e}", src.display())))?;
         let mut files = Vec::new();
         let mut skipped = Vec::new();
         for p in entries {
@@ -439,10 +473,11 @@ pub fn import(paths: &Paths, provider: &str, src: &Path, now: &str) -> Result<Sn
                 .mode(0o640)
                 .open(&dst)
                 .map_err(|e| FeedError(format!("{}: {e}", dst.display())))?;
-            let mut inp = std::fs::File::open(&p).map_err(|e| FeedError(format!("{}: {e}", p.display())))?;
-            std::io::copy(&mut inp, &mut out).map_err(|e| FeedError(e.to_string()))?;
+            // One open (no symlink followed, regular file checked on the descriptor): the
+            // digest recorded is that of the bytes copied from it.
+            let mut inp = crate::platform::open_regular(&p, true).map_err(|e| FeedError(format!("{}: {e}", p.display())))?;
+            let (size, sha256) = copy_hashed(&mut inp, &mut out).map_err(|e| FeedError(format!("{}: {e}", p.display())))?;
             out.sync_all().map_err(|e| FeedError(e.to_string()))?;
-            let (size, sha256) = sha256_file(&dst).map_err(|e| FeedError(e.to_string()))?;
             files.push(SnapshotFile { name, format: fmt.name().into(), size, sha256 });
         }
         if files.is_empty() {
@@ -460,8 +495,9 @@ pub fn import(paths: &Paths, provider: &str, src: &Path, now: &str) -> Result<Sn
         std::fs::rename(&staging, &final_dir).map_err(|e| FeedError(e.to_string()))?;
         fsync_dir(&hand).map_err(|e| FeedError(e.to_string()))?;
         // Handoff: published snapshots are read-only (enforced by identity separation in P5):
-        // the snapshot files and manifest 0440, the directory 0550, set on descriptors.
-        crate::platform::set_tree_mode(&final_dir, 0o550, Some(0o440));
+        // the snapshot files and manifest 0440, the directory 0550, set on descriptors, only
+        // on what this import created (anything else is refused and left unchanged).
+        crate::platform::set_tree_mode(&hand_dir, std::ffi::OsStr::new(&id), 0o550, Some(0o440)).map_err(|e| FeedError(e.to_string()))?;
         Ok(m)
     })();
     if result.is_err() {
@@ -493,10 +529,10 @@ pub fn latest_snapshot(paths: &Paths, provider: &str) -> Result<Option<(PathBuf,
 /// Snapshot of `provider` that is part of the package, if the provider is a bundled one.
 pub fn bundled_snapshot(paths: &Paths, st: &ProviderStatus) -> Result<Option<(PathBuf, SnapshotManifest)>, FeedError> {
     let dir = paths.share_signatures.join(&st.id);
-    if st.acquisition_method != BUNDLED || !dir.join("manifest.json").exists() {
+    if st.acquisition_method != BUNDLED {
         return Ok(None);
     }
-    let m = read_manifest(&dir)?;
+    let Some(m) = manifest_if_present(&dir)? else { return Ok(None) };
     if m.provider != st.id || !m.id.starts_with("bundled-") {
         return err(format!("{}: manifest does not match its location", dir.display()));
     }
@@ -516,8 +552,17 @@ pub fn effective_snapshot(paths: &Paths, st: &ProviderStatus) -> Result<Option<(
 }
 
 fn read_manifest(dir: &Path) -> Result<SnapshotManifest, FeedError> {
-    serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(|e| FeedError(format!("{}: {e}", dir.display())))?)
-        .map_err(|e| FeedError(format!("{}/manifest.json: {e}", dir.display())))
+    manifest_if_present(dir)?.ok_or_else(|| FeedError(format!("{}: no manifest.json", dir.display())))
+}
+
+/// `None`: there is no manifest. One that cannot be read is an error, never "absent".
+fn manifest_if_present(dir: &Path) -> Result<Option<SnapshotManifest>, FeedError> {
+    let p = dir.join("manifest.json");
+    let bytes = match crate::platform::read_regular(&p, false, 64 << 20) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        r => r.map_err(|e| FeedError(format!("{}: {e}", p.display())))?,
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| FeedError(format!("{}: {e}", p.display())))
 }
 
 #[cfg(test)]

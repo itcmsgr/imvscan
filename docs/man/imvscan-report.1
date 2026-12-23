@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-report 1  "imvscan 0.1.0" "iMVScan Manual"
+.TH imvscan-report 1  "imvscan 0.2.0" "iMVScan Manual"
 .SH NAME
 imvscan\-report \- Persisted scan reports (all derived from the canonical scan report)
 .SH SYNOPSIS
@@ -30,6 +30,12 @@ Full canonical report of one scan (JSON)
 .TP
 imvscan\-report\-detections(1)
 Detections of a scan (default: latest)
+.TP
+imvscan\-report\-compare(1)
+Changes since the previous scan of the same paths: new, still present and gone detections (default: latest)
+.TP
+imvscan\-report\-html(1)
+Report of a scan as one HTML page (default: latest)
 .TP
 imvscan\-report\-coverage(1)
 Coverage of a scan: complete / partial / not scanned, with reasons (default: latest)

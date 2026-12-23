@@ -14,6 +14,7 @@
 // meta:mutates="none"
 //
 // Assisted-by: Claude Code (Anthropic) — escaping design, implementation and unit tests
+// Assisted-by: Claude Code (Anthropic) — HTML escaping
 // =============================================================================
 //! Terminal-safe rendering of untrusted strings: the single escaping authority.
 //!
@@ -124,6 +125,23 @@ pub fn escape_text(s: &str) -> Cow<'_, str> {
     escape(s, false)
 }
 
+/// One untrusted value inside HTML text or a quoted attribute: escaped like a field (so no
+/// control or invisible character can hide or reorder text), then the HTML special characters.
+pub fn html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in escape(s, true).chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// `Display` adapter for an untrusted field; honours width and alignment (`{:<32}`).
 pub struct Field<'a>(&'a str);
 
@@ -190,5 +208,12 @@ mod tests {
     fn display_adapter_pads_the_escaped_form() {
         assert_eq!(format!("[{:<8}]", field("a\x1b")), "[a\\x1b   ]");
         assert_eq!(format!("{}", field("p\u{202e}")), "p\\u{202e}");
+    }
+
+    #[test]
+    fn html_escapes_markup_quotes_and_controls() {
+        assert_eq!(html("<a href=\"x\" b='y'>&amp;</a>"), "&lt;a href=&quot;x&quot; b=&#39;y&#39;&gt;&amp;amp;&lt;/a&gt;");
+        assert_eq!(html("a\nb\u{202e}c\u{1b}\\"), "a\\x0ab\\u{202e}c\\x1b\\\\");
+        assert_eq!(html("/srv/é.php"), "/srv/é.php");
     }
 }

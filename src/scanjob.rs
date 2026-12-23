@@ -5,7 +5,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 //
 // Purpose: Scan job: single producer of the canonical scan report, persistence, completion, failure or interruption record, retention and metrics publication
-// Implements: ADR-044, ADR-045, ADR-046, R39
+// Implements: ADR-044, ADR-045, ADR-046, R39, ADR-072
 //
 // meta:type="module"
 // meta:owner="Antonios Voulvoulis / ITCMS"
@@ -18,6 +18,8 @@
 // Assisted-by: Claude Code (Anthropic) — interrupted-job recording with partial report
 // Assisted-by: Claude Code (Anthropic) — recorded scan policy for scan comparison
 // Assisted-by: Claude Code (Anthropic) — automatic migration notice
+// Assisted-by: Claude Code (Anthropic) — job resources from the manual-mode governor
+// Assisted-by: Claude Code (Anthropic) — exit code of an unrecorded result, administrator summary and groups
 // =============================================================================
 //! The scan job: the single producer of a canonical `ScanReport` (ADR-044).
 //!
@@ -52,17 +54,19 @@
 //! that is already finishing.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use crate::config::Config;
-use crate::engine::{ScanOptions, cache, scan};
-use crate::filesystem::reader::HoleBudget;
-use crate::filesystem::walker::WalkOptions;
+use crate::engine::{ScanOptions, cache, scan_all};
+use crate::filesystem::walker::{WalkOptions, pseudo_root};
 use crate::platform::paths::Paths;
 use crate::platform::{CancelToken, failure, rfc3339_utc};
+use crate::reporting::details::resolve_owners;
+use crate::reporting::operator::{Facts, groups, overview};
 use crate::reporting::{
     EXIT_DETECTED, EXIT_INTERNAL, Interrupted, REPORT_SCHEMA_VERSION, ScanReport, StateUnavailable, Timing, active_rules, build_info,
-    counts, detection_coverage, exit_code, metrics, rule_coverage, rule_summary, scope_coverage, select_files, signatures, summary,
+    counts, detection_coverage, exit_code, exit_code_unrecorded, metrics, rule_coverage, rule_summary, scope_coverage, select_files,
+    signatures, summary,
 };
 use crate::signatures::{RuleSet, load_dir};
 use crate::state::Db;
@@ -81,13 +85,16 @@ pub struct Request<'a> {
     /// `--full`: ignore cached results (fresh results are still stored).
     pub full: bool,
     pub all_files: bool,
+    /// Also report exact duplicate files (`--duplicates`).
+    pub duplicates: Option<crate::intel::duplicates::Options>,
     /// Cooperative cancellation (see the module documentation).
     pub cancel: CancelToken,
 }
 
 pub struct Outcome {
     pub report: ScanReport,
-    /// Exit code after state handling (may be EXIT_INTERNAL if the record could not be committed).
+    /// Exit code of the process, after state handling: EXIT_INTERNAL when the result could not be
+    /// recorded (no detection). Always equal to `report.exit_code`.
     pub exit_code: i32,
     pub report_path: Option<PathBuf>,
     pub cache: Option<CacheStats>,
@@ -131,11 +138,28 @@ fn state_err(e: crate::state::StateError) -> JobError {
     JobError { operational: !e.prerequisite, message: e.message }
 }
 
-pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
-    let cfg = req.config;
+/// Settings with which every scan is refused (also asked by `doctor`).
+pub fn check_settings(cfg: &crate::config::Config) -> Result<(), JobError> {
     if cfg.scan.workers == 0 || cfg.scan.max_body_size == 0 {
         return Err(JobError::config("scan.workers and scan.max_body_size must be > 0"));
     }
+    Ok(())
+}
+
+/// Refuses resolved roots of which one lies on a pseudo filesystem (also asked by `doctor`).
+pub fn refuse_pseudo_roots(roots: &[PathBuf]) -> Result<(), JobError> {
+    match roots.iter().find_map(|r| pseudo_root(r).map(|fs| (r, fs))) {
+        Some((root, fs)) => Err(JobError::config(format!(
+            "refusing to scan: {} is on a pseudo filesystem ({fs}), which holds kernel interfaces, not stored files",
+            root.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
+    let cfg = req.config;
+    check_settings(cfg)?;
     if req.roots.is_empty() {
         return Err(JobError::config("no scan paths given and scan.roots is empty"));
     }
@@ -171,6 +195,9 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     let p = req.paths;
     let (roots, roots_given) = resolve_roots(&req.roots);
     let root_strs: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    // A root on a pseudo filesystem holds no stored files to scan: refused before any scan
+    // record exists (an argument error), so it can never look like a scanned scope.
+    refuse_pseudo_roots(&roots)?;
 
     let mut db = None;
     // A damaged state database (empty, not SQLite, corrupt, foreign) never prevents detection:
@@ -217,43 +244,55 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     // From here on the job has a `running` record: any way out other than the completion
     // transaction must record it as `failed`.
     let mut guard = FailGuard { paths: p.filter(|_| db.is_some()), metrics: &cfg.metrics, id: scan_id.clone() };
-    let fps = manifest.as_ref().map(|m| crate::generation::fingerprints(m, cfg.scan.max_body_size));
+    // Resources come from the governor (manual mode: the configured worker count, no
+    // adaptation) and the job's fixed limit policy; the job's token is its one stop path.
+    let governor = crate::governor::GovernorHandle::manual(cfg.scan.workers, crate::governor::Ceilings::from_config(cfg))
+        .map_err(|e| JobError::config(e.to_string()))?;
+    let budget = governor.job_budget(crate::governor::JobClass::Reader, crate::governor::LimitPolicy::from_config(cfg), req.cancel.clone());
+    let policy = budget.policy();
+    let fps = manifest.as_ref().map(|m| crate::generation::fingerprints(m, policy.coverage.max_body_size));
     let cache_ctx = match (&db, p, &fps) {
         (Some(_), Some(p), Some(f)) if cfg.scan.incremental => Some(cache::CacheCtx { db: p.db_file(), fps: f.clone(), reuse: !req.full }),
         _ => None,
     };
     let opts = ScanOptions {
-        workers: cfg.scan.workers,
-        max_body: cfg.scan.max_body_size,
-        yara_timeout: Duration::from_secs(cfg.scan.yara_timeout_s),
         walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts },
         cache: cache_ctx,
-        cancel: Some(req.cancel.clone()),
-        hole_budget: cfg.scan.sparse_hole_base.bytes().map(|base| HoleBudget { base, factor: cfg.scan.sparse_hole_factor }),
-        ..ScanOptions::default()
+        duplicates: req.duplicates,
+        ..ScanOptions::governed(&budget)
     };
     let t1 = Instant::now();
-    let files = scan(&roots, &rs, &opts);
+    let (files, duplicates) = scan_all(&roots, &rs, &opts);
     let scan_ms = t1.elapsed().as_millis() as u64;
     // Decided once, here: a request that arrives later does not stop a finishing job.
     let interrupted = req.cancel.requested();
     failure::fault_point("after_scan");
+    let previous_detections = match (&db, p) {
+        (Some(d), Some(p)) if interrupted.is_none() => {
+            previous_detections(p, d, &policy_key(&cfg.scan), &root_strs, started_unix.as_secs() as i64, &scan_id, &files)
+        }
+        _ => None,
+    };
 
     let c = counts(&files);
-    let (code, result) = exit_code(&c, interrupted.is_some());
+    let (code, result) = exit_code(&c, interrupted.is_some(), duplicates.as_ref().is_some_and(|d| !d.complete));
     let m = metrics(&files, c.files_scanned, Timing { load_ms, scan_ms, wall_ms: t0.elapsed().as_millis() as u64 });
-    let (dc, rc) = (detection_coverage(&files), rule_coverage(&rs));
+    let (sc, dc, rc) = (scope_coverage(&files, interrupted.is_some()), detection_coverage(&files), rule_coverage(&rs));
+    let detected = files.iter().filter(|f| !f.findings.is_empty());
+    let mut facts = Facts::of(&c, result, &sc, &dc, &rc, state_unavailable.is_some(), duplicates.as_ref());
+    facts.findings_in_views = files.iter().flat_map(|f| &f.findings).filter(|x| x.content_view.is_some()).count() as u64;
     let report = ScanReport {
         schema_version: REPORT_SCHEMA_VERSION,
         scan_id: scan_id.clone(),
         summary: summary(&c, result, interrupted.is_some(), &dc, &rc),
+        overview: overview(&facts),
         build: build_info(),
         started_at: rfc3339_utc(started),
         completed_at: rfc3339_utc(SystemTime::now()),
         roots: root_strs.clone(),
         roots_given,
         options: serde_json::json!({
-            "workers": cfg.scan.workers, "max_body_size": cfg.scan.max_body_size, "yara_timeout_s": cfg.scan.yara_timeout_s,
+            "workers": budget.grants().workers, "max_body_size": policy.coverage.max_body_size, "yara_timeout_s": policy.object.yara_timeout_s,
             "cross_mounts": cfg.scan.cross_mounts, "profile": "default", "mode": mode,
             "sparse_hole_base": cfg.scan.sparse_hole_base, "sparse_hole_factor": cfg.scan.sparse_hole_factor,
             "generation": manifest.as_ref().map(|m| m.id.clone()),
@@ -266,10 +305,13 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
         complete: interrupted.is_none(),
         result,
         exit_code: code,
+        detection_groups: groups(detected.map(|f| (f.path.as_str(), f.findings.len() as u64))),
         files: Vec::new(),
         state_unavailable: state_unavailable.map(|reason| StateUnavailable { reason }),
         interrupted: interrupted.map(|code| Interrupted { code }),
-        scope_coverage: scope_coverage(&files, interrupted.is_some()),
+        duplicates,
+        previous_detections,
+        scope_coverage: sc,
         detection_coverage: dc,
         rule_coverage: rc,
     };
@@ -277,14 +319,20 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     let Some(mut db) = db else {
         let mut report = report;
         report.files = select_files(files, req.all_files);
-        // A damaged state database is signalled only by `report.state_unavailable`; the
-        // caller decides how to report it and the process exit code.
-        return Ok(Outcome { report, exit_code: code, report_path: None, cache: None, notices, operational_failures: Vec::new() });
+        resolve_owners(&mut report.files);
+        // A damaged state database: the result stays, but nothing was recorded, so the exit code
+        // is that of an operational failure unless something was detected.
+        if report.state_unavailable.is_some() {
+            report.exit_code = exit_code_unrecorded(code);
+        }
+        let exit_code = report.exit_code;
+        return Ok(Outcome { report, exit_code, report_path: None, cache: None, notices, operational_failures: Vec::new() });
     };
     let p = p.expect("stateful implies paths");
     let mut report = report;
     let (cache_info, files) = split_cache(files);
     report.files = select_files(files, req.all_files);
+    resolve_owners(&mut report.files);
     if let Some(cancel_code) = interrupted {
         drop(cache_info); // partial results are never cached
         guard.disarm();
@@ -350,9 +398,8 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
             // G-02: no completion record → the persisted report must not survive as if complete.
             let _ = std::fs::remove_file(&staged);
             operational.push(format!("scan record not committed (persisted report withdrawn): {e}"));
-            if exit != EXIT_DETECTED {
-                exit = EXIT_INTERNAL;
-            }
+            exit = exit_code_unrecorded(exit);
+            report.exit_code = exit;
             // Operational failure of the job (the record could not be committed). A detection
             // in this run keeps exit 1 so it is not hidden, but the job itself failed.
             if let Err(f) = db.fail_scan(&scan_id, &format!("internal: completion not committed: {e}"), EXIT_INTERNAL) {
@@ -380,6 +427,29 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     Ok(Outcome { report, exit_code: exit, report_path, cache: cache_stats, notices, operational_failures: operational })
 }
 
+/// What became of the files the previous comparable scan detected (`None` when there was no such
+/// scan, it detected nothing, or its report cannot be read: `report compare` then says so).
+fn previous_detections(
+    p: &Paths,
+    db: &Db,
+    policy: &str,
+    roots: &[String],
+    started: i64,
+    id: &str,
+    files: &[crate::model::FileResult],
+) -> Option<crate::reporting::compare::PreviousDetections> {
+    use crate::reporting::compare::{previous_detections, read_detections};
+    let row = db.comparable_scan_before(policy, roots, started, id).ok()??;
+    let path = PathBuf::from(row.report_path.filter(|_| row.files_detected != Some(0))?);
+    // Persisted reports are only ever read from this mode's reports directory.
+    if path.parent() != Some(p.reports.as_path()) {
+        return None;
+    }
+    let file = crate::platform::open_regular(&path, true).ok()?;
+    let (scan_id, before) = read_detections(std::io::BufReader::new(file)).ok()?;
+    (scan_id == row.id).then(|| previous_detections(scan_id, &before, files))
+}
+
 /// The coverage-relevant scan policy, recorded with each completed scan. Two completed scans
 /// are comparable (the health comparison of incomplete reasons) when their roots and this key
 /// are equal. It holds every option that can change which files are left incomplete or not
@@ -404,7 +474,7 @@ pub fn policy_key(scan: &crate::config::ScanCfg) -> String {
 ///
 /// Returns the roots to walk and, when any of them differs from what was given, the
 /// given paths in the same order (for the report).
-fn resolve_roots(given: &[PathBuf]) -> (Vec<PathBuf>, Option<Vec<String>>) {
+pub fn resolve_roots(given: &[PathBuf]) -> (Vec<PathBuf>, Option<Vec<String>>) {
     let roots: Vec<PathBuf> = given.iter().map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone())).collect();
     let given_strs = if roots.iter().zip(given).any(|(r, g)| r.as_os_str() != g.as_os_str()) {
         Some(given.iter().map(|g| g.to_string_lossy().into_owned()).collect())
@@ -446,7 +516,7 @@ fn record_interruption(
     p: &Paths,
     mcfg: &crate::config::MetricsCfg,
     db: &mut Db,
-    report: ScanReport,
+    mut report: ScanReport,
     cancel_code: usize,
     mut notices: Vec<String>,
 ) -> Outcome {
@@ -483,7 +553,10 @@ fn record_interruption(
         let _ = std::fs::remove_file(&pp);
     }
     publish_metrics(p, mcfg, db, &mut notices);
-    let exit_code = if operational.is_empty() || report.exit_code == EXIT_DETECTED { report.exit_code } else { EXIT_INTERNAL };
+    if !operational.is_empty() {
+        report.exit_code = exit_code_unrecorded(report.exit_code);
+    }
+    let exit_code = report.exit_code;
     let report_path = if recorded { linked.map(PathBuf::from) } else { None };
     Outcome { report, exit_code, report_path, cache: None, notices, operational_failures: operational }
 }
@@ -555,7 +628,7 @@ fn staged_report(reports: &Path, scan_id: &str) -> PathBuf {
 
 fn publish_staged(staged: &Path, rp: &Path) -> std::io::Result<()> {
     std::fs::rename(staged, rp)?;
-    std::fs::File::open(rp.parent().unwrap_or(Path::new(".")))?.sync_all()
+    crate::platform::sync_dir(rp.parent().unwrap_or(Path::new(".")))
 }
 
 /// Settle staged reports left by a crash (P3-SC-01): publish the report of a committed

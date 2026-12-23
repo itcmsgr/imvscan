@@ -21,6 +21,7 @@
 # if the gate passed before the mutation, fails after it, and its output names the expected reason, so a
 # gate that merely crashes does not count.
 set -euo pipefail
+unset CDPATH
 BIN=$(realpath -- "${1:?usage: gates-selftest.sh IMVSCAN_BINARY}")
 cd "$(dirname "$0")/../.."
 SRC=$PWD
@@ -80,6 +81,8 @@ expect "shellcheck: script without .sh suffix" 'SC2086' "$BAD scripts/ci/zz-bad"
 expect "shellcheck: empty file list" 'no file' ':' make shellcheck SHELL_SCRIPTS=
 expect "shell syntax error" 'syntax error|unexpected' 'printf "#!/bin/sh\nset -eu\nif true; then\n" > scripts/ci/zz-bad.sh' make lint-scripts
 expect "suppression without a reason" 'S3' 'printf "#!/bin/sh\nset -eu\n# shellcheck disable=SC2086\n:\n" > scripts/ci/zz-bad.sh' make lint-scripts
+expect "test directory named after the process id" 'zz\.rs:1: T1' 'printf "fn x() { std::env::temp_dir().join(std::process::id().to_string()); }\n" > tests/zz.rs' make lint-scripts
+expect "fixed directory in a script" 'zz-bad\.sh:3: S5 fixed name' 'printf "#!/bin/sh\nset -eu\nmkdir -p /var/tmp/x\n" > scripts/ci/zz-bad.sh' make lint-scripts
 expect "python syntax error" 'SyntaxError' 'printf "def x(:\n" > scripts/ci/zz.py' make lint-scripts
 expect "broken TOML" 'TOML' 'printf "a = = 1\n" > data/feeds/zz.toml' make lint-scripts
 expect "broken YAML" 'yaml' 'printf "a: [1\n" > .github/workflows/zz.yml' make lint-scripts
@@ -121,4 +124,4 @@ fi
 
 [ "$SRC" = "$PWD" ] || exit 2
 echo "gates-selftest: $pass passed, $fail failed"
-[ "$fail" -eq 0 ] && [ "$pass" -eq 22 ]
+[ "$fail" -eq 0 ] && [ "$pass" -eq 24 ]

@@ -53,6 +53,11 @@ pub(crate) fn stdout_loss() -> Option<&'static StdoutLoss> {
     STDOUT_LOSS.get()
 }
 
+/// Standard output is an interactive terminal.
+pub(crate) fn stdout_is_terminal() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
+}
+
 fn write_stdout(bytes: &[u8]) {
     if STDOUT_LOSS.get().is_some() {
         return;
