@@ -28,6 +28,7 @@ Rules (any violation is an error, never a warning):
   * every licence expression is parsed (AND, OR, WITH, and the legacy "/") and must be satisfied
     by texts found in the crate source or in packaging/licenses/sources.toml;
   * supplementary texts are pinned by crate version and SHA-256, unused entries are refused;
+  * a dead repository address is replaced only for the recorded crate version and declared address;
   * texts are merged only when they are identical after line-end normalisation, so a different
     copyright line always stays a different text.
 No network access: the crate sources are those cargo has already fetched for Cargo.lock.
@@ -263,6 +264,12 @@ def resolve(crates, supp, supp_texts, pins=None):
         except Problem as x:
             bad.append(f"{who}: {x}")
     bad += [f"{LICDIR}/sources.toml: {n} {v} is not in the shipped graph (stale entry)" for n, v in sorted(set(extra) - used)]
+    for a in supp.get("address", []):
+        c = crates.get((a["name"], a["version"]))
+        if c is None or c["repository"] != a["declared"]:
+            bad.append(f"{LICDIR}/sources.toml: address of {a['name']} {a['version']}: the shipped graph has no such crate with the declared address (stale entry)")
+        else:
+            c["repository"], c["declared"] = a["repository"], a["declared"]
     for k in supp["component"]:
         k["texts"] = [(f"{LICDIR}/{f}", supp_texts[f]) for f in k["files"]]
         if pins and k.get("pin") and k["version"] != pins[k["pin"]]:
@@ -300,6 +307,7 @@ def rule_sources():
 def notices(crates, comps, targets):
     link = [c for _, c in sorted(crates.items()) if c["linked"]]
     comp = [c for _, c in sorted(crates.items()) if not c["linked"]]
+    moved = [f"`{c['name']}`" for _, c in sorted(crates.items()) if c.get("declared")]
     lic = {}
     for c in link + comp:
         lic[c["license"]] = lic.get(c["license"], 0) + 1
@@ -312,7 +320,8 @@ def notices(crates, comps, targets):
            "## Scope", "",
            "The list is the normal dependency graph of the `imvscan` package, checked for these targets with default and",
            "with all features: " + ", ".join(f"`{t}`" for t in targets) + ".",
-           "A crate that only some targets need is marked. License expressions are as declared by each crate (SPDX).", "",
+           "A crate that only some targets need is marked. License expressions are as declared by each crate (SPDX).",
+           "Repository addresses are as declared" + (f", except for {', '.join(moved)}: the declared address no longer exists." if moved else "."), "",
            "- **Linked**: compiled into the program.",
            "- **Compile time only**: procedural macros and the crates only they use. They run inside the compiler and are",
            "  not part of the program as such, but code they generate is. They are credited in the same way.",
@@ -328,7 +337,7 @@ def notices(crates, comps, targets):
     out += [f"| {k['name']} | {k['version']} | {k.get('spdx') or k['terms']} | {k['shipped_in']} |" for k in comps]
     out += ["", "## Detection rules", "",
             "Unmodified files of these projects, installed below `/usr/share/imvscan/signatures/`. The directory of each source holds its",
-            "licence text (`LICENSE`). Every match names the author of the rule. The authors do not endorse iMVScan.", "",
+            "licence text (`LICENSE`). A report names the author of each rule that it lists. The authors do not endorse iMVScan.", "",
             "| Source | Directory | Revision | Rules | License | Repository |", "|---|---|---|---:|---|---|"]
     out += [f"| {r['name']} | `{r['id']}` | {r['revision']} | {r['rules']} | {r['licence']} | {r['source']} |" for r in rule_sources()]
     out += ["",
@@ -512,6 +521,16 @@ def self_test():
     s = {"crate": [{"names": ["x"], "version": "1.0.0", "files": ["f"]}], "component": []}
     expect("supplement closes the gap", lambda: "used by: x 1.0.0" in render(world(x=crate("x", "BSD-2-Clause", [])), s, {"f": "Redistributions in binary form must reproduce"}))
     expect("stale supplement", lambda: render(world(), s, {"f": "x"}), "stale entry")
+    moved = {**none, "address": [{"name": "x", "version": "1.0.0", "declared": "https://old.example", "repository": "https://new.example"}]}
+
+    def addressed(repository):
+        c = world(x=crate("x", "MIT", [("L", A)], repository=repository))
+        resolve(c, moved, {})
+        return notices(c, [], ["t1", "t2"])
+    expect("dead address is replaced and named", lambda: "| https://new.example |" in addressed("https://old.example")
+           and "except for `x`: the declared address no longer exists." in addressed("https://old.example") and "https://old.example" not in addressed("https://old.example"))
+    expect("changed address makes the replacement stale", lambda: addressed("https://other.example"), "stale entry")
+    expect("replacement for a crate that is not shipped", lambda: resolve(world(), moved, {}), "stale entry")
     old = {"crate": [], "component": [{"name": "rt", "version": "0", "pin": "zig", "files": [], "terms": "x", "shipped_in": "", "url": ""}]}
     expect("component of another toolchain version", lambda: render(world(), old), "pinned toolchain")
     expect("combined expression keeps choices and names each part once",

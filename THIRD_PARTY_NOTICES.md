@@ -10,6 +10,7 @@ The full licence texts and copyright notices are in `THIRD_PARTY_LICENSES.txt`, 
 The list is the normal dependency graph of the `imvscan` package, checked for these targets with default and
 with all features: `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl`.
 A crate that only some targets need is marked. License expressions are as declared by each crate (SPDX).
+Repository addresses are as declared, except for `ascii_tree`, `walrus-macro`: the declared address no longer exists.
 
 - **Linked**: compiled into the program.
 - **Compile time only**: procedural macros and the crates only they use. They run inside the compiler and are
@@ -44,7 +45,7 @@ Crates: 169 (145 linked, 24 compile time only)
 | anstyle | 1.0.15 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 | https://github.com/rust-fuzz/arbitrary/ |
-| ascii_tree | 0.1.1 | MIT | https://github.com/bpressure/ascii_tree |
+| ascii_tree | 0.1.1 | MIT | https://crates.io/crates/ascii_tree |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | bitvec | 1.1.1 | MIT | https://github.com/bitvecto-rs/bitvec |
@@ -208,7 +209,7 @@ Crates: 169 (145 linked, 24 compile time only)
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
-| walrus-macro | 0.26.1 | MIT/Apache-2.0 | https://github.com/rustwasm/walrus/tree/crates/macro |
+| walrus-macro | 0.26.1 | MIT/Apache-2.0 | https://github.com/wasm-bindgen/walrus/tree/main/crates/macro |
 | wasmtime-internal-versioned-export-macros | 48.0.12 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | yara-x-macros | 1.25.0 | BSD-3-Clause | https://github.com/VirusTotal/yara-x |
 
@@ -226,7 +227,7 @@ Crates: 169 (145 linked, 24 compile time only)
 ## Detection rules
 
 Unmodified files of these projects, installed below `/usr/share/imvscan/signatures/`. The directory of each source holds its
-licence text (`LICENSE`). Every match names the author of the rule. The authors do not endorse iMVScan.
+licence text (`LICENSE`). A report names the author of each rule that it lists. The authors do not endorse iMVScan.
 
 | Source | Directory | Revision | Rules | License | Repository |
 |---|---|---|---:|---|---|

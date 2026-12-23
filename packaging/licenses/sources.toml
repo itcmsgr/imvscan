@@ -151,6 +151,20 @@ version = "0.1.1"
 files = ["ascii_tree-MIT.txt"]
 note = "The crate names MIT but ships no licence file and no copyright line; the standard text is given with the declared author."
 
+# Addresses in the published crate that no longer exist. "declared" is the address in the crate: when a new
+# version of the crate names another one, the entry is stale and fails make notices-check.
+[[address]]
+name = "ascii_tree"
+version = "0.1.1"
+declared = "https://github.com/bpressure/ascii_tree"
+repository = "https://crates.io/crates/ascii_tree"
+
+[[address]]
+name = "walrus-macro"
+version = "0.26.1"
+declared = "https://github.com/rustwasm/walrus/tree/crates/macro"
+repository = "https://github.com/wasm-bindgen/walrus/tree/main/crates/macro"
+
 [[component]]
 name = "Rust standard library and runtime"
 version = "1.100.1"

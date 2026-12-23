@@ -71,7 +71,7 @@ arbitrary 1.5.0
 ascii_tree 0.1.1
   Licence: MIT
   Use:     linked
-  Source:  https://github.com/bpressure/ascii_tree
+  Source:  https://crates.io/crates/ascii_tree
   Authors: d.maetzke@bpressure.net
   Note:    The crate names MIT but ships no licence file and no copyright line; the standard text is given with the declared author.
   Texts:   T012
@@ -1008,7 +1008,7 @@ walrus 0.29.0
 walrus-macro 0.26.1
   Licence: MIT/Apache-2.0
   Use:     compile time only
-  Source:  https://github.com/rustwasm/walrus/tree/crates/macro
+  Source:  https://github.com/wasm-bindgen/walrus/tree/main/crates/macro
   Authors: Nick Fitzgerald <fitzgen@gmail.com>
   Texts:   T001, T081
 
