@@ -111,7 +111,7 @@ SUMMARY
 ...
 ```
 
-A scan with exit code 1 can also have files that were not fully checked. All fields are explained in [Reports](REPORTS.md).
+A scan with exit code 1 can also have files that were not fully checked. All fields are explained in [Reports](REPORTS.md). [Sample reports](../samples/README.md) show each result as a page and as JSON.
 
 ## 5. Save the report as a page
 

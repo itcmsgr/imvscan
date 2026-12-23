@@ -59,6 +59,7 @@ docs/compat/**
 docs/community/**
 docs/operations/**
 docs/releases/**
+docs/samples/**
 docs/architecture/ARCHITECTURE_INVENTORY.md
 docs/architecture/architecture-allowlist.toml
 docs/architecture/baseline/**

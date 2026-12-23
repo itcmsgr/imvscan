@@ -164,6 +164,15 @@ This table is about version 0.2.0.
 The scanner skips rule inspection above **8 MiB** by default and does not unpack archives. A zero exit code cannot establish that a host is clean. See the [full exit-code contract](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/exit-codes.md).
 
 <details>
+<summary><strong>Picture: a report page with one match</strong></summary>
+
+<img src="https://raw.githubusercontent.com/itcmsgr/imvscan/main/docs/samples/detected.png" width="700" alt="Report page of iMVScan 0.2.0 with one detected file. The file is a harmless text file, and the rule is a test rule.">
+
+The file is a harmless text file, and the rule is a test rule. [More sample reports (HTML, JSON)](https://github.com/itcmsgr/imvscan/blob/main/docs/samples/README.md)
+
+</details>
+
+<details>
 <summary><strong>Useful commands after a system installation</strong></summary>
 
 ```sh

@@ -1,0 +1,359 @@
+{
+  "schema_version": "0.6",
+  "scan_id": "SCAN-1798052391430-353992",
+  "summary": {
+    "result": "INCOMPLETE",
+    "file_coverage": "PARTIAL",
+    "files_detected": 0,
+    "findings": 0,
+    "files_scanned": 3,
+    "files_incomplete": 1,
+    "files_skipped": 0,
+    "containers_not_unpacked": 0,
+    "rules_received": 907,
+    "rules_active": 906,
+    "rules_not_executed": 0
+  },
+  "overview": {
+    "headline": "No rule matched, but 1 file was not fully checked. This is not a clean result.",
+    "attention": [
+      {
+        "code": "files_incomplete",
+        "text": "1 file not fully checked"
+      }
+    ],
+    "not_checked": [
+      {
+        "code": "size_limit",
+        "kind": "incomplete",
+        "count": 1,
+        "text": "1 file larger than the size limit: the content rules were not applied"
+      }
+    ],
+    "next_steps": [
+      {
+        "code": "raise_size_limit",
+        "text": "To check larger files too, raise --max-body-size (needs more memory)"
+      }
+    ]
+  },
+  "build": {
+    "engine_version": "0.2.0",
+    "arch": "x86_64",
+    "libc": "musl",
+    "yara_mode": "pulley"
+  },
+  "started_at": "2026-12-23T18:59:51.430Z",
+  "completed_at": "2026-12-23T18:59:52.123Z",
+  "roots": [
+    "/var/tmp/example"
+  ],
+  "options": {
+    "workers": 2,
+    "max_body_size": 8388608,
+    "yara_timeout_s": 30,
+    "cross_mounts": false,
+    "profile": "default",
+    "mode": "portable",
+    "sparse_hole_base": 1073741824,
+    "sparse_hole_factor": 4,
+    "generation": "000001",
+    "incremental": true,
+    "full": false
+  },
+  "rules": {
+    "hash_rules": 0,
+    "pattern_rules": 0,
+    "yara_rules": 906,
+    "unsupported": 0,
+    "invalid": 0,
+    "suppressed": 1,
+    "anchor_quality": {
+      "signatures": 0,
+      "multi_part": 0,
+      "anchor_2": 0,
+      "anchor_3": 0,
+      "anchor_4_8": 0,
+      "anchor_9_plus": 0,
+      "reanchored": 0,
+      "weak_offset_bounded": 0,
+      "weak_unbounded": 0
+    },
+    "unique_body_signatures": 0,
+    "unique_anchors": 0,
+    "unique_hashes": 0,
+    "by_provider": {
+      "bartblaze-yara": {
+        "rules_received": 2,
+        "rules_supported": 2,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 0,
+        "exclusion_entries": 0,
+        "rules_active": 2,
+        "feed_size_bytes": 2058,
+        "parse_ms": 21,
+        "format_support_pct": 100.0
+      },
+      "eset-malware-ioc": {
+        "rules_received": 3,
+        "rules_supported": 3,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 0,
+        "exclusion_entries": 0,
+        "rules_active": 3,
+        "feed_size_bytes": 6716,
+        "parse_ms": 3,
+        "format_support_pct": 100.0
+      },
+      "local": {
+        "rules_received": 1,
+        "rules_supported": 1,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 0,
+        "exclusion_entries": 0,
+        "rules_active": 1,
+        "feed_size_bytes": 202,
+        "parse_ms": 1,
+        "format_support_pct": 100.0
+      },
+      "reversinglabs-yara": {
+        "rules_received": 21,
+        "rules_supported": 21,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 0,
+        "exclusion_entries": 0,
+        "rules_active": 21,
+        "feed_size_bytes": 256400,
+        "parse_ms": 121,
+        "format_support_pct": 100.0
+      },
+      "signature-base": {
+        "rules_received": 875,
+        "rules_supported": 875,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 1,
+        "exclusion_entries": 1,
+        "rules_active": 874,
+        "feed_size_bytes": 900023,
+        "parse_ms": 286,
+        "format_support_pct": 100.0
+      },
+      "stratosphere-yara": {
+        "rules_received": 5,
+        "rules_supported": 5,
+        "rules_unsupported": 0,
+        "rules_invalid": 0,
+        "rules_duplicate": 0,
+        "rules_suppressed": 0,
+        "exclusion_entries": 0,
+        "rules_active": 5,
+        "feed_size_bytes": 4124,
+        "parse_ms": 5,
+        "format_support_pct": 100.0
+      }
+    },
+    "reconciled": true,
+    "load": {
+      "parse_ms": 0,
+      "ac_build_ms": 0,
+      "yara_compile_ms": 687
+    }
+  },
+  "signatures": {
+    "generation": "000001",
+    "created_at": "2026-12-23T18:59:49.019Z",
+    "providers": [
+      {
+        "provider": "bartblaze-yara",
+        "version": "53d575275173",
+        "version_date": "2026-12-08",
+        "revision": "bundled-20261208-53d575275173-742c1b0a",
+        "imported_at": null,
+        "rules_received": 2,
+        "rules_active": 2,
+        "rules_suppressed": 0,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      },
+      {
+        "provider": "eset-malware-ioc",
+        "version": "b32ec0c4fba9",
+        "version_date": "2026-12-15",
+        "revision": "bundled-20261215-b32ec0c4fba9-905a37bc",
+        "imported_at": null,
+        "rules_received": 3,
+        "rules_active": 3,
+        "rules_suppressed": 0,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      },
+      {
+        "provider": "local",
+        "version": null,
+        "version_date": null,
+        "revision": null,
+        "imported_at": null,
+        "rules_received": 1,
+        "rules_active": 1,
+        "rules_suppressed": 0,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      },
+      {
+        "provider": "reversinglabs-yara",
+        "version": "e0a0be54aa1e",
+        "version_date": "2025-11-03",
+        "revision": "bundled-20251103-e0a0be54aa1e-1711856a",
+        "imported_at": null,
+        "rules_received": 21,
+        "rules_active": 21,
+        "rules_suppressed": 0,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      },
+      {
+        "provider": "signature-base",
+        "version": "a64d7083c604",
+        "version_date": "2026-12-10",
+        "revision": "bundled-20261210-a64d7083c604-1fb764ec",
+        "imported_at": null,
+        "rules_received": 875,
+        "rules_active": 874,
+        "rules_suppressed": 1,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      },
+      {
+        "provider": "stratosphere-yara",
+        "version": "2a4033559bea",
+        "version_date": "2021-07-08",
+        "revision": "bundled-20210708-2a4033559bea-7e370e76",
+        "imported_at": null,
+        "rules_received": 5,
+        "rules_active": 5,
+        "rules_suppressed": 0,
+        "rules_unsupported": 0,
+        "rules_invalid": 0
+      }
+    ]
+  },
+  "counts": {
+    "files_discovered": 3,
+    "files_scanned": 3,
+    "files_skipped": 0,
+    "files_incomplete": 1,
+    "files_error": 0,
+    "files_detected": 0,
+    "files_cache_hit": 2,
+    "files_hash_reevaluated": 0,
+    "findings": 0,
+    "detections_by_provider": {},
+    "by_verdict": {
+      "NOT_EVALUATED": 1,
+      "NO_MATCH": 2
+    },
+    "by_coverage": {
+      "COMPLETE": 2,
+      "PARTIAL": 1
+    },
+    "by_reason": {
+      "size_limit": 1
+    },
+    "incomplete_by_reason": {
+      "changed_during_scan": 0,
+      "content_incomplete": 0,
+      "hash_incomplete": 0,
+      "io_error": 0,
+      "match_budget": 0,
+      "permission_denied": 0,
+      "size_limit": 1,
+      "sparse_hole_budget": 0,
+      "yara_error": 0,
+      "yara_timeout": 0
+    }
+  },
+  "metrics": {
+    "corpus_bytes": 9437222,
+    "bytes_read": 0,
+    "bytes_not_read": 9437222,
+    "bytes_inspected_hash": 0,
+    "bytes_inspected_pattern": 0,
+    "bytes_inspected_yara": 0,
+    "bytes_hole_zeros": 0,
+    "load_ms": 688,
+    "scan_ms": 1,
+    "wall_ms": 692,
+    "cpu_time_ms": 680,
+    "peak_rss_bytes": 54083584,
+    "files_scanned_per_sec": 3000.0,
+    "effective_mib_per_sec": 9000.036239624023,
+    "read_mib_per_sec": 0.0
+  },
+  "complete": true,
+  "result": "INCOMPLETE",
+  "exit_code": 2,
+  "detection_groups": {
+    "total": 0,
+    "groups": [],
+    "groups_omitted": 0,
+    "files_omitted": 0
+  },
+  "files": [
+    {
+      "path": "/var/tmp/example/public_html/large.log",
+      "size": 9437184,
+      "disposition": "SCANNED",
+      "verdict": "NOT_EVALUATED",
+      "coverage": "PARTIAL",
+      "reasons": [
+        "size_limit"
+      ]
+    }
+  ],
+  "previous_detections": {
+    "previous_scan_id": "SCAN-1798052390700-353982",
+    "not_verified": [],
+    "omitted": 0
+  },
+  "scope_coverage": {
+    "coverage": "COMPLETE",
+    "policy_excluded": 0,
+    "policy_excluded_by_reason": {},
+    "policy_excluded_paths": [],
+    "policy_excluded_paths_truncated": false,
+    "failed": 0,
+    "interrupted": false
+  },
+  "detection_coverage": {
+    "coverage": "PARTIAL",
+    "files_partial": 1,
+    "by_reason": {
+      "size_limit": 1
+    },
+    "containers_not_unpacked": 0,
+    "containers_by_format": {},
+    "container_paths": [],
+    "container_paths_truncated": false
+  },
+  "rule_coverage": {
+    "rules_received": 907,
+    "rules_active": 906,
+    "rules_suppressed": 1,
+    "rules_unsupported": 0,
+    "rules_invalid": 0,
+    "active_pct": 99.9,
+    "complete": true,
+    "formats_not_executed": [],
+    "formats_partially_executed": []
+  }
+}
