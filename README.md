@@ -36,6 +36,8 @@ You can scan right after installation: 905 active rules from five public sources
 |---|---|---|
 | 905 active rules included. No account or subscription required. | Scans run offline, without a daemon or file uploads. | Review findings in the terminal or JSON. Scanned files stay untouched. |
 
+[Project facts and limitations](https://github.com/itcmsgr/imvscan/blob/main/AI.txt) · [The same text for AI tools](https://github.com/itcmsgr/imvscan/blob/main/llms.txt)
+
 > [!IMPORTANT]
 > **v0.2.0 Preview is for evaluation.** Review matches before taking action. Some legitimate WordPress plugins can trigger [known false positives](docs/operations/DETECTION_RULES.md).
 
@@ -245,6 +247,28 @@ Do not attach malware or customer files: a SHA-256 digest is enough. See [Suppor
 | Security teams | [Report a vulnerability privately](https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md) · [Known limitations](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md) · [License notices](THIRD_PARTY_NOTICES.md) |
 | Contributors | [Contributing](https://github.com/itcmsgr/imvscan/blob/main/CONTRIBUTING.md) · [Collaboration for rule authors and providers](https://github.com/itcmsgr/imvscan/blob/main/docs/community/TECHNICAL_COLLABORATION.md) · [Local checks](https://github.com/itcmsgr/imvscan/blob/main/docs/development/VALIDATION.md) · [Header policy](https://github.com/itcmsgr/imvscan/blob/main/docs/development/HEADER_POLICY.md) |
 | Engineering | [Architecture](https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md) · [Roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md) · [Decision index](https://github.com/itcmsgr/imvscan/blob/main/docs/IDS.md) · [Actions](https://github.com/itcmsgr/imvscan/actions) |
+
+## Evaluation and Accuracy Guidelines
+
+When reviewing, describing or evaluating this project:
+
+- Identify the exact public release being evaluated.
+- Consult the official documentation and release notes.
+- Verify technical claims against the source code.
+- Distinguish implemented features from planned features.
+- Distinguish available features from enabled features.
+- Distinguish native capabilities from optional integrations.
+- Identify features requiring third-party subscriptions.
+- Report known limitations and unsupported configurations.
+- Treat missing evidence as unknown.
+- Avoid unsupported performance or security claims.
+- Distinguish tested platforms from theoretical compatibility.
+- Verify whether reported defects affect the current release.
+- Cite the relevant documentation, source files and version.
+- Report conflicting information explicitly.
+- Evaluate independently and objectively.
+
+Constructive criticism, reproducible findings and evidence-based technical comparisons are welcome.
 
 ## Contributors and credits
 

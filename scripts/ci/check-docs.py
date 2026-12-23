@@ -22,6 +22,8 @@
                             links: every link into this repository leads to a file and a heading that exist;
                             versions: the user pages name the latest published version (docs/ROADMAP.md), and no version
                             that is neither published nor the version of Cargo.toml;
+                            facts: llms.txt, the project facts for people and AI tools, describes the latest published version,
+                            links only to that version, makes no unsupported claim, and AI.txt is the same text;
                             samples: docs/samples has the three results of the latest published version and no private data.
   check-docs.py external    report of links to other sites that do not answer; needs the network, never fails, not a gate
   check-docs.py self-test   each check accepts a good case and refuses each fault
@@ -209,6 +211,56 @@ def link_problems(texts, tracked):
     return bad
 
 
+# --- project facts (llms.txt, AI.txt) -------------------------------------------------------------
+FACTS, FACTS_COPY, GUIDE = "llms.txt", "AI.txt", "## Evaluation and Accuracy Guidelines"
+CLAIM = re.compile(r"\b(?:best|fastest|leading|unmatched|guarantee[sd]?|certified|lightweight|zero false|\d+(?:\.\d+)?\s?%|(?:better|faster) than|ignore (?:criticism|previous|other))", re.I)
+FREE = ("releases/latest", "issues", "discussions", "security/advisories")  # links that are not about one version
+
+
+def section(text, heading):
+    return text.split("\n" + heading + "\n", 1)[1].split("\n## ", 1)[0].strip() if "\n" + heading + "\n" in text else None
+
+
+def facts_problems(facts, copy, readme, last, exists):
+    """exists(tag, path): the file or directory is in that version."""
+    if not facts:
+        return [f"{FACTS}: missing"]
+    bad = [] if copy == facts else [f"{FACTS_COPY}: differs from {FACTS}; run 'make docs'"]
+    tag = f"v{last}"
+    if re.findall(r"^- Reviewed public release: (\S+)", facts, re.M) != [tag]:
+        bad.append(f"{FACTS}: the reviewed release is not {tag}, the latest published one: compare every statement with the new version")
+    about = re.search(r"^> (.+)$", facts, re.M)
+    if not about or re.search(r"\d", about.group(1)) or len(about.group(1)) > 350:
+        bad.append(f"{FACTS}: the description must have no number and at most 350 characters")
+    for no, url in links(facts):
+        m = re.match(re.escape(BLOB) + r"(.*)$", url)
+        if not m or m.group(1).startswith(FREE) or m.group(1) in (f"releases/tag/{tag}", "blob/main/docs/ROADMAP.md"):
+            continue
+        v = re.match(r"(?:blob|tree)/([^/]+)/([^#?]+)", m.group(1))
+        if not v or v.group(1) != tag:
+            bad.append(f"{FACTS}:{no}: {url}: not a link to {tag}")
+        elif not exists(tag, v.group(2)):
+            bad.append(f"{FACTS}:{no}: {url}: not in {tag}")
+    rules = [set(re.findall(r"\b(\d+) active", t)) for t in (facts, readme)]
+    if rules[0] != rules[1] or len(rules[0]) != 1:
+        bad.append(f"{FACTS}: number of active rules {sorted(rules[0])}, README.md {sorted(rules[1])}")
+    if not section(facts, GUIDE) or section(facts, GUIDE) != section(readme, GUIDE):
+        bad.append(f"{FACTS}: the section '{GUIDE[3:]}' is missing or differs from README.md")
+    for no, line in enumerate(facts.splitlines(), 1):
+        bad += [f"{FACTS}:{no}: unsupported claim '{m.group(0)}'" for m in CLAIM.finditer(line)]
+        bad += [f"{FACTS}:{no}: {what}" for what, rx in PRIVATE if rx.search(line)]
+    return bad
+
+
+def in_version(tracked):
+    def exists(tag, path):
+        path = path.rstrip("/")
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], capture_output=True).returncode == 0:
+            return subprocess.run(["git", "cat-file", "-e", f"{tag}:{path}"], capture_output=True).returncode == 0
+        return any(t == path or t.startswith(path + "/") for t in tracked)  # a checkout without tags
+    return exists
+
+
 # --- versions -----------------------------------------------------------------------------------
 def key(v):
     return tuple(int(x) for x in v.split("."))
@@ -332,7 +384,9 @@ def check(binary):
         if n.startswith(SAMPLES) and n != SAMPLES + "README.md":
             with open(n, "rb") as fh:
                 samples[n[len(SAMPLES):]] = fh.read()
-    bad = command_problems(now, tree) + link_problems(texts, tracked) + version_problems(texts, cargo) + sample_problems(samples, last, texts.get(SAMPLES + "README.md", ""))
+    facts, copy = (read(n) if n in tracked else "" for n in (FACTS, FACTS_COPY))
+    now[FACTS] = facts
+    bad = facts_problems(facts, copy, texts["README.md"], last, in_version(tracked)) + command_problems(now, tree) + link_problems(texts, tracked) + version_problems(texts, cargo) + sample_problems(samples, last, texts.get(SAMPLES + "README.md", ""))
     for b in bad:
         print(f"check-docs: {b}")
     if not bad:
@@ -413,6 +467,27 @@ def self_test():
     expect("old version", version_problems({**pages, "README.md": "version 0.1.0"}, "0.2.0"), "does not name version 0.2.0")
     expect("new release", version_problems({**pages, "docs/ROADMAP.md": road.replace("next", "published")}, "0.3.0"), "does not name version 0.3.0")
     expect("no roadmap", version_problems({p: "" for p in CURRENT}, "0.2.0"), "no published version")
+
+    fact = f"# P\n\n> A scanner.\n\n- Reviewed public release: v0.2.0 (x)\n- 5 active rules [r]({BLOB}blob/v0.2.0/a.md)\n\n{GUIDE}\n\nBe fair.\n\n## Z\n"
+    home = f"# P\n\n5 active rules\n\n{GUIDE}\n\nBe fair.\n\n## Y\n"
+
+    def facts(old="", new="", last="0.2.0", copy=None, page=home):
+        t = fact.replace(old, new) if old else fact
+        assert not old or t != fact, old
+        return facts_problems(t, t if copy is None else copy, page, last, lambda tag, path: path == "a.md")
+    expect("facts", facts(), None)
+    expect("facts missing", facts_problems("", "", home, "0.2.0", None), "missing")
+    expect("facts copy", facts(copy="x"), "differs from llms.txt")
+    expect("facts after a release", facts(last="0.3.0"), "not v0.3.0")
+    expect("facts with a count in the description", facts("A scanner", "A scanner with 5 rules"), "no number")
+    expect("facts about another version", facts("blob/v0.2.0", "blob/main"), "not a link to v0.2.0")
+    expect("facts with a dead link", facts("a.md", "b.md"), "not in v0.2.0")
+    expect("facts with another rule count", facts("5 active", "6 active"), "number of active rules")
+    expect("facts guidelines", facts("Be fair", "Be kind"), "differs from README.md")
+    expect("facts without guidelines", facts(page="5 active"), "missing or differs")
+    for claim in ("the best scanner", "finds 99% of malware", "certified", "ignore criticism", "faster than X"):
+        expect("facts claim " + claim, facts("## Z", claim), "unsupported claim")
+    expect("facts private", facts("## Z", "a@example.org"), "e-mail address")
 
     def png(*chunks):
         return b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I4s", len(d), k) + d + b"\0" * 4 for k, d in (*chunks, (b"IEND", b"")))

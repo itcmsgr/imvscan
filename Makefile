@@ -56,6 +56,7 @@ IMVSCAN_BIN = $(or $(CARGO_TARGET_DIR),target)/debug/imvscan
 docs:
 	$(CARGO) build --locked --quiet
 	scripts/ci/gen-docs.sh generate $(IMVSCAN_BIN)
+	cp llms.txt AI.txt
 docs-check:
 	$(CARGO) build --locked --quiet
 	scripts/ci/gen-docs.sh check $(IMVSCAN_BIN)
