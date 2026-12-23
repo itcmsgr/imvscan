@@ -24,7 +24,7 @@ Support in version 0.2.0, for your own files in `/etc/imvscan/rules.d` and for i
 
 | Format | File | Support |
 |---|---|---|
-| YARA rules | `.yar`, `.yara` | yes. Rules that need a YARA module other than `math` do not run |
+| YARA rules | `.yar`, `.yara` | yes. Rules that need a YARA module other than `math` do not run. Start each rule on its own line: version 0.2.0 ignores a rule on the same line as `import`, without a message |
 | Hash lists | `.hdb`, `.hsb` | yes |
 | Body signatures | `.ndb` | yes, with limits for [normalised text and HTML](../operations/DETECTION_RULES.md#rules-for-normalised-text-and-html) |
 | Exclusion lists | `.ign`, `.ign2` | yes. A list in `rules.d` applies to your own rules only, not to the included rules |

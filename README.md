@@ -207,19 +207,19 @@ The Preview includes 906 rules in 66 files, from [signature-base](https://github
 ## Frequently asked questions
 
 **Can iMVScan find PHP web shells on my server?**
-It compares files with YARA rules for known web shells, including PHP web shells. A match is a reason to look at the file; it can be a false positive. New or modified web shells can be missed. A scan without a match does not prove that the server is clean.
+It compares files with YARA rules for known web shells, including PHP web shells. A match is a reason to look at the file; it can be a false positive. New or modified web shells can be missed.
 
 **Can I scan a WordPress site from the command line?**
-Yes. Run `sudo imvscan scan --format human /path/to/website` with the directory of your site. The [hosting guide](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/HOSTING_GUIDE.md) has examples for WordPress, other software and control panels. The same rules are used for every website. This version does not scan the database and does not compare files with the official WordPress release. Some files of popular plugins are known false positives. iMVScan is not affiliated with WordPress.
+Yes. Run `sudo imvscan scan --format human /path/to/website` with the directory of your site. The [hosting guide](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/HOSTING_GUIDE.md) has examples for WordPress, other software and control panels. The same rules are used for every website. Some files of popular plugins are known false positives. iMVScan is not affiliated with WordPress.
 
 **Does iMVScan delete or repair infected files?**
-No. It only reports. It has no quarantine and no real-time protection. Check each match, and keep a copy of the file before you change anything.
+No, and it has no real-time protection. Check each match, and keep a copy of the file before you change anything.
 
 **Does it need the internet, or send my files anywhere?**
 No. Scans run offline. Files are not uploaded and the program sends no telemetry. New rules arrive with new iMVScan packages.
 
 **Does it replace ClamAV or Linux Malware Detect?**
-No. iMVScan is a separate, independent project. This Preview does not read ClamAV databases (CVD, CLD) and does not run logical signatures (LDB). Use it to evaluate an additional scan on demand, and keep the protection that you already have.
+No. iMVScan is a separate, independent project. Use it to evaluate an additional scan on demand, and keep the protection that you already have.
 
 ## Questions, reports and ideas
 
