@@ -18,7 +18,8 @@
 # Assisted-by: Claude Code (Anthropic) — SBOM compared, empty comparison fails
 # =============================================================================
 # Reproducibility: build the same commit twice in two different directories (different paths
-# and target directories) and compare every artifact byte for byte. Differences are reported per
+# and target directories, and an own empty compiler cache: with a shared one the second build takes
+# compiled parts of the first and hides differences) and compare every artifact byte for byte. Differences are reported per
 # artifact with the first differing members; they are findings, not silently accepted.
 #
 #   repro.sh [--commit REV] [--keep DIR]      (needs cargo, cargo-zigbuild and zig)
@@ -84,7 +85,9 @@ for x in a b; do
     git -C "$repo" worktree add --detach "$W/src-$x" "$rev" > /dev/null 2>&1 || git clone -q "$repo" "$W/src-$x"
     git -C "$W/src-$x" checkout -q --detach "$rev"
     rc=0
-    (cd "$W/src-$x" && CARGO_TARGET_DIR=$W/target-$x timeout 3600 packaging/build.sh --build --out "$W/out-$x") > "$W/build-$x.log" 2>&1 || rc=$?
+    mkdir -p "$W/cache-$x"
+    (cd "$W/src-$x" && export XDG_CACHE_HOME="$W/cache-$x" ZIG_GLOBAL_CACHE_DIR="$W/cache-$x/zig" CARGO_ZIGBUILD_CACHE_DIR="$W/cache-$x/cargo-zigbuild" &&
+        CARGO_TARGET_DIR=$W/target-$x timeout 3600 packaging/build.sh --build --out "$W/out-$x") > "$W/build-$x.log" 2>&1 || rc=$?
     check_rc "build $x of $(git -C "$W/src-$x" rev-parse --short HEAD) in $W/src-$x" 0 "$rc"
 done
 compare "$W/out-a" "$W/out-b"

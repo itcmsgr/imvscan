@@ -38,8 +38,18 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/imvscan-static.XXXXXX")
 trap 'rm -rf "$W"' EXIT INT TERM
 export LC_ALL=C
 
+# names_stable LISTING: readelf -sW output with functions in it and no __anon_NUMBER (see packaging/build.sh).
+names_stable() { grep -q ' FUNC ' "$1" && ! grep -qE ' __anon_[0-9]+$' "$1"; }
+symbols_stable() { readelf -sW "$1" > "$W/symbols" 2>/dev/null && names_stable "$W/symbols"; }
+
 t_case harness
 check "verdict rules of the harness (a run of skips, timeouts or nothing is never a pass)" t_selftest
+printf '%s\n' '1: 0 9 FUNC GLOBAL DEFAULT 6 main' > "$W/names"
+check "symbol rule accepts ordinary names" names_stable "$W/names"
+printf '%s\n' '2: 0 9 OBJECT LOCAL DEFAULT 1 __anon_268446460' >> "$W/names"
+check_not "symbol rule refuses a name with a compiler thread number" names_stable "$W/names"
+: > "$W/names"
+check_not "symbol rule refuses an empty listing" names_stable "$W/names"
 
 t_case checksums
 if [ -f "$ART/SHA256SUMS" ]; then
@@ -166,6 +176,11 @@ EOF
         if command -v shellcheck >/dev/null 2>&1; then check "$s: shellcheck clean" shellcheck -s sh -e SC2154,SC2034 "$f"; else t_notexec "$s: shellcheck not installed"; fi
     done
     sha=$(sha256sum < "$W/fs/usr/bin/imvscan" | cut -d' ' -f1)
+    if command -v readelf >/dev/null 2>&1; then
+        check "no symbol name depends on the compiler thread" symbols_stable "$W/fs/usr/bin/imvscan"
+    else
+        t_notexec "readelf not available: symbol names not inspected"
+    fi
     check "BUILD-PROVENANCE complete and matches the packaged binary" provenance_ok "$W/fs/usr/share/doc/imvscan/BUILD-PROVENANCE" "$sha"
     docs=$W/fs/usr/share/doc/imvscan
     check "third-party licence texts complete" licences_ok "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
@@ -401,8 +416,9 @@ else
     check "BUILD-PROVENANCE complete and matches the static binary" provenance_ok "$W/px/$top/usr/share/doc/imvscan/BUILD-PROVENANCE" "$sha"
     if command -v readelf >/dev/null 2>&1; then
         check_not "binary is static (no program interpreter)" sh -c "readelf -l '$b' | grep -q 'Requesting program interpreter'"
+        check "no symbol name depends on the compiler thread" symbols_stable "$b"
     else
-        t_notexec "readelf not available: static linkage not inspected"
+        t_notexec "readelf not available: static linkage and symbol names not inspected"
     fi
     check "the archive carries no maintainer scripts or helpers" [ ! -e "$W/px/$top/usr/libexec" ]
 fi

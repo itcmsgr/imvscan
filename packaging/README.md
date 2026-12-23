@@ -39,7 +39,9 @@ version, package version, commit, tree identity (`scripts/ci/tree-id.sh`), build
 (CLEAN, DIRTY or UNKNOWN; never guessed), target, compiler, profile, binary SHA256, source date.
 `SHA256SUMS` lists the release artifacts only. Reproducibility: `SOURCE_DATE_EPOCH` (HEAD commit
 time), sorted archives, numeric root owners, `gzip -n`; `packaging/tests/repro.sh` builds one
-commit twice in different directories and compares every artifact byte for byte.
+commit twice in different directories, each with an own empty compiler cache, and compares every artifact
+byte for byte. Local symbols that zig names after its compiler thread (`__anon_NUMBER`) are removed;
+`static.sh` refuses a binary that has one.
 
 ## Final build
 
