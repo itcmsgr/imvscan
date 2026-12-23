@@ -192,7 +192,7 @@ Repeated scans can reuse results for unchanged files under the same rules. `--fu
 
 The Preview includes 906 rules in 66 files, from [signature-base](https://github.com/Neo23x0/signature-base), ReversingLabs, Stratosphere, ESET Research and bartblaze. Each source keeps its own licence and can be switched off alone. One rule is suppressed because it matches legitimate administration code. Rule updates arrive with new packages.
 
-**What you can add (bring your own license, BYOL).** Optional providers start disabled. You need the right to use their files.
+**What you can add (bring your own license, BYOL).** Optional providers start disabled. You need the right to use their files. [Licence and step by step guide](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/BYOL.md).
 
 | Your files | In version 0.2.0 |
 |---|---|
@@ -217,6 +217,12 @@ No, and it has no real-time protection. Check each match, and keep a copy of the
 
 **Does it need the internet, or send my files anywhere?**
 No. Scans run offline. Files are not uploaded and the program sends no telemetry. New rules arrive with new iMVScan packages.
+
+**Do I need ClamAV, FreshClam or another scanner?**
+No. iMVScan is a standalone scanner with its own program and its own set of included rules. It does not need, start or change another security program.
+
+**Can I use my paid signatures?**
+Yes, if your subscription allows it. The [BYOL guide](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/BYOL.md) explains the licence and shows the steps.
 
 **Does it replace ClamAV or Linux Malware Detect?**
 No. iMVScan is a separate, independent project. Use it to evaluate an additional scan on demand, and keep the protection that you already have.
