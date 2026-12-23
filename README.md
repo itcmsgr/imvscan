@@ -78,7 +78,7 @@ a damaged download, but it does not prove who published it.
 
 ## Install on Debian, Ubuntu, RHEL, Rocky Linux, AlmaLinux and SUSE
 
-Select your installation method. Replace `/var/www` with a directory you can read. Package managers may need network access for system dependencies.
+Select your installation method. Replace `/path/to/website` with the directory of your website. [First scan](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/FIRST_SCAN.md) explains each step and its output. Package managers may need network access for system dependencies.
 
 <details open>
 <summary><strong>Debian / Ubuntu</strong></summary>
@@ -88,7 +88,7 @@ wget https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-amd64.d
 sudo apt update &&
 sudo apt install -y ./imvscan-amd64.deb
 sudo imvscan doctor
-sudo imvscan scan --format human /var/www
+sudo imvscan scan --format human /path/to/website
 ```
 
 </details>
@@ -100,7 +100,7 @@ sudo imvscan scan --format human /var/www
 wget https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm
 sudo dnf install -y ./imvscan-x86_64.rpm
 sudo imvscan doctor
-sudo imvscan scan --format human /var/www
+sudo imvscan scan --format human /path/to/website
 ```
 
 </details>
@@ -112,7 +112,7 @@ sudo imvscan scan --format human /var/www
 wget https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-x86_64.rpm
 sudo zypper install --allow-unsigned-rpm ./imvscan-x86_64.rpm
 sudo imvscan doctor
-sudo imvscan scan --format human /var/www
+sudo imvscan scan --format human /path/to/website
 ```
 
 </details>
@@ -126,13 +126,28 @@ The first scan prepares the bundled rules. Running `doctor` before that scan can
 wget https://github.com/itcmsgr/imvscan/releases/latest/download/imvscan-linux-x86_64.tar.gz
 mkdir imvscan && tar -xzf imvscan-linux-x86_64.tar.gz -C imvscan --strip-components=1
 cd imvscan
-./usr/bin/imvscan --root "$PWD" scan --format human /var/www
+./usr/bin/imvscan --root "$PWD" scan --format human /path/to/website
 ./usr/bin/imvscan --root "$PWD" doctor
 ```
 
 [Portable layout and upgrades](https://github.com/itcmsgr/imvscan/blob/main/packaging/files/README.portable.md)
 
 </details>
+
+`doctor` checks the installation, not your website: it does not look for malware. `WARN` is normal on a new installation.
+
+## What iMVScan can and cannot do
+
+This table is about version 0.2.0.
+
+| It can | It cannot |
+|---|---|
+| check files with 905 active rules, and name each rule and its author | prove that a file, a website or a server is clean |
+| report the files that it did not fully check | apply its rules to files above the size limit (8 MiB, can be changed) |
+| count archives and compressed files | look inside them |
+| compare two scans of the same paths | compare files with the official release of WordPress or other software |
+| scan files on disk | scan databases or running processes |
+| report | clean, quarantine or block |
 
 ## Read the scan report
 
@@ -156,11 +171,11 @@ sudo imvscan signatures status
 sudo imvscan feeds list
 sudo imvscan report latest
 sudo imvscan report coverage
-sudo imvscan scan --full --format human /var/www
+sudo imvscan scan --full --format human /path/to/website
 imvscan help --all
 ```
 
-Repeated scans can reuse results for unchanged files under the same rules. Use `--full` to rescan them.
+Repeated scans can reuse results for unchanged files under the same rules. `--full` reads these files again. It changes nothing else: the size limit still applies, links and other file systems are still left out, and archives are not unpacked.
 
 </details>
 
@@ -168,7 +183,15 @@ Repeated scans can reuse results for unchanged files under the same rules. Use `
 
 The Preview includes 906 rules in 66 files, from [signature-base](https://github.com/Neo23x0/signature-base), ReversingLabs, Stratosphere, ESET Research and bartblaze. Each source keeps its own licence and can be switched off alone. One rule is suppressed because it matches legitimate administration code. Rule updates arrive with new packages.
 
-You can add your own YARA rules or import supported files that you are authorized to use. Optional providers start disabled. This version cannot read ClamAV CVD or CLD databases or execute LDB logical signatures.
+**What you can add (bring your own license, BYOL).** Optional providers start disabled. You need the right to use their files.
+
+| Your files | In version 0.2.0 |
+|---|---|
+| YARA rules, hash lists (`.hdb`, `.hsb`), body signatures (`.ndb`) | used, together with the included rules |
+| Logical signatures (`.ldb`) | not executed |
+| ClamAV databases (`.cvd`, `.cld`) | not read |
+
+[All signature formats](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md#signature-formats) lists the details.
 
 [Rule authors](https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md) · [Sources, licences and known false positives](docs/operations/DETECTION_RULES.md) · [Provider terms and BYOL](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md)
 
@@ -178,7 +201,7 @@ You can add your own YARA rules or import supported files that you are authorize
 It compares files with YARA rules for known web shells, including PHP web shells. A match is a reason to look at the file; it can be a false positive. New or modified web shells can be missed. A scan without a match does not prove that the server is clean.
 
 **Can I scan a WordPress site from the command line?**
-Yes. Run `sudo imvscan scan --format human /var/www` with the directory of your site. The same rules are used for every website. This version does not scan the database and does not compare files with the official WordPress release. Some files of popular plugins are known false positives. iMVScan is not affiliated with WordPress.
+Yes. Run `sudo imvscan scan --format human /path/to/website` with the directory of your site. The [hosting guide](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/HOSTING_GUIDE.md) has examples for WordPress, other software and control panels. The same rules are used for every website. This version does not scan the database and does not compare files with the official WordPress release. Some files of popular plugins are known false positives. iMVScan is not affiliated with WordPress.
 
 **Does iMVScan delete or repair infected files?**
 No. It only reports. It has no quarantine and no real-time protection. Check each match, and keep a copy of the file before you change anything.
@@ -203,7 +226,7 @@ Do not attach malware or customer files: a SHA-256 digest is enough. See [Suppor
 
 | For | Guides |
 |---|---|
-| Administrators | [Installation](docs/operations/INSTALLATION.md) · [Reports](docs/operations/REPORTS.md) · [CLI](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/config.md) · [Monitoring](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/MONITORING.md) |
+| Administrators | [First scan](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/FIRST_SCAN.md) · [Hosting guide](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/HOSTING_GUIDE.md) · [Installation](docs/operations/INSTALLATION.md) · [Reports](docs/operations/REPORTS.md) · [CLI](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/config.md) · [Monitoring](https://github.com/itcmsgr/imvscan/blob/main/docs/operations/MONITORING.md) |
 | Security teams | [Report a vulnerability privately](https://github.com/itcmsgr/imvscan/blob/main/SECURITY.md) · [Known limitations](https://github.com/itcmsgr/imvscan/blob/main/docs/releases/0.2.0.md) · [License notices](THIRD_PARTY_NOTICES.md) |
 | Contributors | [Contributing](https://github.com/itcmsgr/imvscan/blob/main/CONTRIBUTING.md) · [Collaboration for rule authors and providers](https://github.com/itcmsgr/imvscan/blob/main/docs/community/TECHNICAL_COLLABORATION.md) · [Local checks](https://github.com/itcmsgr/imvscan/blob/main/docs/development/VALIDATION.md) · [Header policy](https://github.com/itcmsgr/imvscan/blob/main/docs/development/HEADER_POLICY.md) |
 | Engineering | [Architecture](https://github.com/itcmsgr/imvscan/blob/main/docs/ARCHITECTURE.md) · [Roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md) · [Decision index](https://github.com/itcmsgr/imvscan/blob/main/docs/IDS.md) · [Actions](https://github.com/itcmsgr/imvscan/actions) |

@@ -18,5 +18,21 @@ is about all other providers.
 
 `imvscan feeds list` shows each provider, its supported formats and whether it may be used.
 
+## Signature formats
+
+Support in version 0.2.0, for your own files in `/etc/imvscan/rules.d` and for imported files:
+
+| Format | File | Support |
+|---|---|---|
+| YARA rules | `.yar`, `.yara` | yes. Rules that need a YARA module other than `math` do not run |
+| Hash lists | `.hdb`, `.hsb` | yes |
+| Body signatures | `.ndb` | yes, with limits for [normalised text and HTML](../operations/DETECTION_RULES.md#rules-for-normalised-text-and-html) |
+| Exclusion lists | `.ign`, `.ign2` | yes. A list in `rules.d` applies to your own rules only, not to the included rules |
+| Logical signatures | `.ldb` | no. The report counts the rules that were not used |
+| Other ClamAV text formats | for example `.mdb`, `.cdb`, `.fp` | no |
+| ClamAV databases | `.cvd`, `.cld` | no, they are not unpacked. The report counts each file as one rule that was not used |
+
+`imvscan signatures compile` prints how many rules of each format were received and how many are active.
+
 iMVScan is not affiliated with or endorsed by any signature provider. Send questions about the rules or the terms of a
 provider to that provider.
