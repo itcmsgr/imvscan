@@ -41,7 +41,9 @@ This is what version 0.2.0 does with files that an administrator imports:
 - **Local only.** Import, compilation and scan happen on the server of the administrator. iMVScan sends nothing: no files, no
   results, no telemetry.
 - **Permission first.** Import is refused until the administrator has enabled the provider and recorded the permission.
-- **Closed directories.** The copies are below `/var/lib/imvscan`. Only the owner of that directory and its group can enter it.
+- **Closed directory.** The copies are below `/var/lib/imvscan`. The DEB and RPM packages create this directory with owner and group root and mode
+  0750, so other users cannot enter it. A directory that already exists keeps its permissions. In the portable archive the mode is the
+  same, and the owner is the user who unpacked it. Root can always read the files.
 - **Reports.** A match shows the name of the rule and of the rule file, the provider and, if the rule has them, author, severity, confidence and score. It does
   not show the search patterns of the rule.
 - **No own copy protection.** iMVScan has no licence server and no lock. The administrator is responsible for keeping to the
@@ -62,7 +64,8 @@ Use the [idea form](https://github.com/itcmsgr/imvscan/issues/new?template=featu
 2. Each rule names its author.
 3. The rules look for malware that is found on Linux servers or websites.
 4. The rules work with the YARA-X modules in iMVScan. The modules `elf`, `pe`, `dotnet` and `hash` are not included.
-5. The rules do not match the official files of common web software.
+5. We test the rules against the official files of common web software. We leave out or switch off rules with false positives that we
+   cannot accept. The [known false positives](../operations/DETECTION_RULES.md) of the included rules are listed.
 
 iMVScan has no rule collection of its own. If you wrote a rule, publish it in your own repository or give it to an existing
 collection. So the rule keeps its author and its history, and other scanners can use it too.
