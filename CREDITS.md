@@ -107,6 +107,11 @@ ChatGPT (OpenAI) assisted with architecture, technical review, documentation and
 Claude / Claude Code (Anthropic) assisted with implementation, testing and packaging.
 See the [development policy](AI_ASSISTED_DEVELOPMENT.md) for the full contribution record.
 
+## Logo
+
+The iMVScan logo (`docs/assets/imvscan-logo.png`) and the social preview picture (`docs/assets/imvscan-social-preview.png`)
+are artwork of ITCMS. The penguin comes from the logo of ISEDRAF, another ITCMS project.
+
 ## Something missing or wrong?
 
 If your work helped iMVScan and is not here, or an entry is wrong, please open an issue. We will correct it.
