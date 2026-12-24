@@ -29,6 +29,19 @@ credential_ref = "securiteinfo"
 # Provider FAQ: "The only method we allow is to use freshclam." Personal URL id; IP-count limit per plan.
 provider_tool = "freshclam"
 
+[[acquisition.ways]]
+way = "native-https"
+allowed = false
+reason = "The provider permits only freshclam for downloads."
+
+[[acquisition.ways]]
+way = "local-import"
+allowed = true
+
+[[acquisition.ways]]
+way = "vendor-managed"
+allowed = true
+
 [compatibility]
 formats = ["hdb", "ndb", "ign2", "mdb", "yara", "pdb", "wdb"]
 
@@ -39,3 +52,114 @@ allow_local_compilation = false
 
 [retention]
 expiry_policy = "provider-defined"
+
+# The provider's own word for a vulnerable version of ordinary software, also in its files for malware.
+[[rule_names]]
+part = "Vulnerable"
+category = "vulnerability"
+
+# The files of the provider. A file that is not named here can be used too; its class is then not known.
+[[databases]]
+file = "securiteinfo.hdb"
+category = "malware"
+applies_to = "any"
+default = true
+about = "Hashes of current malware."
+
+[[databases]]
+file = "securiteinfo0hour.hdb"
+category = "malware"
+applies_to = "any"
+default = true
+about = "Hashes of the newest malware."
+
+[[databases]]
+file = "securiteinfoascii.hdb"
+category = "malware"
+applies_to = "any"
+default = true
+about = "Hashes of web shells and scripts."
+
+[[databases]]
+file = "securiteinfohtml.hdb"
+category = "malware"
+applies_to = "any"
+default = true
+about = "Hashes of malicious HTML and JavaScript files."
+
+[[databases]]
+file = "securiteinfoandroid.hdb"
+category = "malware"
+applies_to = "android"
+default = true
+about = "Hashes of Android malware."
+
+[[databases]]
+file = "securiteinfopdf.hdb"
+category = "malware"
+applies_to = "pdf"
+default = true
+about = "Hashes of malicious PDF files."
+
+[[databases]]
+file = "securiteinfoold.hdb"
+category = "malware"
+applies_to = "any"
+default = false
+about = "Hashes of old malware. A very large file that needs much memory."
+
+[[databases]]
+file = "javascript.ndb"
+category = "malware"
+applies_to = "any"
+default = true
+about = "Patterns of malicious HTML and JavaScript."
+
+[[databases]]
+file = "securiteinfo.yara"
+category = "malware"
+applies_to = "any"
+default = true
+about = "YARA rules for malware."
+
+[[databases]]
+file = "spam_marketing.ndb"
+category = "spam"
+applies_to = "mail"
+default = false
+about = "Spam in e-mail. The rules are used for mail files only; reports list the matches under other findings."
+
+[[databases]]
+file = "securiteinfo-pua-app-and-vulnerabilities.ndb"
+category = "pua_or_vulnerability"
+applies_to = "any"
+default = true
+about = "Possibly unwanted programs and vulnerable versions, not malware. Reports list the matches under other findings."
+
+[[databases]]
+file = "securiteinfo.ign2"
+category = "exclusions"
+applies_to = "any"
+default = true
+about = "Rules of this provider that the provider itself has withdrawn."
+
+[[databases]]
+file = "securiteinfo.mdb"
+category = "malware"
+applies_to = "windows"
+default = false
+about = "Hashes of parts of Windows programs. Not supported by iMVScan."
+
+[[databases]]
+file = "securiteinfo.pdb"
+category = "phishing"
+applies_to = "mail"
+default = false
+about = "Phishing domains. Not supported by iMVScan."
+
+[[databases]]
+file = "securiteinfo.wdb"
+category = "phishing"
+applies_to = "mail"
+default = false
+about = "Permitted links for the phishing check. Not supported by iMVScan."

@@ -1,0 +1,64 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Crate manifest of the updater: the only crate with network and TLS dependencies
+# Implements: ADR-034, ADR-060
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — dependency configuration of the updater
+# =============================================================================
+[package]
+name = "imvscan-update"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+description = "Updater of iMVScan: downloads signature files over HTTPS and puts them into use"
+repository = "https://github.com/itcmsgr/imvscan"
+publish = false
+
+# The same choices as in imvscan, handed on.
+[features]
+default = ["yara"]
+yara = ["imvscan/yara"]
+yara-jit-eval = ["imvscan/yara-jit-eval"]
+
+[dependencies]
+imvscan = { version = "0.3.0", path = "..", default-features = false }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+clap_mangen = "0.3.4"
+rustix = { version = "1.1", features = ["fs", "process", "std", "termios"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# No default features: no compression, no cookies, no other TLS library.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+# The cryptography is chosen here and in src/https.rs only.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# The certificates of the system.
+rustls-native-certs = "0.8"
+zeroize = "1"
+
+# The library that rustls uses already: certificates of the test server.
+[dev-dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# A signed rule set for the test server (tests/support/rule_set.rs).
+pgp = { version = "0.23.1", default-features = false }
+rand = { version = "0.10", default-features = false }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustix = { version = "1.1", features = ["pty", "termios"] }
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
