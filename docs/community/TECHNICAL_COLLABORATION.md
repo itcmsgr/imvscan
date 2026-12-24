@@ -3,7 +3,7 @@
 # Technical collaboration
 
 This page is for people who write detection rules, publish signatures or study malware on web servers. It says how
-iMVScan uses the work of others, and how to work with the project. It describes version 0.2.0.
+iMVScan uses the work of others, and how to work with the project. It describes version 0.3.0.
 
 This page announces no partnership. A name in the documentation of iMVScan does not mean endorsement.
 
@@ -21,7 +21,7 @@ does not change, delete or upload the files that it scans.
 | What iMVScan contains | The unmodified rule files with their licence | At most a description of the provider, never the data |
 | At first start | On | Off |
 | Before use | Nothing to do | The administrator records in the configuration that the terms of the provider allow this use |
-| Update | With a new iMVScan package | The administrator gets new files and imports them |
+| Update | With a new package | The administrator gets new files. `imvscan-update` takes them over, or the administrator imports them |
 
 More: [Detection rules](../operations/DETECTION_RULES.md) for the included rules, [Signature providers](../feeds/PROVIDERS.md) for BYOL, and
 the [compatibility matrix](../compat/COMPATIBILITY_MATRIX.md).
@@ -36,7 +36,7 @@ the [compatibility matrix](../compat/COMPATIBILITY_MATRIX.md).
 
 ## How data of a provider is protected
 
-This is what version 0.2.0 does with files that an administrator imports:
+This is what version 0.3.0 does with files that an administrator imports:
 
 - **Local only.** Import, compilation and scan happen on the server of the administrator. iMVScan sends nothing: no files, no
   results, no telemetry.
@@ -49,12 +49,13 @@ This is what version 0.2.0 does with files that an administrator imports:
 - **No own copy protection.** iMVScan has no licence server and no lock. The administrator is responsible for keeping to the
   terms of the provider.
 
-Two limits of version 0.2.0:
+The end of a subscription:
 
-- **End date.** The recorded end date is checked at import and at compilation, not at each scan. After the end date, run
-  `imvscan signatures compile`: the rules of that provider are then left out. A return to an older rule set can bring them back.
-- **Deletion.** iMVScan does not delete imported files when a subscription ends. If the terms ask for this, the administrator
-  deletes the copies below `/var/lib/imvscan/feeds` and `/var/lib/imvscan/signatures`.
+- **End date.** If the administrator recorded one, every scan checks it. After that day the rules of the provider are not used, also not from an older
+  rule set. [Details](../feeds/PROVIDERS.md#when-an-authorization-ends).
+- **Deletion.** iMVScan does not delete imported files by itself when a subscription ends. If the terms ask for this, the administrator removes
+  all copies with `imvscan-update disable PROVIDER --delete-data`.
+- **Download.** Only the separate program `imvscan-update` has network code. A download from a provider is blocked until that provider permits it.
 
 ## Suggest a rule collection
 

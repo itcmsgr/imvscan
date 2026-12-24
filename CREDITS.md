@@ -8,8 +8,8 @@ This page names the free projects and people whose work helped iMVScan. The orde
 or importance. A name here does not mean that the project endorses iMVScan, is affiliated with it or has
 certified it.
 
-The authors of the included detection rules have their own page:
-[The people behind iMVScan's free detection rules](FREE_RULE_CREDITS.md).
+All authors of the included detection rules are named on their own page:
+<https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md>.
 
 | Usage | Meaning |
 |---|---|
@@ -27,7 +27,7 @@ The authors of the included detection rules have their own page:
 | ClamAV | Cisco Talos and contributors | Published signature formats that we read; reference program for our lab tests | FORMAT SUPPORT, BUILD AND TEST | Program: GPL-2.0. Databases: see the provider | <https://www.clamav.net> |
 | Detection Rule License | SigmaHQ | The licence text that keeps rule authors visible | IN THE PRODUCT | See the project | <https://github.com/SigmaHQ/Detection-Rule-License> |
 | EICAR test file | EICAR | Harmless standard file for testing scanners | BUILD AND TEST | See the project | <https://www.eicar.org> |
-| ESET malware-ioc | ESET Research and the [rule authors](FREE_RULE_CREDITS.md#the-authors) | YARA rules for the Linux server malware Mumblehard, Rakos and Onimiki, included unmodified in our packages | IN THE PRODUCT | BSD-2-Clause | <https://github.com/eset/malware-ioc> |
+| ESET malware-ioc | ESET Research; authors of the included rules: Marc-Etienne M.Léveillé, Olivier Bilodeau and Peter Kálnai | YARA rules for the Linux server malware Mumblehard, Rakos and Onimiki, included unmodified in our packages | IN THE PRODUCT | BSD-2-Clause | <https://github.com/eset/malware-ioc> |
 | Linux Malware Detect | Ryan MacDonald, R-fx Networks and contributors | Signature formats for Linux hosting malware | FORMAT SUPPORT | Program: GPL-2.0. Signature data: see the provider | <https://github.com/rfxn/linux-malware-detect> |
 | MalwareBazaar | abuse.ch and Spamhaus | Community malware hashes. We ship only a provider description, switched off | EXTERNAL DATA SOURCE | See the provider | <https://bazaar.abuse.ch> |
 | Mitigating Web Shells | NSA Cybersecurity and the Australian Signals Directorate. The rule files also contain rules by others, among them FireEye, Tenable and php-malware-finder | Public guidance on finding web shells | RESEARCH | CC0-1.0 for the work of US Government employees. Rules by others: see their sources | <https://github.com/nsacyber/Mitigating-Web-Shells> |
@@ -35,10 +35,10 @@ The authors of the included detection rules have their own page:
 | php-malware-finder | NBS System, Julien Voisin and contributors | Published ideas for recognising obfuscated PHP | RESEARCH | LGPL-3.0 | <https://github.com/jvoisin/php-malware-finder> |
 | ReversingLabs YARA rules | ReversingLabs | YARA rules for Linux backdoors, ransomware, wipers and a rootkit, included unmodified in our packages | IN THE PRODUCT | MIT | <https://github.com/reversinglabs/reversinglabs-yara-rules> |
 | Sanesecurity | Sanesecurity and its signature authors | Free extra signatures. We ship only a provider description, switched off | EXTERNAL DATA SOURCE | See the provider | <https://sanesecurity.com> |
-| signature-base | Florian Roth and the other [rule authors](FREE_RULE_CREDITS.md#the-authors) | YARA rules for web shells and Linux malware, included unmodified in our packages | IN THE PRODUCT | DRL 1.1, except rules that name another licence | <https://github.com/Neo23x0/signature-base> |
+| signature-base | Florian Roth and the rule authors, among them Arnim Rupp, Jeff Beley, Mandiant, Max Altgelt, Nils Kuhnert, RussianPanda and Stefan Molls | YARA rules for web shells and Linux malware, included unmodified in our packages | IN THE PRODUCT | DRL 1.1, except rules that name another licence | <https://github.com/Neo23x0/signature-base> |
 | Stratosphere yara-rules | Lisandro Ubiedo (@_lubiedo), Stratosphere | YARA rules for Linux backdoors, bots and miners, included unmodified in our packages, in a directory of their own | IN THE PRODUCT | CC BY-SA 4.0 | <https://github.com/stratosphereips/yara-rules> |
 | YARA | Victor M. Alvarez, VirusTotal and contributors | The rule language of the detection community | FORMAT SUPPORT | BSD-3-Clause | <https://github.com/VirusTotal/yara> |
-| YARA Forge | YARAHQ | Overview of public YARA rule collections and their licences | RESEARCH | GPL-3.0; each rule set keeps its own | <https://github.com/YARAHQ/yara-forge> |
+| YARA Forge | YARAHQ | Overview of public YARA rule collections and their licences. We ship only a provider description, switched off | RESEARCH, EXTERNAL DATA SOURCE | GPL-3.0; each rule set keeps its own | <https://github.com/YARAHQ/yara-forge> |
 
 ## In the product
 

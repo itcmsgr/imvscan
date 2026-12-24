@@ -21,8 +21,8 @@ on the machine after installation; nothing is downloaded. A subscription or an o
 
 - Package installation compiles and activates the rules. With the portable archive the first scan does it.
 - `imvscan signatures status` shows the active generation; `imvscan feeds list` shows the providers.
-- Update: the rules change only with the iMVScan package. A package with other rules activates them at installation,
-  also after a rollback. Each file is checked against its SHA-256 before use; an altered file is refused and the previous
+- Update: the rules change with the iMVScan package. A package with other rules
+  activates them at installation, also after a rollback. Each file is checked against its SHA-256 before use; an altered file is refused and the previous
   generation stays active.
 - Another version of iMVScan compiles the same rules again, at installation or at the first scan, because it can execute
   other rules. Your own rules stay as you last compiled them: changes in `/etc/imvscan/rules.d` since then are not
@@ -32,7 +32,51 @@ on the machine after installation; nothing is downloaded. A subscription or an o
 - Turn off one source: put `[feed]` and `enabled = false` in `/etc/imvscan/feeds.d/SOURCE.toml`, for example
   `reversinglabs-yara.toml`, then run `imvscan signatures compile`. The other sources stay on. With all of them off,
   `compile` needs other rules, for example in `/etc/imvscan/rules.d`.
+- Turn off one rule, for example after a false positive:
+  1. Write its name, exactly as the report shows it, on a line of its own in `/etc/imvscan/rules.d/exclusions.ign2`. The file must
+     have no empty line; a line that starts with `#` is a comment.
+  2. Put `[exclusions]` and `scope = "global"` in `/etc/imvscan/feeds.d/local.toml`. Without this setting the list applies only
+     to your own rules.
+  3. Run `imvscan signatures compile`. In its output, `applied` counts the rules that are off and `unmatched_entries` the names
+     that fit no rule.
+
+  The rule is then off for every file, also for real malware. `imvscan report feeds` names each rule that is off, and the
+  file and line that did it. To turn it on again, remove the line and compile.
 - Own rules: `/etc/imvscan/rules.d`, then `imvscan signatures compile`.
+- A generation with rules of a provider that may not be used any more cannot be activated, also not by `signatures rollback`,
+  which passes over it and says so. See [Signature providers](https://github.com/itcmsgr/imvscan/blob/main/docs/feeds/PROVIDERS.md).
+- A detection names the rule file as it is called now. After a rename the files are read again.
+
+## Newer rules between two versions of iMVScan
+
+**Signed rule updates are not available in this version.** New rules come with a new package of iMVScan, and the package has everything that a
+scan needs.
+
+- The program can check signed rule sets, but it contains no key for that. So `imvscan-update rules` ends with exit code 3 and changes
+  nothing. It opens no connection.
+- A rule set from elsewhere, for example a package `imvscan-rules`, is never used without a valid signature. The active rules stay, and
+  `status` and `signatures status` show a warning.
+- `imvscan signatures status` shows version, age and origin of the rules in use.
+- From an age of 90 days, `status` and `doctor` show a warning. No exit code changes. The 90 days are chosen, not measured.
+
+## Duplicate rules
+
+`rules_duplicate` counts active rules with the same content as an earlier active rule, in the same file, in another file or from
+another provider. Each one keeps its name, provider, author and licence, and each one is
+reported; only a YARA copy with the same name in the same file cannot be told apart and is reported once.
+
+| Rules | Equal if |
+|---|---|
+| Hash and body rules | the checksum and size, or the pattern, offset and target are the same |
+| Logical rules | `Target`, `Engine`, `FileSize`, the expression and all subsignatures in their order are the same |
+| YARA rules | the strings, the condition, `private` and `global` are the same; for a reference to another rule, that rule too; and the `global` rules of the file |
+
+- The name, and in YARA also tags, metadata, comments and layout, do not matter.
+- A suppressed rule, or one that cannot run, is never the original of a duplicate.
+- YARA allows a name once per file. A copy under the same name counts as active and duplicate, because nothing is lost. A
+  second rule of that name with other content is invalid (`yara_compile_error`).
+- YARA rules that differ only in the names or the order of their strings are not recognised as equal. In a file that iMVScan
+  cannot read as a list of YARA rules, no duplicates are counted.
 
 ## Rules for normalised text and HTML
 
@@ -58,6 +102,33 @@ the file. iMVScan builds these views in memory and matches these rules there, ne
 - The view follows the public ClamAV documentation, which leaves details open. The same matches as ClamAV are not promised.
   UTF-16 text, encoded scripts (JScript.encode) and named references such as `&lt;` are not decoded. YARA and hash rules always use the bytes of the file.
 
+## Logical rules (`.ldb`)
+
+Supported from version 0.3.0. ClamAV logical signatures join up to 64 body patterns (subsignatures) in one expression, for example "0 and 1, but not 2".
+iMVScan runs a record only if it supports every part of it. Otherwise the whole record is counted as unsupported, with the reason.
+
+| Part | Runs |
+|---|---|
+| Expression | `&`, `\|`, parentheses; `=X`, `>X`, `<X`, each also with `,Y`, on one subsignature or on a group `(0\|1\|2)` |
+| Subsignature | the patterns and offsets that also work in `.ndb` rules |
+| Modifiers | `i` (either case), `w` (a NUL after each byte), `a` (with `w`: both forms), `f` (full word); not `w` with `f` |
+| `Target` | 0 (any file), 7 (normalised text), 3 (normalised HTML), on the same views as `.ndb` rules |
+| `Engine` | ranges that start at 240 or lower and end at 255 |
+| `FileSize`, `Container` | a size range for target 0; `CL_TYPE_ANY` |
+
+- Not executed: regular expressions (`subsig_pcre`), byte comparisons (`subsig_byte_compare`), macros (`subsig_macro`), image
+  hashes (`subsig_fuzzy_image`), icon groups (`icon_group`), other containers and file types, and unknown keywords.
+- Not executed because the documentation leaves the meaning open: `&` beside `|` without parentheses
+  (`expression_mixed_operators`), a count of an `&` group (`count_and_block`), a rule that is true for a file with no match at
+  all (`expression_without_match`).
+- Not counted: patterns of variable length (`count_variable_length`), the two forms of `wa` (`count_wide_ascii`), "exactly"
+  and "fewer" in HTML, which has two views (`count_html`). Whether such a pattern occurs at all is known, so `=0` and `>0` work.
+- Occurrences that overlap: a comparison is true only if it is true with and without them.
+- If a file exceeds the search limit, the report marks it as incomplete (`match_budget`). `=` and `<` are then never true.
+- The rules follow the public ClamAV documentation. The same matches as ClamAV are not promised.
+- `imvscan signatures compile` shows the numbers under `by_format`; `imvscan rules coverage DIR` also shows the reasons for each
+  file of a directory.
+
 ## Limits
 
 - Report only: a match is a reason to look at the file. iMVScan never changes or deletes it.
@@ -68,17 +139,64 @@ the file. iMVScan builds these views in memory and matches these rules there, ne
 - The rule files contain the text that they search for. iMVScan recognises its own rule files by their exact
   content and lists them as `own_rule_file`, not as detections. Another scanner may report them.
 
-Known false positives of signature-base at this revision, found in official downloads (164 packages, 165,360 files, 2026-12-22):
+Known false positives of signature-base at this revision, found in official downloads (164 packages with 165,360 files, and
+17 more packages with 81,560 files, 2026-12-22):
 
 | File | Rule |
 |---|---|
 | Google for WooCommerce: `UnaryGoogleAdsResponseMetadataCallable.php` | `WEBSHELL_PHP_Dynamic_Big` |
 | W3 Total Cache: `BrowserCache_Page_View_QuickReference.php` | `WEBSHELL_PHP_Dynamic_Big` |
-| WP File Manager: `elFinderConnector.class.php` | `EXT_WEBSHELL_PHP_Generic` |
+| WP File Manager and Advanced File Manager: `elFinderConnector.class.php` | `EXT_WEBSHELL_PHP_Generic` |
+| Matomo device-detector: `README.md`, a text with a list of device brands; other software contains this library too | `EXT_WEBSHELL_PHP_Generic` |
+
+Compare such a file with the official download before you treat it as harmless. An attacker can use the same file name.
+To turn off a rule, see "Use" above.
 
 The rules of the other four sources matched no file in a smaller check on the same day: WordPress, Joomla, Drupal,
 phpMyAdmin, 30 plugins and 10 themes from their official sites (92,211 files), and the system files of one Ubuntu server
 (170,262 files read). This is no promise for other files.
+
+## Legitimate software that is reported as SUSPICIOUS
+
+Some administration programs run commands on the server, and they build these commands from data of the web request. That is
+also what a web shell does. iMVScan reads the code, not the intention behind it, so it reports such a file as `SUSPICIOUS`.
+**This does not mean that the file is malware or that the program is unsafe.** It means: look once, and check that the file is original.
+
+**A data flow that cannot happen** can be reported too. The analysis does not compare the conditions of different `if` blocks, and it cannot know a
+condition that is set outside the file. Known example: in control panels of the Vesta family (Vesta, myVesta, HestiaCP), the page for the
+server settings (`edit/server/index.php`) is reported although the posted value cannot reach the command. Such a file is reported in every scan, with
+exit code 1. Compare it with the official file of the same version, as described below. Do not exclude its directory from the scan: then nobody
+would see a changed file there.
+
+Other programs can have such files too. A page that is made to run any command can also be reported as `DETECTED`.
+
+### What you see
+
+- The file is listed under SUSPICIOUS with the line number and the reason "Data from the web request is run as PHP code or as a command".
+- The scan ends with exit code 1, every time, as long as the file is there. iMVScan does not hide the file and has no list of
+  accepted programs: an attacker could change exactly such a file.
+- `imvscan report compare` shows which suspicious files are new since the previous scan and which were there before.
+
+### How to check the file
+
+1. Find the exact version of the program that is installed.
+2. Download the same version from the official site of the program, over https. Do not take a copy from another server.
+3. Unpack it in an empty directory outside the web root, and compare the two files:
+
+```text
+sha256sum /path/of/the/site/admin/page.php /path/of/the/release/admin/page.php
+```
+
+   If the program came as a package of the system, `dpkg --verify PACKAGE` or `rpm --verify PACKAGE` lists the files that were changed.
+
+| Result | Meaning |
+|---|---|
+| The two values are equal | The file is the original one. The report is expected. Note the program, the version and the value, and check again after an update |
+| The values differ | First make sure that the versions are the same and that nobody of your team changed the file. If you cannot explain the difference, treat the file as an incident |
+| The release has no such file | Treat the file as an incident |
+
+An original file can still have a weakness. Keep the program up to date, let only administrators reach its administration pages, and
+delete tools that you do not need on the server, for example files that are only for installation or development.
 
 ## Examined and not included
 

@@ -2,60 +2,64 @@
 
 > Offline, on-demand malware scanner for Linux web servers. Finds PHP web shells, backdoors and other known malware with YARA rules, and reports matches for administrator review.
 
-- Reviewed public release: v0.2.0 (2026-12-23)
+- Reviewed public release: v0.3.0 (2026-12-24)
 - Maturity: Preview, experimental, for evaluation, not for production use
 - Maintainer: Antonios Voulvoulis, ITCMS.GR
 - Audience: administrators of Linux web and hosting servers
 - Licence: MPL-2.0; the bundled rules keep their own licences
 - Not affiliated with Cisco/ClamAV, R-fx Networks or the rule authors
 
-Everything below describes v0.2.0. The words in capitals say what a statement means.
+Everything below describes v0.3.0. The words in capitals say what a statement means.
 
 ## IMPLEMENTED and ENABLED BY DEFAULT
 
-- Command-line scan of the directories that the administrator names. No daemon, no schedule. [Architecture](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/ARCHITECTURE.md)
-- 905 active YARA rules from five public sources. 906 are included; one is suppressed. No account or subscription. [Detection rules](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/operations/DETECTION_RULES.md)
-- Text and JSON reports that show matches and, separately, what was not examined. [Reports](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/operations/REPORTS.md)
-- Exit codes 0 to 4. Exit code 0 means no match and no incomplete file in scope. [Exit codes](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/reference/exit-codes.md)
+- Command-line scan of the directories that the administrator names. No daemon, no schedule. [Architecture](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/ARCHITECTURE.md)
+- 905 active YARA rules from five public sources. 906 are included; one is suppressed. No account or subscription. [Detection rules](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/operations/DETECTION_RULES.md)
+- Static analysis of PHP code. A file in which request data, decoded data or remote content is run as code gets the result SUSPICIOUS, also when no rule matched. Legitimate software can do the same. `--no-php-analysis` switches it off. [Reports](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/operations/REPORTS.md)
+- Text and JSON reports that show matches and, separately, what was not examined. [Reports](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/operations/REPORTS.md)
+- Exit codes 0 to 5. Exit code 0 means no match, no suspicious file and no incomplete file in scope. Exit code 5 comes only from `scan --baseline NAME --fail-on-change`. [Exit codes](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/reference/exit-codes.md)
 - Unchanged files can be skipped in a repeated scan with the same rules; `imvscan scan --full` reads all files again.
 
 ## IMPLEMENTED and OPTIONAL
 
 - Report of identical files: `imvscan scan --duplicates`. Nothing is deleted.
 - Comparison of two scans: `imvscan report compare`. HTML page: `imvscan report html`.
-- Own YARA rules, ClamAV hash signatures and simple ClamAV body signatures (NDB) in text form. [Release notes](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/releases/0.2.0.md)
-- Rules of other providers. They are switched off, not included, and a paid provider needs the administrator's own subscription. The administrator gets the files; iMVScan imports them. [Providers](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/feeds/PROVIDERS.md)
+- Comparison of WordPress, Joomla, Drupal and PrestaShop files with an official release that the administrator already has: `scan --cms-reference`. It downloads nothing. A difference is information, not a detection.
+- Local baseline of a directory: `imvscan baseline create`, then `scan --baseline NAME`. Unusual files by place or name: `scan --observations`. Test of the scanner itself: `imvscan selftest`.
+- Limits for a scan: time, one scan at a time, free disk space, memory budget.
+- Own YARA rules, ClamAV hash signatures, body signatures (NDB) and most logical signatures (LDB) in text form. [Release notes](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/releases/0.3.0.md)
+- Rules of other providers. They are switched off, not included, and a paid provider needs the administrator's own subscription. The administrator gets the files; iMVScan imports them. The separate program `imvscan-update` guides through the setup and reads files that FreshClam has stored. Its download is blocked for every provider in this version, and it has been tested with a test server only. [Providers](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/feeds/PROVIDERS.md)
 
-## UNSUPPORTED in v0.2.0
+## UNSUPPORTED in v0.3.0
 
 - Quarantine, cleaning, blocking and real-time protection.
 - Unpacking of archives and compressed files.
 - Rule inspection of files above 8 MiB with the default setting. Such files are counted as incomplete.
-- ClamAV CVD and CLD databases, and LDB logical signatures.
-- Download of rules. New rules come with new packages.
-- Scan of databases, and comparison with official CMS releases.
+- ClamAV CVD and CLD databases, and logical signatures (LDB) with regular expressions, byte comparisons, macros, image hashes or icon groups.
+- Signed rule updates: the command `imvscan-update rules` ends with an error and changes nothing. New rules come with new packages.
+- Scan of databases.
 
 ## PLANNED
 
-Work on later versions is in the [roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md). It is not part of v0.2.0.
+See the [roadmap](https://github.com/itcmsgr/imvscan/blob/main/docs/ROADMAP.md). What is planned there is not part of v0.3.0, also when files on the main branch describe it.
 
 ## Platforms
 
 - Packages: DEB, RPM and a portable archive for Linux x86_64, kernel 5.14 or newer. The packages need glibc 2.34 or newer.
 - TESTED in containers (installation, upgrade, removal): Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; RHEL 9, 10 (UBI images); Rocky Linux 9, 10; AlmaLinux 9, 10; SLES 15 SP7, 16.0 (BCI images); openSUSE Leap 15.6, 16.0. A container does not test the kernel or the security module of the distribution.
-- NOT VERIFIED: other distributions and other processor architectures. [Compatibility matrix](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/compat/COMPATIBILITY_MATRIX.md)
+- NOT VERIFIED: other distributions and other processor architectures. [Compatibility matrix](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/compat/COMPATIBILITY_MATRIX.md)
 
 ## Security, privileges and privacy
 
-- The scanner opens no network connection, starts no other program and sends no telemetry. Scanned files are not changed or uploaded.
+- The scanner `imvscan` opens no network connection, starts no other program and sends no telemetry. Only the separate program `imvscan-update` has network code; nothing starts it unless the administrator does or switches its timer on. Scanned files are not changed or uploaded.
 - Installing a package needs root. A scan can read only what its user can read. The portable archive runs without root.
 - Reports contain paths and digests of files: keep them private.
-- The packages and the checksum list are not signed.
-- Report a vulnerability privately: [Security policy](https://github.com/itcmsgr/imvscan/blob/v0.2.0/SECURITY.md)
+- The packages and the checksum list are not signed. The checksum shows that a file is complete, not who made it.
+- Report a vulnerability privately: [Security policy](https://github.com/itcmsgr/imvscan/blob/v0.3.0/SECURITY.md)
 
 ## How to read a result
 
-- A match needs review. It can be a false positive; [known ones](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/operations/DETECTION_RULES.md) are listed.
+- A match needs review. It can be a false positive; [known ones](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/operations/DETECTION_RULES.md) are listed.
 - A scan without a match does not prove that a host is clean. Check coverage, exclusions and skipped files.
 - No detection rate is claimed. The number of rules does not measure detection accuracy.
 
@@ -90,6 +94,6 @@ Separate programs. None of them needs another.
 
 ## Official sources
 
-- [README](https://github.com/itcmsgr/imvscan/blob/v0.2.0/README.md) · [Release](https://github.com/itcmsgr/imvscan/releases/tag/v0.2.0) · [Newest release](https://github.com/itcmsgr/imvscan/releases/latest)
-- [Source code](https://github.com/itcmsgr/imvscan/tree/v0.2.0/src) · [Commands](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/v0.2.0/docs/reference/config.md)
-- [Credits](https://github.com/itcmsgr/imvscan/blob/v0.2.0/CREDITS.md) · [Licence](https://github.com/itcmsgr/imvscan/blob/v0.2.0/LICENSE) · [Third-party notices](https://github.com/itcmsgr/imvscan/blob/v0.2.0/THIRD_PARTY_NOTICES.md)
+- [README](https://github.com/itcmsgr/imvscan/blob/v0.3.0/README.md) · [Release](https://github.com/itcmsgr/imvscan/releases/tag/v0.3.0) · [Newest release](https://github.com/itcmsgr/imvscan/releases/latest)
+- [Source code](https://github.com/itcmsgr/imvscan/tree/v0.3.0/src) · [Commands](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/reference/cli.md) · [Configuration](https://github.com/itcmsgr/imvscan/blob/v0.3.0/docs/reference/config.md)
+- [Credits](https://github.com/itcmsgr/imvscan/blob/v0.3.0/CREDITS.md) · [Licence](https://github.com/itcmsgr/imvscan/blob/v0.3.0/LICENSE) · [Third-party notices](https://github.com/itcmsgr/imvscan/blob/v0.3.0/THIRD_PARTY_NOTICES.md)

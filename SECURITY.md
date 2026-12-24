@@ -27,3 +27,11 @@ iMVScan is a Preview. Only the latest published version receives security fixes.
 
 For routine false positives or missed detections, open an issue with the scanner version and rule name if available. Omit samples, private paths and host details. If you suspect a flaw in the scanner itself, use the private channel above. The known false alarms are listed in
 [docs/operations/DETECTION_RULES.md](docs/operations/DETECTION_RULES.md).
+
+## Signatures
+
+Version 0.3.0 is not signed: neither the packages nor `SHA256SUMS`. The checksum shows that a file is complete, not who made it. Download
+only from the [release page](https://github.com/itcmsgr/imvscan/releases/latest).
+
+The program contains no key of the project. So it accepts no signed rule set, and it never uses such a set without a valid signature. New
+rules come with a new package. If somebody offers you a key or signed files of iMVScan, do not use them, and tell us in private.

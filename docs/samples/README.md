@@ -2,7 +2,8 @@
 <!-- SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr> -->
 # Sample reports
 
-Real reports of the published version 0.2.0 (portable archive). Nothing in these files was changed.
+Real reports of version 0.3.0, made with the portable archive of a pre-release build, so the commit on the pages is not that of the published packages. Nothing in
+these files was changed.
 
 | Result | Exit code | Page | Picture of the page | JSON |
 |---|---|---|---|---|

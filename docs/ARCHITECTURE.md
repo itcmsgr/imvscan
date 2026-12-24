@@ -34,4 +34,4 @@ Archives are not unpacked. There is no real-time protection and no cleaning of i
 
 - [Exit codes](reference/exit-codes.md), [commands](reference/cli.md), [configuration](reference/config.md)
 - [Compatibility matrix](compat/COMPATIBILITY_MATRIX.md)
-- [Signature providers](feeds/PROVIDERS.md) and [bring your own license](feeds/BYOL.md)
+- [Signature providers](feeds/PROVIDERS.md) and [bring your own license](feeds/byol/README.md)
