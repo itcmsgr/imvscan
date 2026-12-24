@@ -1,4 +1,4 @@
-# Single build interface (HLD-AMD §10). Run locally on the build host or via `make remote-check`.
+# Single build interface. Run locally on the build host or via `make remote-check`.
 CARGO ?= cargo
 .PHONY: docs docs-check check fmt lint test build build-jit-eval build-musl deny audit remote-check remote-fmt fmt-apply build-glibc234 attribution-check dco-check release-check notices notices-check
 
@@ -94,6 +94,14 @@ DIGEST ?=
 published-check:
 	@test -n "$(VERSION)" && test -n "$(DIGEST)" || { echo "usage: make published-check VERSION=X.Y.Z DIGEST=<SHA-256 of SHA256SUMS>"; exit 2; }
 	python3 -I scripts/release/check-downloads.py published --version $(VERSION) --digest $(DIGEST)
+# The steps of a signed rules release with a throwaway key, in a clone of HEAD. Nothing leaves this host.
+.PHONY: release-rehearsal
+REHEARSAL = $(or $(CARGO_TARGET_DIR),target)/rehearsal
+release-rehearsal:
+	@test ! -e $(REHEARSAL) || packaging/tests/rules-release.py clean $(REHEARSAL)
+	@mkdir -p $(dir $(REHEARSAL)); rc=0; \
+	packaging/tests/rules-release.py prepare $(REHEARSAL) && packaging/tests/rules-release.py rules $(REHEARSAL) || rc=1; \
+	packaging/tests/rules-release.py clean $(REHEARSAL); exit $$rc
 notices:
 	scripts/release/third-party-notices.sh > THIRD_PARTY_NOTICES.md
 	scripts/release/third-party-notices.sh --licenses > THIRD_PARTY_LICENSES.txt
@@ -214,6 +222,16 @@ pre-push-check:
 # compatibility matrix (ADR-047, docs/compat/COMPATIBILITY_MATRIX.md).
 # runtime-evidence builds the release binary and needs strace; raw logs go under target/.
 # ---------------------------------------------------------------------------------------------
+.PHONY: locale-matrix locale-static
+# Release acceptance: every language, regional setting and time zone, with the dynamic and the static binary that we ship.
+# The normal test run has a short form of it (tests/locale_independence.rs). locale-static only reports.
+LOCALE_BINS ?= $(or $(CARGO_TARGET_DIR),target)/release/imvscan $(or $(CARGO_TARGET_DIR),target)/zig/x86_64-unknown-linux-musl/release/imvscan
+locale-matrix:
+	python3 -I scripts/ci/locale-matrix.py self-test
+	python3 -I scripts/ci/locale-matrix.py run --full $(foreach b,$(LOCALE_BINS),--bin $(b))
+locale-static:
+	python3 -I scripts/ci/locale-matrix.py static $(shell git ls-files 'src/*.rs' '*.sh')
+
 .PHONY: runtime-evidence compat-matrix compat-matrix-check
 RTEV_BIN ?= $(or $(CARGO_TARGET_DIR),target)/release/imvscan
 RTEV_OUT ?= target/runtime-evidence
@@ -263,9 +281,15 @@ packaging-check:
 	@sh -c '. packaging/tests/lib.sh && t_selftest'
 	sh packaging/tests/ci-setup.sh selftest
 	packaging/downloads.sh self-test
+	packaging/artifacts.sh self-test
+	python3 -I packaging/confidential.py self-test
 	packaging/tests/installer.sh
 	packaging/tests/upgrade-release.sh self-test
 	python3 -I packaging/release-files.py self-test
+	python3 -I packaging/signature.py self-test
+	python3 -I packaging/signature.py key
+	python3 -I packaging/rules.py self-test
+	python3 -I packaging/rules.py check
 	python3 -I packaging/tests/toolchain.py self-test
 packaging:
 	packaging/build.sh --build --out $(PKG_OUT) --exp $(PKG_EXP) --test-variants

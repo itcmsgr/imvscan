@@ -62,6 +62,10 @@ NETWORK_CRATES = {
     "tokio", "mio", "socket2", "async-std", "smol", "rustls", "native-tls", "openssl", "openssl-sys",
     "tungstenite", "zmq", "ssh2", "lettre", "dbus", "zbus", "trust-dns-resolver", "hickory-resolver",
 }
+NETWORK_CRATES |= {"aws-lc-rs", "aws-lc-sys", "ring", "rustls-native-certs", "rustls-webpki", "ureq-proto"}
+# The scanner and the updater. Only the updater has network code, in one file (ADR-034).
+PRODUCT = ("src", "imvscan-update/src")
+NETWORK_FILE = "imvscan-update/src/https.rs"
 # Code generators: reported, not failed (Cranelift is required to produce Pulley bytecode).
 JIT_CRATES = {"cranelift-codegen", "wasmtime-internal-cranelift", "wasmtime-cranelift"}
 
@@ -78,9 +82,9 @@ CATEGORIES = {
     "atomics": r"\bAtomic(Bool|U8|U16|U32|U64|Usize|I8|I16|I32|I64|Isize|Ptr)\b",
     "global_state": r"^\s*(pub(\([^)]*\))?\s+)?static\s+(mut\s+)?[A-Z_][A-Z0-9_]*\s*:|thread_local!|\bOnceLock\b|\bLazyLock\b|\bOnceCell\b|lazy_static!",
     "child_process": r"Command::new|process::Command\b|\bexecv[pe]*\(|posix_spawn|\bfork\(",
-    "network": r"\bTcpStream\b|\bTcpListener\b|\bUdpSocket\b|\bUnixStream\b|\bUnixListener\b|\bUnixDatagram\b|std::net::|rustix::net|\breqwest\b|\bhyper::|\bureq::|tokio::net",
+    "network": r"\bTcpStream\b|\bTcpListener\b|\bUdpSocket\b|\bUnixStream\b|\bUnixListener\b|\bUnixDatagram\b|std::net::|rustix::net|\breqwest\b|\bhyper::|\bureq::|\brustls(_native_certs)?::|tokio::net",
     "ipc_other": r"\bdbus\b|\bzbus\b|\bmkfifo\b|\bshm_open\b|\bmmap\b|\bMmap\b|\bmemmap",
-    "fs_writer": r"fs::write\(|File::create\b|OpenOptions::new\(\)|fs::rename\(|fs::remove_(file|dir|dir_all)\(|fs::create_dir(_all)?\(|fs::set_permissions\(|fs::copy\(|fs::hard_link\(|fs::symlink\(|\bwrite_atomic\(",
+    "fs_writer": r"fs::write\(|File::create\b|OpenOptions::new\(\)|fs::rename\(|fs::remove_(file|dir|dir_all)\(|fs::create_dir(_all)?\(|fs::set_permissions\(|fs::copy\(|fs::hard_link\(|fs::symlink\(|\bwrite_atomic\(|\bwrite_operator_file\(",
     "fs_nonatomic_create": r"fs::write\(|File::create\b",
     "db_access": r"\brusqlite::|\bConnection::open|\bopen_readonly\(|\.conn\b",
     "db_handle": r"\bDb::open\(",
@@ -109,7 +113,7 @@ IPC_POLICY = {
 # kind "sites": category sites outside the allowlist are violations.
 # ---------------------------------------------------------------------------------------------
 RULES = [
-    ("NET-001", "network", "No network or socket API in src/ (offline scanner)"),
+    ("NET-001", "network", "No network, socket or TLS API in the scanner, and in the updater only in imvscan-update/src/https.rs"),
     ("IPC-001", "ipc_other", "No D-Bus, FIFO, shared memory or mmap in src/ without an ADR"),
     ("PROC-001", "child_process", "No child processes from src/"),
     ("CHAN-001", "channel_unbounded", "No unbounded channel in src/ (ADR-015: bounded only)"),
@@ -187,12 +191,12 @@ def scan_sources(root):
     """Every category site in src/ and tests/: {category: [{file,line,text,test}]} + module table."""
     sites = {k: [] for k in CATEGORIES}
     modules = []
-    for sub in ("src", "tests"):
+    for sub in (*PRODUCT, "tests", "imvscan-update/tests"):
         for path in rust_files(root, sub):
             r = rel(root, path)
             with open(path, encoding="utf-8", errors="replace") as fh:
                 lines = fh.read().split("\n")
-            tests = test_regions(lines) if sub == "src" else set(range(1, len(lines) + 1))
+            tests = test_regions(lines) if sub in PRODUCT else set(range(1, len(lines) + 1))
             for n, line in enumerate(lines, 1):
                 code = strip_line(line)
                 if not code.strip():
@@ -200,7 +204,7 @@ def scan_sources(root):
                 for cat, rx in CAT_RE.items():
                     if rx.search(code):
                         sites[cat].append({"file": r, "line": n, "text": line.strip()[:160], "test": n in tests})
-            if sub == "src":
+            if sub in PRODUCT:
                 text = "\n".join(lines)
                 modules.append({
                     "file": r,
@@ -253,6 +257,22 @@ def grep_file(grep, path, pattern):
     return [h for h in grep(pattern) if h["file"] == path]
 
 
+def locked_closure(root, name):
+    """Names of all packages that the package reaches in Cargo.lock, test and build dependencies included."""
+    with open(os.path.join(root, "Cargo.lock"), "rb") as fh:
+        packages = tomllib.load(fh)["package"]
+    deps = {}
+    for p in packages:
+        # Several versions of one package count as one: this can only find more.
+        deps.setdefault(p["name"], set()).update(d.split(" ")[0] for d in p.get("dependencies", []))
+    seen, todo = set(), [name]
+    while todo:
+        for d in deps[todo.pop()] - seen:
+            seen.add(d)
+            todo.append(d)
+    return seen
+
+
 def structural_checks(root, sites):
     """Invariants that are not 'category outside allowlist'."""
     res = []
@@ -260,9 +280,9 @@ def structural_checks(root, sites):
     def add(rid, desc, violations):
         res.append({"id": rid, "description": desc, "status": "fail" if violations else "pass", "violations": violations})
 
-    def grep(pattern, sub="src", code_only=True):
+    def grep(pattern, code_only=True):
         rx, hits = re.compile(pattern), []
-        for p in rust_files(root, sub):
+        for p in (p for sub in PRODUCT for p in rust_files(root, sub)):
             with open(p, encoding="utf-8", errors="replace") as fh:
                 lines = fh.read().split("\n")
             tests = test_regions(lines)
@@ -275,16 +295,24 @@ def structural_checks(root, sites):
     # Cargo manifest policy.
     with open(os.path.join(root, "Cargo.toml"), "rb") as fh:
         cargo = tomllib.load(fh)
+    with open(os.path.join(root, "imvscan-update", "Cargo.toml"), "rb") as fh:
+        updater = tomllib.load(fh)
+    crates = (("", cargo), ("imvscan-update/", updater))
+    add("UNSAFE-002", "Both crates keep unsafe_code = \"forbid\"",
+        [{"file": f"{d}Cargo.toml", "line": 0, "text": "[lints.rust] unsafe_code must be \"forbid\""}
+         for d, c in crates if c.get("lints", {}).get("rust", {}).get("unsafe_code") != "forbid"])
     v = []
-    if cargo.get("lints", {}).get("rust", {}).get("unsafe_code") != "forbid":
-        v.append({"file": "Cargo.toml", "line": 0, "text": "[lints.rust] unsafe_code must be \"forbid\""})
-    add("UNSAFE-002", "Cargo.toml keeps unsafe_code = \"forbid\"", v)
-    v = []
-    if os.path.exists(os.path.join(root, "build.rs")) or "build" in cargo.get("package", {}):
-        v.append({"file": "Cargo.toml", "line": 0, "text": "crate has a build script (review: compile-time code)"})
-    if cargo.get("lib", {}).get("proc-macro"):
-        v.append({"file": "Cargo.toml", "line": 0, "text": "crate is a proc-macro"})
-    add("BUILD-001", "No build script or proc-macro in the imvscan crate itself", v)
+    for d, c in crates:
+        if os.path.exists(os.path.join(root, d, "build.rs")) or "build" in c.get("package", {}):
+            v.append({"file": f"{d}Cargo.toml", "line": 0, "text": "crate has a build script (review: compile-time code)"})
+        if c.get("lib", {}).get("proc-macro"):
+            v.append({"file": f"{d}Cargo.toml", "line": 0, "text": "crate is a proc-macro"})
+    add("BUILD-001", "No build script or proc-macro in our own crates", v)
+    add("DEP-NET-002", "No network or TLS crate is reachable from the scanner crate in Cargo.lock, for any target or feature",
+        [{"file": "Cargo.lock", "line": 0, "text": f"imvscan reaches {n}"} for n in sorted(locked_closure(root, "imvscan") & NETWORK_CRATES)])
+    v = sorted(locked_closure(root, "imvscan-update") & NETWORK_CRATES)
+    add("DEP-NET-003", "The updater's network crates are seen by this check, so DEP-NET-002 is not blind",
+        [] if "ureq" in v and "rustls" in v else [{"file": "Cargo.lock", "line": 0, "text": f"found only {v}"}])
     feats, v = cargo.get("features", {}), []
     if feats.get("default") != ["yara"]:
         v.append({"file": "Cargo.toml", "line": 0, "text": f"default features {feats.get('default')!r} != ['yara']"})
@@ -309,8 +337,8 @@ def structural_checks(root, sites):
     hits = grep(r"\bfn resolve\(")
     add("PATH-002", "Exactly one Paths::resolve definition",
         [] if [h["file"] for h in hits] == ["src/platform/paths.rs"] else hits or [{"file": "src", "line": 0, "text": "no fn resolve"}])
-    add("PATH-003", "Paths::resolve is called only from the CLI entry point (src/main.rs)",
-        [h for h in grep(r"Paths::resolve\(") if h["file"] != "src/main.rs"])
+    add("PATH-003", "Paths::resolve is called only from the entry point of a program",
+        [h for h in grep(r"Paths::resolve\(") if h["file"] not in ("src/main.rs", "imvscan-update/src/main.rs")])
     hits = grep(r"\bfn write_atomic\(")
     add("ATOM-001", "Exactly one write_atomic implementation (src/platform/mod.rs)",
         [] if [h["file"] for h in hits] == ["src/platform/mod.rs"] else hits or [{"file": "src", "line": 0, "text": "no write_atomic"}])
@@ -328,8 +356,8 @@ def structural_checks(root, sites):
         v.append({"file": "src/scanjob.rs", "line": 0, "text": "ScanReport.complete must be interrupted.is_none()"})
     v += [h for h in grep(r"(^|[^A-Za-z_])walk(_until)?\(") if h["file"] != "src/filesystem/walker.rs"
           and not re.search(r"\bwalk_until\(roots, walk_opts, &\|\| cancelled\(opts\),", h["text"])]
-    if re.search(r"\|\||deadline|budget", fn_body(root, "src/engine/mod.rs", "cancelled")):
-        v.append({"file": "src/engine/mod.rs", "line": 0, "text": "fn cancelled must depend on the cancellation token only"})
+    if not re.search(r"\{\s*opts\.job\.stop_reason\(\)\.is_some\(\)\s*$", fn_body(root, "src/engine/mod.rs", "cancelled")):
+        v.append({"file": "src/engine/mod.rs", "line": 0, "text": "fn cancelled must be opts.job.stop_reason().is_some()"})
     add("RPT-003", "An early end of the walk is always recorded: only the reported cancellation stops it, and 'complete' derives from it", v)
     # Scan scope: pseudo filesystems are recognised by type, for every root and crossed mount.
     walker, v = "src/filesystem/walker.rs", []
@@ -345,17 +373,17 @@ def structural_checks(root, sites):
     add("SCOPE-001", "Every scan root and crossed mount is classified by filesystem type (fstatfs), never by path, before it is entered", v)
     # Terminal output: one sink, one escaping authority (untrusted paths and ids never reach a
     # terminal raw). Machine formats go through the same sink unescaped (output::raw / json).
-    add("OUT-001", "stdout/stderr are written only by the CLI output sink (src/output.rs)",
-        [h for h in grep(r"\b(e?print(ln)?|dbg)!\s*\(|\b(stdout|stderr)\(\)|\.print\(\)") if h["file"] != "src/output.rs"])
+    add("OUT-001", "stdout/stderr are written only by the output sink of each program (output.rs)",
+        [h for h in grep(r"\b(e?print(ln)?|dbg)!\s*\(|\b(stdout|stderr)\(\)|\.print\(\)") if h["file"] not in ("src/output.rs", "imvscan-update/src/output.rs")])
     hits = grep(r"\bfn escape_(field|text)\(")
     v = [] if sorted(h["file"] for h in hits) == ["src/reporting/escape.rs"] * 2 else hits or [{"file": "src", "line": 0, "text": "no escape_field/escape_text"}]
-    sink = os.path.join(root, "src", "output.rs")
-    sink_text = ""
-    if os.path.exists(sink):
-        with open(sink, encoding="utf-8", errors="replace") as fh:
-            sink_text = fh.read()
-    if not all(f in sink_text for f in ("escape_text(", "escape_field(")):
-        v.append({"file": "src/output.rs", "line": 0, "text": "the output sink must apply reporting::escape (escape_text, escape_field)"})
+    for sub in PRODUCT:
+        sink, sink_text = os.path.join(root, sub, "output.rs"), ""
+        if os.path.exists(sink):
+            with open(sink, encoding="utf-8", errors="replace") as fh:
+                sink_text = fh.read()
+        if not all(f in sink_text for f in ("escape_text(", "escape_field(")):
+            v.append({"file": f"{sub}/output.rs", "line": 0, "text": "the output sink must apply reporting::escape (escape_text, escape_field)"})
     add("OUT-002", "Exactly one terminal-escaping implementation (src/reporting/escape.rs), applied by the sink", v)
     add("RO-001", "Scanner file access (src/filesystem/) is read-only and never mutates",
         [h for h in grep(r"OFlags::(WRONLY|RDWR|CREATE|TRUNC|APPEND)|\bunlinkat\(|\brenameat\(|\bmkdirat\(")
@@ -371,12 +399,27 @@ def structural_checks(root, sites):
         grep_file(grep, "src/governor/telemetry.rs", r"\bOption\b"))
     add("TEL-002", "Kernel probes test presence only through reading::presence (no exists/is_file/is_dir)",
         [h for h in grep(r"\.(exists|is_file|is_dir|try_exists)\(") if h["file"] in PROBE_FILES])
+    # One stop path (BUDGET.md section 7): a passed deadline stops the work only through the job's
+    # token, which is what the report reads. Time limits read the governor clock, so that a test
+    # can move it; and no other code asks whether the deadline has passed.
+    budget, v = "src/governor/budget.rs", [h for h in grep(r"\bdeadline_passed\(") if "fn deadline_passed(" not in h["text"]]
+    with open(os.path.join(root, budget), encoding="utf-8") as fh:
+        text = "\n".join(strip_line(x) for x in fh.read().split("\n"))
+    recorded = re.search(r"&& self\.deadline_passed\(\) \{\s*self\.stop\(StopReason::Deadline\);\s*\}\s*self\.0\.cancel\.stop_reason\(\)\s*\}", text)
+    v = v if len(v) != 1 else []
+    if not recorded:
+        v.append({"file": budget, "line": 0, "text": "stop_reason() must record StopReason::Deadline in the token before it answers"})
+    v += [h for h in grep(r"\b(Instant|SystemTime)::now\(") if h["file"].startswith(("src/engine/", "src/filesystem/", "src/intel/"))
+          or (h["file"].startswith("src/governor/") and h["file"] not in ("src/governor/clock.rs", "src/governor/kernel.rs"))]
+    # Nor does anything carry a deadline of its own beside the job (governor Stop asks the job).
+    v += [h for h in grep(r"\bOption<\s*(std::time::)?Instant\s*>") if h["file"].startswith(("src/engine/", "src/filesystem/", "src/intel/", "src/signatures/", "src/platform/"))]
+    add("STOP-001", "A passed deadline is recorded in the job's one token, and time limits read the governor clock only", v)
     # Product files name a planned change by what it does, never by an internal work-item number:
     # a reader of the product cannot resolve one, and the plan is not part of the product.
     # Architecture and owner decisions (ADR-nnn, OD-...) are citable and not covered. No exception.
     plan_id, v = re.compile(r"\b(BUD|GOV|RDR|GAP|PKGF|CIG|RQ)-[0-9]+\b"), []
     files = [os.path.join(root, f) for f in sorted(os.listdir(root)) if f.endswith((".md", ".toml"))]
-    for top in ("src", "tests", "docs", "packaging", "scripts", "examples", "fuzz", "crates", ".github"):
+    for top in ("src", "tests", "docs", "packaging", "scripts", "examples", "fuzz", "imvscan-update", ".github"):
         for d, dirs, names in os.walk(os.path.join(root, top)):
             dirs[:] = sorted(x for x in dirs if x not in ("target", "__pycache__"))
             files += [os.path.join(d, f) for f in sorted(names)]
@@ -517,7 +560,9 @@ def run_check(root, allowlist_path):
     for rid, cat, desc in RULES:
         entries = [(i, e) for i, e in enumerate(allow) if e["rule"] == rid]
         violations = []
-        scope = sites[cat] if rid == "UNSAFE-001" else [s for s in sites[cat] if s["file"].startswith("src/") and not s["test"]]
+        scope = sites[cat] if rid == "UNSAFE-001" else [s for s in sites[cat] if s["file"].startswith(tuple(f"{d}/" for d in PRODUCT)) and not s["test"]]
+        if rid == "NET-001":
+            scope = [s for s in scope if s["file"] != NETWORK_FILE]
         for s in scope:
             ok = False
             for i, e in entries:
@@ -585,6 +630,13 @@ MUTATIONS = {
 }
 # Single lines that a rule once let pass: (rule, file, line). Each must be reported by itself.
 LINE_FIXTURES = [
+    # The updater may open connections in one file; a second file is refused.
+    ("NET-001", "imvscan-update/src/key.rs", "fn rn1() { let _ = ureq::get(\"https://192.0.2.1/\").call(); }"),
+    ("NET-001", "imvscan-update/src/main.rs", "use std::net::TcpStream;"),
+    ("NET-001", "src/feeds/download.rs", "use rustls::ClientConfig;"),
+    ("PROC-001", "imvscan-update/src/https.rs", "fn rn2() { let _ = std::process::Command::new(\"freshclam\"); }"),
+    ("OUT-001", "imvscan-update/src/key.rs", "fn rn3() { println!(\"key\"); }"),
+    ("STOP-001", "src/platform/mod.rs", "pub struct Rz { pub deadline: Option<std::time::Instant> }"),
     ("FDV-001", "src/generation/mod.rs", "fn rx1(p: &Path) -> std::io::Result<Vec<u8>> { std::fs::read(p) }"),
     ("FDV-001", "src/feeds/mod.rs", "fn rx2(p: &Path) -> std::io::Result<String> { std::fs::read_to_string(p) }"),
     ("FDV-001", "src/state/migrate.rs", "use std::fs::{read_dir, read_to_string};"),
@@ -604,14 +656,19 @@ LINE_FIXTURES = [
 ]
 # Replacements (file, old, new) in the mutated copy, for rules that a needed call must keep passing.
 REPLACEMENTS = [
+    # DEP-NET-002: a dependency of the scanner brings a network crate with it.
+    ("Cargo.lock", " \"signal-hook\",\n \"toml\",\n \"yara-x\",\n]", " \"signal-hook\",\n \"toml\",\n \"ureq\",\n \"yara-x\",\n]"),
     ("src/filesystem/walker.rs", "crossing(dir, &name", "no_check(dir, &name"),
     ("src/scanjob.rs", "complete: interrupted.is_none()", "complete: true"),
+    # STOP-001: the deadline stops the work without a record, so the report would say complete.
+    ("src/governor/budget.rs", "self.stop(StopReason::Deadline);", "return Some(StopReason::Deadline);"),
 ]
 EXPECT_FAIL = {"NET-001", "IPC-001", "PROC-001", "CHAN-001", "THR-001", "UNSAFE-001", "FFI-001", "DBW-001", "FSW-001",
                "FSW-002", "ENV-001", "GLOB-001", "PANIC-001", "EXIT-001", "UNSAFE-002", "FEAT-001", "BUILD-001",
                "PATH-001", "PATH-002", "PATH-003", "ATOM-001", "ATOM-002", "RPT-001", "RPT-002", "RO-001", "DBC-001",
-               "FEAT-002", "OUT-001", "OUT-002", "RPT-003", "SCOPE-001", "TEL-001", "TEL-002", "DOC-001",
-               "KPARSE-001", "KREAD-001", "KREAD-002", "PERM-001", "PERM-002", "PERM-003", "FDV-001", "FDV-002", "CLI-001"}
+               "FEAT-002", "OUT-001", "OUT-002", "RPT-003", "SCOPE-001", "STOP-001", "TEL-001", "TEL-002", "DOC-001",
+               "KPARSE-001", "KREAD-001", "KREAD-002", "PERM-001", "PERM-002", "PERM-003", "FDV-001", "FDV-002", "CLI-001",
+               "DEP-NET-002"}
 
 
 def run_self_test(root, allowlist):
@@ -622,9 +679,9 @@ def run_self_test(root, allowlist):
         print(f"self-test: clean tree already fails {clean['failed']}")
         return 1
     with tempfile.TemporaryDirectory(prefix="imvscan-arch-") as t:
-        for x in ("src", "tests", "packaging/scripts", "scripts/p0"):
+        for x in ("src", "tests", "packaging/scripts", "scripts/p0", "imvscan-update"):
             shutil.copytree(os.path.join(root, x), os.path.join(t, x))
-        for x in ("Cargo.toml", "rust-toolchain.toml", "packaging/install.sh", "README.md"):
+        for x in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "packaging/install.sh", "README.md"):
             shutil.copy(os.path.join(root, x), os.path.join(t, x))
         for f, text in MUTATIONS.items():
             with open(os.path.join(t, f), "a", encoding="utf-8") as fh:

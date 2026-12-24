@@ -88,7 +88,11 @@ if [ "$mode" = plan ]; then
         printf '  delete %s  (%s entries, %s KiB)\n' "$p" "$n" "$s"
     done
     echo "plan digest: $digest"
-    echo "to delete exactly this: imvscan-purge-data --apply --confirm $digest$([ "$config" -eq 1 ] && printf ' --config')${R:+ --root $R}"
+    # The line is made to be copied into a shell of root: a root with other than plain characters stands below it.
+    shown=$R
+    case $R in *[!A-Za-z0-9/._+,:@%=-]*) shown=ROOT ;; esac
+    echo "to delete exactly this: imvscan-purge-data --apply --confirm $digest$([ "$config" -eq 1 ] && printf ' --config')${R:+ --root $shown}"
+    [ "$shown" = "$R" ] || printf 'ROOT: %s\n' "$(printf %s "$R" | tr '\001-\037\177' '?')"
     exit 0
 fi
 
@@ -101,7 +105,7 @@ fi
 for p in /proc/[0-9]*; do
     e=$(readlink "$p/exe" 2>/dev/null || true)
     case $e in
-        "$R$IMV_BIN" | "$R$IMV_BIN (deleted)")
+        "$R$IMV_BIN" | "$R$IMV_BIN (deleted)" | "$R$IMV_BIN_UPDATE" | "$R$IMV_BIN_UPDATE (deleted)")
             echo "imvscan-purge-data: refused: imvscan is running (pid ${p#/proc/}); nothing was deleted" >&2
             exit 3 ;;
     esac

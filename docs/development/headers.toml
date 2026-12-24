@@ -37,7 +37,7 @@ license = "MPL-2.0"
 # Strict mode fails on gaps only below these prefixes; gaps elsewhere are listed as "pending".
 # A file that already carries a managed block is validated fully wherever it is.
 # Widen this list as headers are applied (owner GO), until it covers the whole governed set.
-enforce = ["src/", "tests/", "scripts/", "packaging/", "examples/", "data/", "git-hooks/", ".github/", "Cargo.toml", "deny.toml", "rust-toolchain.toml", "rustfmt.toml", "docs/development/headers.toml", "docs/architecture/architecture-allowlist.toml"]
+enforce = ["src/", "tests/", "imvscan-update/", "scripts/", "packaging/", "examples/", "data/", "git-hooks/", ".github/", "Cargo.toml", "deny.toml", "rust-toolchain.toml", "rustfmt.toml", "docs/development/headers.toml", "docs/architecture/architecture-allowlist.toml"]
 
 [vocab]
 type = ["cli", "module", "test", "ci-gate", "ci-tool", "release-tool", "bench-tool", "generator", "config", "workflow"]
@@ -170,6 +170,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — worker-pool implementation, benchmarking and regression tests", "Claude Code (Anthropic) — cooperative cancellation of walker and workers", "Claude Code (Anthropic) — duplicate-candidate reads on the scan worker pool", "Claude Code (Anthropic) — scan options from the governor's job budget", "Claude Code (Anthropic) — digest and details of detected files, declared rule metadata"]
 
+[files."src/engine/mail.rs"]
+purpose = "Recognition of e-mail by its content, for rules that are made for mail only"
+implements = ["ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — recognition of mail headers"]
+
 [files."src/engine/container.rs"]
 purpose = "Container recognition by magic bytes and bounded header checks (archives, packages, ELF compressed sections), so that content that is not unpacked is reported NOT_UNPACKED instead of fully inspected"
 implements = ["ADR-005", "ADR-014"]
@@ -187,6 +196,69 @@ stability = "DRAFT"
 privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — cache eligibility implementation and regression tests"]
+
+[files."src/ruleset/known.rs"]
+purpose = "Revocations and newer statements of the release key from accepted rule sets, kept for ever in the state directory"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — known revocations"]
+
+[files."src/ruleset/mod.rs"]
+purpose = "Signed rule sets (package imvscan-rules or a downloaded archive): signature, integrity, version, and installation of a downloaded set"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — rule set format, checks and installation"]
+
+[files."src/ruleset/openpgp.rs"]
+purpose = "Check of the OpenPGP signature of a rule set: Ed25519 with SHA-256 or SHA-512, one fixed main key, expiry and revocation"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — signature policy"]
+
+[files."tests/build_identity.rs"]
+purpose = "Version output: commit, tree and state of the build, recorded or UNKNOWN"
+implements = ["ADR-028"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — test of the version output"]
+
+[files."src/feeds/cost.rs"]
+purpose = "What database files of a provider need, measured on the files themselves before they are switched on"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — measurement of provider databases"]
+
+[files."src/feeds/databases.rs"]
+purpose = "Known database files of a provider: class, applicability and the selection of the administrator"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — catalogue of provider databases and selection"]
+
+[files."src/feeds/validity.rs"]
+purpose = "Known end date of the licence of a signature provider, and renewal notices"
+implements = ["ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — end date of a licence and renewal notices"]
 
 [files."src/feeds/mod.rs"]
 purpose = "Single Feed Registry, eligibility evaluation and the local-import staging handoff"
@@ -233,6 +305,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — module structure"]
 
+[files."src/intel/baseline.rs"]
+purpose = "Local integrity baselines: what a directory was like at one time, and what differs from it now"
+implements = ["ADR-079"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — comparison as a stream, rules and tests"]
+
 [files."src/intel/duplicates.rs"]
 purpose = "Exact duplicate files of one scan: size groups, staged digest comparison, group decisions and the report-only result block"
 implements = ["SEC-001", "SEC-006"]
@@ -241,6 +322,303 @@ stability = "DRAFT"
 privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — duplicate grouping, evidence rules and unit tests"]
+
+[files."src/intel/sites.rs"]
+purpose = "Site of a scanned file: the application around it, or the first directory below the scanned path"
+implements = ["ADR-014"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — site rule and tests"]
+
+[files."src/intel/cms/mod.rs"]
+purpose = "Comparison of WordPress, Joomla, Drupal and PrestaShop with an official release given by the administrator (report-only)"
+implements = ["ADR-014", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — comparison and report"]
+
+[files."src/intel/cms/prestashop.rs"]
+purpose = "Checksum list of PrestaShop, the renamed administration directory of a shop and its edition"
+implements = ["ADR-014", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — list reader, directory search and unit tests"]
+
+[files."src/intel/cms/layout.rs"]
+purpose = "Version file and program directories of WordPress, Joomla, Drupal and PrestaShop"
+implements = ["ADR-014", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — application layouts and unit tests"]
+
+[files."src/intel/cms/names.rs"]
+purpose = "List of all plugin or theme names of a publisher, read whole and never as a sign of malware"
+implements = ["ADR-014", "SEC-009", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — list format, parser and unit tests"]
+
+[files."src/intel/cms/packages.rs"]
+purpose = "Plugins and themes of WordPress: name, version and comparison with a reference (report-only)"
+implements = ["ADR-014", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — package list, header reader and unit tests"]
+
+[files."src/intel/cms/reference.rs"]
+purpose = "Reference releases: unpacked directory or checksum list, bounded and refused as a whole if damaged"
+implements = ["ADR-014", "SEC-009"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — reference loading, list parser and unit tests"]
+
+[files."src/intel/cms/store.rs"]
+purpose = "Reference store: checksum lists and unpacked packages of WordPress plugins and themes, found by name and version"
+implements = ["ADR-014", "SEC-009", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — store, trust check, list parser and unit tests"]
+
+[files."src/intel/cms/trust.rs"]
+purpose = "Who may write what a site is compared with: owner, permissions and links of the store and of every reference"
+implements = ["ADR-014", "SEC-009", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — trust rules and unit tests"]
+
+[files."src/intel/cms/unassigned.rs"]
+purpose = "PHP files of an application that the comparison with its release does not cover (report-only)"
+implements = ["ADR-014", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — collection, limits and unit tests"]
+
+[files."src/intel/context.rs"]
+purpose = "Observations about the place and name of files and the same content in several sites, from the bytes of the scan"
+implements = ["ADR-014", "SEC-001", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — observation rules, PHP placeholder recognition, correlation and unit tests"]
+
+[files."src/intel/php/mod.rs"]
+purpose = "PHP analysis: structures and their level, limits, the cached result and the report block"
+implements = ["ADR-014", "ADR-072", "SEC-001", "SEC-013"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — structures, limits, report and unit tests"]
+
+[files."src/intel/php/token.rs"]
+purpose = "Tokens of PHP code read from the bytes of a file, in bounded linear work"
+implements = ["SEC-009"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — tokenizer and unit tests"]
+
+[files."src/intel/php/flow.rs"]
+purpose = "Where request data, decoded data and remote content go inside one PHP file, without executing it"
+implements = ["SEC-001", "SEC-009"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — expression reader and data flow"]
+
+[files."src/generation/eligibility.rs"]
+purpose = "Which providers of a generation may be used now, and why the others may not"
+implements = ["ADR-037", "ADR-041", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — eligibility evaluation at load, activation and rollback"]
+
+[files."imvscan-update/Cargo.toml"]
+purpose = "Crate manifest of the updater: the only crate with network and TLS dependencies"
+implements = ["ADR-034", "ADR-060"]
+type = "config"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — dependency configuration of the updater"]
+
+[files."src/feeds/download.rs"]
+purpose = "Download of provider files into a private directory: requests, waiting time and results, without the connection itself"
+implements = ["ADR-034", "ADR-037"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — download step of the updater"]
+
+[files."src/feeds/view.rs"]
+purpose = "State of downloads and files of each provider, as value and as text"
+implements = ["ADR-034", "ADR-037"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — status view"]
+
+[files."src/feeds/ways.rs"]
+purpose = "Ways in which the files of a provider may be obtained, as its definition declares them"
+implements = ["ADR-034", "ADR-040"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — permitted ways of each provider"]
+
+[files."imvscan-update/src/https.rs"]
+purpose = "The only network code: HTTPS requests to a provider or to the source of the free rules"
+implements = ["ADR-034", "ADR-060"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — HTTPS client of the updater"]
+
+[files."imvscan-update/src/key.rs"]
+purpose = "Keys of providers: entry without echo, storage for root only, erasing after use"
+implements = ["ADR-034"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — key handling of the updater"]
+
+[files."imvscan-update/src/local.rs"]
+purpose = "Signature files that ClamAV or FreshClam of this computer already have; read only"
+implements = ["ADR-037"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — detection of local databases"]
+
+[files."imvscan-update/src/main.rs"]
+purpose = "The updater: set up a provider, keys, downloads and their use"
+implements = ["ADR-034", "ADR-037"]
+type = "cli"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — command line of the updater"]
+
+[files."imvscan-update/src/output.rs"]
+purpose = "The only place that writes to the terminal"
+implements = ["ADR-036"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — output of the updater"]
+
+[files."imvscan-update/src/rules.rs"]
+purpose = "Get the free signed rule set from GitHub and put it into use"
+implements = ["ADR-034", "ADR-037", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — download and use of the free rule set"]
+
+[files."imvscan-update/tests/rules.rs"]
+purpose = "The free rule set from its real addresses, served by a loopback server: use, refusal and repair"
+implements = ["ADR-034", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test cases of the rules command"]
+
+[files."imvscan-update/src/settings.rs"]
+purpose = "Changes to the settings of a provider: single values, everything else stays"
+implements = ["ADR-037"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — editing of provider settings"]
+
+[files."imvscan-update/src/setup.rs"]
+purpose = "Guided setup of a provider: questions first, then all changes, then the first update"
+implements = ["ADR-034", "ADR-037"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — guided setup"]
+
+[files."imvscan-update/tests/updater.rs"]
+purpose = "The updater from end to end against a server on the loopback address, with invented keys and rules"
+implements = ["ADR-034", "ADR-037"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — end-to-end tests of the updater"]
+
+[files."imvscan-update/tests/support/server.rs"]
+purpose = "HTTPS server on the loopback address with certificates made for the test"
+implements = ["ADR-034"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — test server of the updater"]
+
+[files."src/generation/included.rs"]
+purpose = "Which set of included rules a generation is made from: program package, signed set, or the files of the active generation"
+implements = ["ADR-037", "ADR-040"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — choice of the included rule set and its state"]
+
+[files."src/generation/retention.rs"]
+purpose = "Retention of signature copies: which generations and snapshots stay, and removal of the others"
+implements = ["ADR-037", "ADR-040"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — retention of signature copies"]
+
+[files."src/generation/update.rs"]
+purpose = "Update of a provider from the directory of its own download tool: read, compare, compile, check, activate"
+implements = ["ADR-037", "ADR-040", "ADR-042"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — provider update without network code"]
 
 [files."src/generation/mod.rs"]
 purpose = "Immutable signature generations: verified compile, manifest, atomic activation and load re-verification"
@@ -261,13 +639,13 @@ mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — governor handle, manual mode and unit tests"]
 
 [files."src/governor/admission.rs"]
-purpose = "Admission outcome types: admitted with a coordination form, deferred or refused, and the serialization-fallback causes"
+purpose = "Admission of a job: outcome types, exclusive coordination through a kernel-released lease, bounded waiting and the reason of a refusal"
 implements = ["ADR-072"]
 type = "module"
 stability = "DRAFT"
 privilege = "unprivileged"
-mutates = ["none"]
-assisted_by = ["Claude Code (Anthropic) — admission outcome types with unit tests"]
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — admission outcome types with unit tests", "Claude Code (Anthropic) — exclusive admission with a lease file and unit tests"]
 
 [files."src/governor/budget.rs"]
 purpose = "The one coordinated job budget: dynamic grants, cumulative usage accounting, charges, and object budgets carved for nested content"
@@ -276,7 +654,25 @@ type = "module"
 stability = "DRAFT"
 privilege = "unprivileged"
 mutates = ["none"]
-assisted_by = ["Claude Code (Anthropic) — job budget, carve accounting and unit tests"]
+assisted_by = ["Claude Code (Anthropic) — job budget, carve accounting and unit tests", "Claude Code (Anthropic) — job deadline, stall limit, worker permits and time accounting"]
+
+[files."src/governor/clock.rs"]
+purpose = "Time source of the governor and the job budgets: the monotonic clock, or a fake clock that tests move"
+implements = ["ADR-072"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — injectable clock with unit tests"]
+
+[files."src/governor/permits.rs"]
+purpose = "Worker permits of one job: how many workers of the fixed pool run at a time"
+implements = ["ADR-072", "ADR-015"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — worker permits with unit tests"]
 
 [files."src/governor/class.rs"]
 purpose = "Job classes and the mapping of every heavy subsystem to exactly one class"
@@ -386,6 +782,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — diskstats and self-io parsers, delta helper and fixture tests"]
 
+[files."src/platform/disk.rs"]
+purpose = "Free space of the file system of the state: does a job fit, and is space getting short"
+implements = ["ADR-072"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — free-space preflight and unit tests"]
+
 [files."src/platform/meminfo.rs"]
 purpose = "Host memory probe: bounded read and strict parse of /proc/meminfo (total, available, swap)"
 implements = ["ADR-072"]
@@ -467,6 +872,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — comparison of persisted reports with tests"]
 
+[files."src/reporting/totals.rs"]
+purpose = "Every number of a scan report that covers all files, added up result by result"
+implements = ["ADR-021", "ADR-072"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — totals during the scan, with tests"]
+
 [files."src/reporting/details.rs"]
 purpose = "Owner names of detected files from the local user database, without a name service lookup"
 implements = ["ADR-044", "ADR-053"]
@@ -494,6 +908,51 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — page rendering"]
 
+[files."src/reporting/baseline.rs"]
+purpose = "Local integrity baseline in a scan report, as text and HTML"
+implements = ["ADR-079"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — rendering of the comparison"]
+
+[files."src/reporting/cms_integrity.rs"]
+purpose = "CMS integrity of a report for people: text section and HTML section"
+implements = ["ADR-043", "ADR-044"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — rendering of the comparison"]
+
+[files."src/reporting/other.rs"]
+purpose = "Other findings of a report (possibly unwanted programs, vulnerable versions, spam): numbers and words"
+implements = ["ADR-043", "ADR-048"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — classes of findings apart from malware"]
+
+[files."src/reporting/observations.rs"]
+purpose = "Observations of a report for people: text section and HTML section"
+implements = ["ADR-043", "ADR-044"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — observation rendering"]
+
+[files."src/reporting/php_analysis.rs"]
+purpose = "PHP analysis block of a report for people: text section and HTML section"
+implements = ["ADR-043", "ADR-044"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — rendering of the PHP analysis"]
+
 [files."src/reporting/operator.rs"]
 purpose = "Administrator view of the canonical report: plain summary, detected files, grouping by site or directory"
 implements = ["ADR-021", "ADR-044", "ADR-043"]
@@ -519,7 +978,7 @@ type = "module"
 stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
-assisted_by = ["Claude Code (Anthropic) — grammar and matcher implementation, fuzz and boundary tests"]
+assisted_by = ["Claude Code (Anthropic) — grammar and matcher implementation, fuzz and boundary tests", "Claude Code (Anthropic) — subsignatures of logical rules: letter case, wide, full word, counts"]
 
 [files."src/signatures/exclusions.rs"]
 purpose = "ClamAV .ign/.ign2 exclusion lists parsed and applied before deduplication, with attribution"
@@ -538,6 +997,15 @@ stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — parser implementation and format fixtures", "Claude Code (Anthropic) — compact sorted hash index"]
+
+[files."src/signatures/logical.rs"]
+purpose = "Logical signatures: ClamAV .ldb record parsing and bounded evaluation of their expressions"
+implements = ["ADR-038"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — parser and evaluator implementation from the public documentation"]
 
 [files."src/signatures/ndb.rs"]
 purpose = "Body signatures: ClamAV .ndb and LMD hex.dat record parsing into the shared body grammar"
@@ -566,6 +1034,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — YARA-X integration and compile-error accounting tests", "Claude Code (Anthropic) — single-open bounded YARA source read"]
 
+[files."src/signatures/yara_identity.rs"]
+purpose = "Identity of the content of YARA rules, for the count of exact duplicates"
+implements = ["ADR-038", "SEC-003"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — reader for rule declarations and identity of rules"]
+
 [files."src/state/mod.rs"]
 purpose = "Operational state database: schema, automatic migrations through the safe migration routine, scan-job lifecycle and liveness, strictly read-only access and audit records"
 implements = ["ADR-044", "ADR-046"]
@@ -584,8 +1061,17 @@ privilege = "unprivileged"
 mutates = ["app-state"]
 assisted_by = ["Claude Code (Anthropic) — migration routine, backup and lock implementation"]
 
+[files."src/state/updates.rs"]
+purpose = "Recorded update attempts of the signature providers (schema v7)"
+implements = ["ADR-037", "ADR-059"]
+type = "module"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — update attempts in the state database"]
+
 [files."src/state/jobs.rs"]
-purpose = "Scan-job completion and interruption: cache, completion or interruption record and counters written in one transaction"
+purpose = "Scan-job completion and interruption: retirement of cache rows, completion or interruption record and counters written in one transaction; the cache rows of a batch"
 implements = ["ADR-044", "ADR-046", "R39"]
 type = "module"
 stability = "DRAFT"
@@ -593,9 +1079,81 @@ privilege = "unprivileged"
 mutates = ["app-state"]
 assisted_by = ["Claude Code (Anthropic) — completion transaction implementation and tests", "Claude Code (Anthropic) — interruption transaction implementation", "Claude Code (Anthropic) — per-reason incomplete counts recorded at completion"]
 
+[files."src/state/baseline.rs"]
+purpose = "Integrity baselines: one sealed SQLite file each, written once and then only read"
+implements = ["ADR-079"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — file format, seal and tests"]
+
+[files."src/state/early.rs"]
+purpose = "Findings of a scan that ended early count until a later complete scan has looked at the same files again"
+implements = ["ADR-021", "ADR-072"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — findings of scans that ended early"]
+
+[files."src/state/stream.rs"]
+purpose = "What a scan writes to the database while it runs: cache rows in batches, and its findings at once, so that they survive a killed scan"
+implements = ["ADR-021", "ADR-072", "SEC-013"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — batches during the scan"]
+
 # ---------------------------------------------------------------------------------------------
 # tests/
 # ---------------------------------------------------------------------------------------------
+[files."tests/logical_signatures.rs"]
+purpose = "Logical signatures: operators, modifiers, target description, unsupported and malformed records, limits, comparison with a direct evaluation"
+implements = ["ADR-038", "ADR-014", "SEC-009"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests with synthetic rules and files"]
+
+[files."tests/finding_class.rs"]
+purpose = "Findings that are not malware: class from the provider definition, exit codes, rules for mail, cache, comparison, limits and output"
+implements = ["ADR-043", "ADR-048", "ADR-058"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests with an invented provider and invented rules"]
+
+[files."tests/provider_data.rs"]
+purpose = "Data of commercial providers with the shipped definitions and synthetic rules: known files, selection, update from a local directory, refused files, age of the data, proof of use"
+implements = ["ADR-037", "ADR-040", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — fixture tests with synthetic providers and rules"]
+
+[files."tests/provider_eligibility.rs"]
+purpose = "Eligibility of signature providers at scan, activation and rollback: expired, disabled, revoked, deleted, permitted, stale; the clock; cached results"
+implements = ["ADR-037", "ADR-041", "ADR-048", "AC-03"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test implementation with synthetic providers"]
+
+[files."tests/signature_duplicates.rs"]
+purpose = "Exact duplicates of logical and YARA rules are counted, and a cached result names the current rule file"
+implements = ["ADR-038", "ADR-051", "SEC-003", "SEC-017"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test implementation with synthetic rules"]
+
 [files."tests/normalized_views.rs"]
 purpose = "Rules for normalised content: one test per rule type, wrong-target, limit, cache and accounting tests"
 implements = ["ADR-038", "ADR-014"]
@@ -613,6 +1171,15 @@ stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — fuzz harness and seed corpus"]
+
+[files."tests/gov_budget_admission.rs"]
+purpose = "Scan under the governor: equal results for every worker and permit setting, time limit, exclusive admission and lease release"
+implements = ["ADR-072", "SEC-013"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — equivalence, deadline and admission tests"]
 
 [files."tests/gov_manual_equivalence.rs"]
 purpose = "Governor manual-mode equivalence: scan options, per-file results and report options equal the pre-governor behaviour"
@@ -714,7 +1281,7 @@ type = "ci-gate"
 stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
-assisted_by = ["Claude Code (Anthropic) — workflow non-masking gate and self-test", "Claude Code (Anthropic) — coverage of every workflow file and the packaging setup step", "Claude Code (Anthropic) — recorded checkout prerequisites in every container job", "Claude Code (Anthropic) — actions pinned to commit SHAs (W7)", "Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step"]
+assisted_by = ["Claude Code (Anthropic) — workflow non-masking gate and self-test", "Claude Code (Anthropic) — coverage of every workflow file and the packaging setup step", "Claude Code (Anthropic) — recorded checkout prerequisites in every container job", "Claude Code (Anthropic) — actions pinned to commit SHAs (W7)", "Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step", "Claude Code (Anthropic) — artifacts checked against a digest from outside the artifact (W8)"]
 
 [files."scripts/ci/check-headers.sh"]
 purpose = "File header gate: SPDX, ownership, controlled meta vocabularies and Assisted-by syntax"
@@ -1009,6 +1576,105 @@ privilege = "unprivileged"
 mutates = ["output"]
 assisted_by = ["Claude Code (Anthropic) — scale harness and measurements"]
 
+[files."src/credits.rs"]
+purpose = "Credits command: the credits document of the source as plain text"
+implements = ["ADR-052"]
+type = "cli"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — credits command"]
+
+[files."src/status_views.rs"]
+purpose = "Readable text of status, signatures status and feeds list, made from the JSON of the same commands"
+implements = ["ADR-037", "ADR-043", "ADR-044"]
+type = "cli"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — readable status views"]
+
+[files."src/selftest.rs"]
+purpose = "Self-test: the scan job on synthetic rules and files in a private temporary directory, and whether the installed rules load"
+implements = ["ADR-011", "ADR-014", "ADR-044"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — self-test implementation"]
+
+[files."tests/locale_independence.rs"]
+purpose = "Same result in several languages, regional settings and time zones: the short form of the locale matrix"
+implements = ["ADR-014", "ADR-044"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — locale independence test"]
+
+[files."tests/disk_space.rs"]
+purpose = "Free-space checks: scans and compiles that fit run, what does not fit does not start and changes nothing, imports wait, levels can be set"
+implements = ["ADR-072"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — free-space tests with injected values"]
+
+[files."tests/product_line.rs"]
+purpose = "Every command begins its text for people with the product line, and no output for programs has it"
+implements = ["ADR-043"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests of the product line"]
+
+[files."imvscan-update/tests/updater_product_line.rs"]
+purpose = "imvscan-update begins its text for people with the product line of iMVScan"
+implements = ["ADR-043"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests of the product line"]
+
+[files."tests/operator_texts.rs"]
+purpose = "What an administrator reads: progress, next steps, states before the first scan, errors and tables"
+implements = ["ADR-043"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests of the texts for people"]
+
+[files."tests/stopped_findings.rs"]
+purpose = "Findings of a scan that ended early are shown everywhere until a later complete scan has covered the same paths"
+implements = ["ADR-043"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests of findings of stopped scans"]
+
+[files."tests/status_views.rs"]
+purpose = "Readable status, signatures status and feeds list: terminal and pipe, same data as the JSON, nothing claimed that was not checked, no credential"
+implements = ["ADR-037", "ADR-043", "ADR-044"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests of the readable status views"]
+
+[files."tests/selftest.rs"]
+purpose = "Self-test command: every step, no change of the application state, damaged and missing rules, no temporary directory, interruption, clean-up"
+implements = ["ADR-011", "ADR-014", "ADR-044"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — self-test tests"]
+
 [files."src/scanjob.rs"]
 purpose = "Scan job: single producer of the canonical scan report, persistence, completion, failure or interruption record, retention and metrics publication"
 implements = ["ADR-044", "ADR-045", "ADR-046", "R39", "ADR-072"]
@@ -1017,6 +1683,15 @@ stability = "DRAFT"
 privilege = "unprivileged"
 mutates = ["app-state"]
 assisted_by = ["Claude Code (Anthropic) — scan-job ordering, atomic report persistence and recovery implementation", "Claude Code (Anthropic) — failed-job recording and failure guard implementation", "Claude Code (Anthropic) — interrupted-job recording with partial report", "Claude Code (Anthropic) — recorded scan policy for scan comparison", "Claude Code (Anthropic) — automatic migration notice", "Claude Code (Anthropic) — job resources from the manual-mode governor", "Claude Code (Anthropic) — exit code of an unrecorded result, administrator summary and groups"]
+
+[files."src/baseline_cmd.rs"]
+purpose = "Commands that list, show and delete local integrity baselines"
+implements = ["ADR-079"]
+type = "module"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — commands and text output"]
 
 [files."src/report_cmd.rs"]
 purpose = "Report, stats, status and doctor commands derived from persisted canonical reports and state records"
@@ -1045,8 +1720,26 @@ privilege = "unprivileged"
 mutates = ["tmp"]
 assisted_by = ["Claude Code (Anthropic) — reconciliation, ordering and concurrency test design and implementation", "Claude Code (Anthropic) — deterministic last-writer race test", "Claude Code (Anthropic) — schema v4 migration assertions", "Claude Code (Anthropic) — automatic v1 migration assertions"]
 
+[files."tests/support/cms_job.rs"]
+purpose = "A scan with a CMS reference of the owner of the site, for tests: the job of the command with the rule about this owner off"
+implements = ["ADR-014", "SEC-013"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test helper"]
+
+[files."tests/support/generation.rs"]
+purpose = "Signature generation with a manifest of the caller, for the fuzz target and the fuzz smoke test"
+implements = ["SEC-009", "SEC-003"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — generation fixture and loader properties"]
+
 [files."tests/support/private_dir.rs"]
-purpose = "Private temporary directories for tests: random name, mode 0700, never an existing name, removed at the end"
+purpose = "Private temporary directories for tests and the self-test: random name, mode 0700, never an existing name, removed at the end"
 implements = ["ADR-008"]
 type = "test"
 stability = "EXPERIMENTAL"
@@ -1270,6 +1963,15 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — shell coding rules gate with self-test"]
 
+[files."scripts/ci/locale-matrix.py"]
+purpose = "Locale matrix: the same results in every language, regional setting and time zone; report of locale-dependent calls"
+implements = ["ADR-008"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — locale matrix with self-test"]
+
 [files."scripts/ci/check-temp-names.py"]
 purpose = "Refuses a predictable name in a shared temporary directory in Rust and Python files"
 implements = ["ADR-008"]
@@ -1326,6 +2028,15 @@ assisted_by = ["Claude Code (Anthropic) — provider definition drafting from pu
 
 [files."data/feeds/malwarepatrol.toml"]
 purpose = "Package-owned provider definition for Malware Patrol (shipped disabled; eligibility requires administrator authorization)"
+implements = ["ADR-037", "ADR-038"]
+type = "config"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — provider definition drafting from published provider documentation"]
+
+[files."data/feeds/yara-forge.toml"]
+purpose = "Package-owned provider definition for YARA Forge (shipped disabled; eligibility requires administrator authorization)"
 implements = ["ADR-037", "ADR-038"]
 type = "config"
 stability = "DRAFT"
@@ -1480,6 +2191,33 @@ privilege = "unprivileged"
 mutates = ["tmp"]
 assisted_by = ["Claude Code (Anthropic) — concurrency and interruption test design and implementation"]
 
+[files."tests/support/rule_set.rs"]
+purpose = "Signed rule sets for tests: a key in memory, a signed set and its archive"
+implements = ["ADR-037", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test helper for signed rule sets"]
+
+[files."tests/rule_set_in_use.rs"]
+purpose = "Rule set in use, with the real program: a trusted set is used, a refused or removed one leaves the active rules"
+implements = ["ADR-037", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test cases for the choice of the rule set"]
+
+[files."tests/ruleset.rs"]
+purpose = "Rule sets: signature policy with keys and signatures made by GnuPG, integrity, version, archive and installation"
+implements = ["ADR-037", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — test cases with throwaway keys"]
+
 [files."tests/duplicates.rs"]
 purpose = "Exact duplicate reporting tests: staged comparison, hardlinks, sparse and unreadable files, cancellation, exit codes, cache rescans and read cost"
 implements = ["SEC-001", "SEC-006"]
@@ -1488,6 +2226,69 @@ stability = "DRAFT"
 privilege = "unprivileged"
 mutates = ["tmp"]
 assisted_by = ["Claude Code (Anthropic) — duplicate reporting test implementation with synthetic fixtures"]
+
+[files."tests/cms_integrity.rs"]
+purpose = "CMS integrity tests: differences, PHP files outside the comparison, languages, user files, damaged and hostile references, links, limits, stops and an unchanged scan result"
+implements = ["ADR-014", "SEC-009", "SEC-013"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — end-to-end tests with invented applications"]
+
+[files."tests/observations.rs"]
+purpose = "Observation reporting tests: every observation and its negative case, hostile names, cache, incomplete scans, worker counts and reports"
+implements = ["ADR-014", "SEC-001", "SEC-013"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — observation reporting tests with synthetic files"]
+
+[files."tests/baseline.rs"]
+purpose = "Local integrity baselines end to end: changes, gaps, seal, exit codes, equal detection with and without a baseline, bounded memory"
+implements = ["ADR-079", "ADR-021", "SEC-013"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests with synthetic files"]
+
+[files."tests/results_stream.rs"]
+purpose = "Results that leave memory during the scan: same report, findings that survive a killed scan, cache rows in batches"
+implements = ["ADR-021", "ADR-072", "SEC-013"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — tests with synthetic files"]
+
+[files."tests/eicar_test_file.rs"]
+purpose = "EICAR test file: exact definition, every other file unchanged, no other detection hidden, separate counts in every output, no contiguous text in the program or the sources"
+implements = ["ADR-011", "ADR-014", "ADR-044"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — EICAR test file tests"]
+
+[files."tests/observations_combined.rs"]
+purpose = "Observations together with logical signatures, PHP analysis, CMS integrity and the limits of the resource governor: same verdict, same limits, bounded memory"
+implements = ["ADR-014", "ADR-038", "ADR-072", "SEC-001", "SEC-013"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — combined tests with synthetic files"]
+
+[files."tests/php_analysis.rs"]
+purpose = "PHP analysis end to end: the SUSPICIOUS verdict, exit codes, limits, cache, reports, history and memory"
+implements = ["ADR-014", "ADR-072", "SEC-001", "SEC-013"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — end-to-end tests with synthetic files"]
 
 [files."tests/p3_scan_load.rs"]
 purpose = "Scan-time generation loading tests: executable-only reads, verification before use, full-load fallback, bounded memory"
@@ -1543,6 +2344,33 @@ privilege = "unprivileged"
 mutates = ["none"]
 assisted_by = ["Claude Code (Anthropic) — fuzz target"]
 
+[files."fuzz/fuzz_targets/cms_reference.rs"]
+purpose = "Fuzz target: checksum list of a CMS release"
+implements = ["SEC-009"]
+type = "test"
+stability = "DRAFT"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — fuzz target"]
+
+[files."fuzz/fuzz_targets/generation_manifest.rs"]
+purpose = "Fuzz target: generation manifest through the reader, the verification and the loader of the scanner"
+implements = ["SEC-009", "SEC-003"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["tmp"]
+assisted_by = ["Claude Code (Anthropic) — fuzz target"]
+
+[files."fuzz/fuzz_targets/ldb_parse.rs"]
+purpose = "Fuzz target: .ldb parser and evaluation of logical rules, alone and together"
+implements = ["SEC-003", "SEC-009"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — fuzz target"]
+
 [files."fuzz/fuzz_targets/ndb_parse.rs"]
 purpose = "Fuzz target: .ndb parser plus prefix-index versus reference-automaton equivalence on the parsed rules"
 implements = ["SEC-003", "SEC-009"]
@@ -1554,6 +2382,15 @@ assisted_by = ["Claude Code (Anthropic) — fuzz target"]
 
 [files."fuzz/fuzz_targets/normalize_views.rs"]
 purpose = "Fuzz target: normalised text and HTML views (bounds, alphabet, no panic)"
+implements = ["SEC-009"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — fuzz target"]
+
+[files."fuzz/fuzz_targets/php_analysis.rs"]
+purpose = "Fuzz target: analysis of hostile PHP code (bounded work, stable answer, no panic)"
 implements = ["SEC-009"]
 type = "test"
 stability = "EXPERIMENTAL"
@@ -1722,6 +2559,51 @@ privilege = "unprivileged"
 mutates = ["output"]
 assisted_by = ["Claude Code (Anthropic) — fixed download names, check and negative tests"]
 
+[files."packaging/signature.py"]
+purpose = "Signatures of releases: check with GnuPG against the one release key, and gate for the public key in the repository"
+implements = ["ADR-018", "ADR-048"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — signature check, key gate and negative tests"]
+
+[files."packaging/rules.py"]
+purpose = "Package imvscan-rules: list of the rule set, DEB, RPM input and archive around the signed list, release files"
+implements = ["ADR-018", "ADR-048"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["output"]
+assisted_by = ["Claude Code (Anthropic) — rule set list, package generator and negative tests"]
+
+[files."packaging/owner-sign.sh"]
+purpose = "The owner signs a rule set or a release: shows what is signed, asks once, signs, checks the result"
+implements = ["ADR-018", "ADR-048"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["worktree", "output"]
+assisted_by = ["Claude Code (Anthropic) — signing steps and their checks"]
+
+[files."packaging/artifacts.sh"]
+purpose = "List of every file that a CI job hands on, and the check of the next job against the digest of that list"
+implements = ["ADR-028"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["output"]
+assisted_by = ["Claude Code (Anthropic) — artifact chain between jobs, with negative tests"]
+
+[files."packaging/confidential.py"]
+purpose = "Confidential content in built packages, in everything a CI job hands on and in CI logs"
+implements = ["ADR-008", "ADR-028"]
+type = "release-tool"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["none"]
+assisted_by = ["Claude Code (Anthropic) — content scan of packages and logs, with negative tests"]
+
 [files."packaging/rpm-build.sh"]
 purpose = "Build the binary RPM from the generated spec and staged tree with the distribution rpmbuild"
 implements = ["ADR-026"]
@@ -1774,8 +2656,26 @@ privilege = "root"
 mutates = ["app-state"]
 assisted_by = ["Claude Code (Anthropic) — lifecycle cases and assertions", "Claude Code (Anthropic) — dropped file, package-manager front-end, unattended conffile and immutable file cases", "Claude Code (Anthropic) — automatic migration, failure visibility and retry"]
 
+[files."packaging/tests/rules-release.py"]
+purpose = "Package imvscan-rules: two test versions signed with a throwaway key, and the rehearsal of a signed release"
+implements = ["ADR-018", "ADR-048"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "unprivileged"
+mutates = ["output"]
+assisted_by = ["Claude Code (Anthropic) — test packages and release rehearsal with a throwaway key"]
+
+[files."packaging/tests/rules.sh"]
+purpose = "Installation lifecycle of the package imvscan-rules beside the program, through the real package manager (DEB and RPM)"
+implements = ["ADR-018", "ADR-042"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "root"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — lifecycle cases of the rules package"]
+
 [files."packaging/tests/upgrade-release.sh"]
-purpose = "Upgrade from the published release 0.1.0 to the packages of this build, with the distribution package manager"
+purpose = "Upgrade from the published releases 0.1.0 and 0.2.0 to the packages of this build, with the distribution package manager"
 implements = ["ADR-018", "ADR-042"]
 type = "test"
 stability = "EXPERIMENTAL"
@@ -1809,6 +2709,15 @@ stability = "EXPERIMENTAL"
 privilege = "root"
 mutates = ["app-state"]
 assisted_by = ["Claude Code (Anthropic) — disk-full cases"]
+
+[files."packaging/tests/isolated-scan.sh"]
+purpose = "Scan with the installed package of a tree that is mounted read-only, without a network"
+implements = ["SEC-001", "SEC-002"]
+type = "test"
+stability = "EXPERIMENTAL"
+privilege = "root"
+mutates = ["app-state"]
+assisted_by = ["Claude Code (Anthropic) — isolated scan case"]
 
 [files."packaging/tests/repro.sh"]
 purpose = "Reproducibility: two builds of one commit in different directories compared byte for byte"
@@ -1862,7 +2771,7 @@ type = "workflow"
 stability = "EXPERIMENTAL"
 privilege = "unprivileged"
 mutates = ["none"]
-assisted_by = ["Claude Code (Anthropic) — packaging workflow jobs and matrix", "Claude Code (Anthropic) — actions pinned to commit SHAs, RPM built twice and compared", "Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step", "Claude Code (Anthropic) — installer job in the distribution containers", "Claude Code (Anthropic) — upgrade from the published release, one image list", "Claude Code (Anthropic) — final build with the tested release files as artifact"]
+assisted_by = ["Claude Code (Anthropic) — packaging workflow jobs and matrix", "Claude Code (Anthropic) — actions pinned to commit SHAs, RPM built twice and compared", "Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step", "Claude Code (Anthropic) — installer job in the distribution containers", "Claude Code (Anthropic) — upgrade from the published release, one image list", "Claude Code (Anthropic) — final build with the tested release files as artifact", "Claude Code (Anthropic) — artifact digests handed on outside the artifact, content scan", "Claude Code (Anthropic) — package imvscan-rules: tests, release rehearsal, release files"]
 
 [files.".github/workflows/codeql.yml"]
 purpose = "codeql checks for iMVScan"

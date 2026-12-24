@@ -67,8 +67,12 @@ check "paths resolve below the root in portable mode" sh -c "[ $rc -eq 0 ] && gr
 rc=0; run_to "$W/cv" 30 imv config validate || rc=$?
 check_rc "shipped configuration validates" 0 "$rc"
 rc=0; run_to "$W/d" 60 imv doctor || rc=$?
-check_rc "doctor: not ready on a fresh tree" 3 "$rc"
-check "doctor's only FAIL is the missing generation" sh -c "[ \"\$(grep -a -c '^\[FAIL' '$W/d')\" -eq 1 ] && grep -a -q '^\[FAIL \] signature_generation' '$W/d'"
+check_rc "doctor: nothing is broken on a fresh tree" 0 "$rc"
+check "doctor asks for the first scan and shows no FAIL" sh -c "grep -a -q '^Doctor     : INITIALIZATION REQUIRED' '$W/d' && grep -a -q '^Next step  : imvscan scan ' '$W/d' && ! grep -a -q '^\[FAIL' '$W/d'"
+rc=0; run_to "$W/st" 120 imv selftest || rc=$?
+check_rc "selftest passes on a fresh tree, without root" 0 "$rc"
+check "selftest: the rules are not prepared yet" file_has "$W/st" 'NOT PREPARED YET'
+check "selftest wrote no application state" [ ! -e "$P/var/lib/imvscan/db/state.sqlite" ]
 mkdir -p "$W/day0"
 # shellcheck disable=SC2016  # PHP, not shell
 printf '<?php eval(gzinflate(base64_decode($_POST["x"]))); ?>\n' > "$W/day0/shell.php"

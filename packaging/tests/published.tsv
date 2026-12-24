@@ -6,6 +6,7 @@
 #
 # Purpose: SHA-256 of the published packages that the real upgrade test starts from
 # Assisted-by: Claude Code (Anthropic) — record of the published 0.1.0 files
+# Assisted-by: Claude Code (Anthropic) — record of the published 0.2.0 files
 # =============================================================================
 # Files of https://github.com/itcmsgr/imvscan/releases/download/v<version>/. The digests are fixed here and
 # never taken from the download itself.
@@ -13,3 +14,6 @@
 0.1.0	SHA256SUMS	f5a85e0ef5b3f5d32cf70a49e2268fff0314dd18ece823c26b6e55e35bcc5753
 0.1.0	imvscan_0.1.0_amd64.deb	d50a6b7fc10a7c3de899d4dfc46464719ff9b251f85ee9bcea5ece1a9e7a8702
 0.1.0	imvscan-0.1.0-1.x86_64.rpm	a27fed5de79c9757513a56fd0c38eb901a02da868a68a9218e32f7fb98ad7741
+0.2.0	SHA256SUMS	57859ca78c02bf8214a8b1a8d36363fd4fae782c8d85b6fda0e1ba9a82d9f99c
+0.2.0	imvscan_0.2.0_amd64.deb	b3213af6451711fd31d259f806b19560135062509e274bc9c32ea9ba5277c1c4
+0.2.0	imvscan-0.2.0-1.x86_64.rpm	3a1f5204d69226b250fced12ea72a41da8deb7f67b41dc37cce6300cf0a49d51

@@ -200,6 +200,7 @@ case $n in
             "signatures verify") [ ! -f "$S/bad-rules" ] || exit 3 ;;
             "scan "*)
                 m=DETECTED c=NO_MATCH rc=1
+                [ ! -f "$S/scan-suspicious" ] || m=SUSPICIOUS
                 [ ! -f "$S/scan-blind" ] || { m=NO_MATCH rc=0; }
                 [ ! -f "$S/scan-flags-all" ] || c=DETECTED
                 g=0001; [ ! -f "$S/other-generation" ] || g=0002
@@ -245,8 +246,8 @@ fresh() {
     cp "$S/record" "$S/pkgs"
     : > "$S/calls"; : > "$S/asked"
     make_copy "$DIR/install.sh" "$RT" "$S/bin"
-    PF=$DIR/$(pkgname 0.2.0~rc1)
-    write_pkg "$PF" 0.2.0~rc1 build-b
+    PF=$DIR/$(pkgname 0.3.0~rc1)
+    write_pkg "$PF" 0.3.0~rc1 build-b
     sums "$DIR"
 }
 # The commands that change a system, as the stubs saw them
@@ -268,7 +269,7 @@ family_cases() {
     t_case "$FAM-check"
     fresh; : > "$S/pkgs"; snapshot > "$W/s0"
     run "$FAM: --check on a clean system" 0 --check
-    says "it names the package" 'would install: iMVScan 0\.2\.0~rc1'
+    says "it names the package" 'would install: iMVScan 0\.3\.0~rc1'
     says "it names every recorded prerequisite" "would install: $(tr '\n' ' ' < "$S/record" | sed 's/ $//')$"
     no_change "$FAM: --check"
     snapshot > "$W/s1"
@@ -288,7 +289,7 @@ family_cases() {
     : > "$S/calls"; : > "$S/asked"
     run "$FAM: second run" 0
     no_change "$FAM: second run"
-    says "second run: nothing to do" 'unchanged: iMVScan 0\.2\.0~rc1 was already installed'
+    says "second run: nothing to do" 'unchanged: iMVScan 0\.3\.0~rc1 was already installed'
     fresh; rmdir "$RT/var/tmp"; mkdir "$RT/real-tmp"; ln -s "$RT/real-tmp" "$RT/var/tmp"
     run "$FAM: /var/tmp is a symbolic link" 0
     check "the program gets the resolved path for its test root" grep -q "^imvscan --root $RT/real-tmp/imvscan-install.*/root scan" "$S/calls"
@@ -299,23 +300,23 @@ family_cases() {
     t_case "$FAM-upgrade"
     fresh; installed 0.1.0~rc1 build-a
     run "$FAM: upgrade" 0
-    says "both versions named" 'upgraded: iMVScan 0\.1\.0~rc1 to 0\.2\.0~rc1'
-    fresh; installed 0.2.0~rc1 build-a
+    says "both versions named" 'upgraded: iMVScan 0\.1\.0~rc1 to 0\.3\.0~rc1'
+    fresh; installed 0.3.0~rc1 build-a
     run "$FAM: same version from another build is reinstalled" 0
     says "reported as reinstalled" 'reinstalled: iMVScan'
-    fresh; installed 0.2.0~rc1 build-b; echo 'missing     /usr/share/imvscan/signatures/x' > "$S/damaged"
+    fresh; installed 0.3.0~rc1 build-b; echo 'missing     /usr/share/imvscan/signatures/x' > "$S/damaged"
     run "$FAM: a missing program file is repaired" 0
     says "reported as reinstalled" 'reinstalled: iMVScan'
-    fresh; installed 0.2.0~rc1 build-b; echo '??5??????  c /etc/imvscan/imvscan.toml' > "$S/damaged"
+    fresh; installed 0.3.0~rc1 build-b; echo '??5??????  c /etc/imvscan/imvscan.toml' > "$S/damaged"
     run "$FAM: edited configuration is no damage" 0
     no_change "$FAM: edited configuration"
-    fresh; installed 0.2.0 build-c
-    refused "a downgrade" 'newer than 0\.2\.0~rc1'
+    fresh; installed 0.3.0 build-c
+    refused "a downgrade" 'newer than 0\.3\.0~rc1'
 
     t_case "$FAM-kept-configuration"
     # An upgrade killed before its last step: the new package is on record, imvscan.toml is not there.
     kept() { # [CONTENT-OF-RPMSAVE]
-        fresh; installed 0.2.0~rc1 build-b
+        fresh; installed 0.3.0~rc1 build-b
         E=$RT/etc/imvscan; mkdir -p "$E"
         echo mine > "$E/.imvscan.toml.kept-by-upgrade"; chmod 0640 "$E/.imvscan.toml.kept-by-upgrade"
         [ $# -eq 0 ] || echo "$1" > "$E/imvscan.toml.rpmsave"
@@ -364,12 +365,12 @@ family_cases() {
     check "$FAM: the verified bytes of $fixed were installed" cmp -s "$S/received" "$PF"
     fresh; cp "$PF" "$DIR/$fixed"; sums "$DIR"
     run "$FAM: both names of the package in one directory are no choice of two" 0 --check
-    says "$FAM: the versioned name is used" "checksum: $(pkgname 0.2.0~rc1) matches"
+    says "$FAM: the versioned name is used" "checksum: $(pkgname 0.3.0~rc1) matches"
     fresh; mv "$PF" "$DIR/$fixed"; sums "$DIR"; echo x >> "$DIR/$fixed"; refused "a damaged $fixed" 'wrong checksum'
     fresh; write_pkg "$DIR/$(pkgname 0.1.0~rc1)" 0.1.0~rc1 build-a; sums "$DIR"; refused "a choice of two packages" 'Choose one with --package'
     run "$FAM: --package selects one of them" 0 --package "$PF"
-    fresh; write_pkg "$PF" 0.2.0~rc1 b imvscan aarch64; sums "$DIR"; refused "a package for another architecture" 'is for architecture aarch64'
-    fresh; write_pkg "$PF" 0.2.0~rc1 b other; sums "$DIR"; refused "another product" 'not an iMVScan package'
+    fresh; write_pkg "$PF" 0.3.0~rc1 b imvscan aarch64; sums "$DIR"; refused "a package for another architecture" 'is for architecture aarch64'
+    fresh; write_pkg "$PF" 0.3.0~rc1 b other; sums "$DIR"; refused "another product" 'not an iMVScan package'
 
     t_case "$FAM-system"
     fresh; echo aarch64 > "$S/arch"; refused "architecture aarch64" 'architecture aarch64 is not supported'
@@ -427,7 +428,7 @@ family_cases() {
     i=0; while [ ! -f "$S/started" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     kill -TERM "$bg"; rc=0; wait "$bg" || rc=$?
     check_rc "$FAM: interrupted during the transaction" 1 "$rc"
-    says "the transaction was not cut; its state is reported" 'interrupted; now: iMVScan 0\.2\.0~rc1 installed'
+    says "the transaction was not cut; its state is reported" 'interrupted; now: iMVScan 0\.3\.0~rc1 installed'
     check "temporary files removed after the interruption" [ -z "$(ls -A "$RT/var/tmp")" ]
 
     t_case "$FAM-outcome"
@@ -442,10 +443,12 @@ family_cases() {
     run "$FAM: no active rules" 4
     says "the failed check is named" 'FAIL  active detection rules: none'
     fresh; : > "$S/other-generation"; run "$FAM: the test scan must use the active rules" 4
-    fresh; : > "$S/own-rules"; : > "$S/scan-blind"; run "$FAM: bundled rules missing without the administrator's setting" 4
+    fresh; : > "$S/own-rules"; : > "$S/scan-suspicious"; run "$FAM: bundled rules missing without the administrator's setting" 4
     mkdir -p "$RT/etc/imvscan/feeds.d"; : > "$RT/etc/imvscan/feeds.d/signature-base.toml"
     run "$FAM: bundled rules turned off by the administrator" 0
     says "said so" 'the web shell rules of signature-base are turned off'
+    : > "$S/scan-blind"
+    run "$FAM: bundled rules turned off and nothing reported" 4
     fresh; echo 9.9.9 > "$S/reports"; run "$FAM: another program version" 4
 
     if [ "$FAM" = zypper ]; then

@@ -52,6 +52,8 @@ NOT_TEXT = (".rs", ".py", ".sh", ".toml", ".html", ".json", ".c", ".h")
 # What a text must contain to count as the text of a licence.
 MARK = {
     "MIT": [r"Permission is hereby granted, free of charge, to any person obtaining", r"without warranty of any kind"],
+    # MIT without the condition to keep the notice: the disclaimer follows the grant directly.
+    "MIT-0": [r"Permission is hereby granted, free of charge, to any person obtaining", r"furnished to do so\. THE SOFTWARE IS PROVIDED"],
     "Apache-2.0": [r"Apache License\s+Version 2\.0, January 2004", r"9\. Accepting Warranty or Additional Liability"],
     "LLVM-exception": [r"LLVM Exceptions to the Apache 2\.0 License", r"embedded into an Object form"],
     "BSD-3-Clause": [r"Redistributions in binary form must reproduce", r"Neither the name"],
@@ -149,7 +151,14 @@ def metadata(target, features):
                        capture_output=True, text=True, cwd=REPO)
     if p.returncode:
         raise Problem(f"cargo metadata failed for {target}: {p.stderr.strip()[-400:]}")
-    return json.loads(p.stdout)
+    m = json.loads(p.stdout)
+    # The metadata also lists crates that only a switched-off option of another crate names. The tree has what is built.
+    t = subprocess.run(["cargo", "tree", "--workspace", "--locked", "--target", target, "-e", "normal,build", "--prefix", "none", "-f", "{p}", *features],
+                       capture_output=True, text=True, cwd=REPO)
+    if t.returncode:
+        raise Problem(f"cargo tree failed for {target}: {t.stderr.strip()[-400:]}")
+    m["built"] = sorted({tuple(x.split()[:2]) for x in t.stdout.splitlines() if x.strip()})
+    return m
 
 
 def walk(m):
@@ -157,15 +166,20 @@ def walk(m):
     pk = {p["id"]: p for p in m["packages"]}
     nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
     macro = {i for i, p in pk.items() if any("proc-macro" in t["kind"] for t in p["targets"])}
-    root = m["resolve"]["root"]
+    # Both programs of the package: the scanner, and the updater when the metadata has it.
+    roots = [i for i, p in pk.items() if i == m["resolve"]["root"] or p["name"] == "imvscan-update"]
     seen = {}
-    todo = [(root, True)]
+    todo = [(i, True) for i in roots]
     while todo:
         i, linked = todo.pop()
         for d in nodes[i]["deps"]:
             if not any(k["kind"] is None for k in d["dep_kinds"]):
                 continue
             j = d["pkg"]
+            if "built" in m and (pk[j]["name"], "v" + pk[j]["version"]) not in {tuple(x) for x in m["built"]}:
+                continue
+            if j in roots:
+                continue
             link = linked and j not in macro
             if j not in seen or (link and not seen[j]):
                 seen[j] = link
@@ -318,18 +332,18 @@ def notices(crates, comps, targets):
            "iMVScan is distributed under the Mozilla Public License 2.0 (`LICENSE`). Copyright © 2026 Antonios Voulvoulis / ITCMS.", "",
            "The full licence texts and copyright notices are in `THIRD_PARTY_LICENSES.txt`, which is part of every package.", "",
            "## Scope", "",
-           "The list is the normal dependency graph of the `imvscan` package, checked for these targets with default and",
+           "The list is the normal dependency graph of the programs `imvscan` and `imvscan-update`, checked for these targets with default and",
            "with all features: " + ", ".join(f"`{t}`" for t in targets) + ".",
            "A crate that only some targets need is marked. License expressions are as declared by each crate (SPDX).",
            "Repository addresses are as declared" + (f", except for {', '.join(moved)}: the declared address no longer exists." if moved else "."), "",
-           "- **Linked**: compiled into the program.",
+           "- **Linked**: compiled into one or both programs.",
            "- **Compile time only**: procedural macros and the crates only they use. They run inside the compiler and are",
            "  not part of the program as such, but code they generate is. They are credited in the same way.",
            "- Build-script-only and test-only crates are neither linked nor shipped, and are not listed.", "",
            f"Crates: {len(link) + len(comp)} ({len(link)} linked, {len(comp)} compile time only)", "",
            "| License expression | Crates |", "|---|---:|"]
     out += [f"| {k} | {v} |" for k, v in sorted(lic.items(), key=lambda x: (-x[1], x[0]))]
-    for title, cs in (("Rust crates linked into `imvscan`", link), ("Rust crates used at compile time only", comp)):
+    for title, cs in (("Rust crates linked into the programs", link), ("Rust crates used at compile time only", comp)):
         out += ["", f"## {title}", ""] + head
         out += [row.format(**{**c, "version": c["version"] + scope(c, targets)}) for c in cs]
     out += ["", "## Native code and runtime components", "",

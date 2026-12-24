@@ -19,6 +19,8 @@
 # Assisted-by: Claude Code (Anthropic) — installer job in the distribution containers
 # Assisted-by: Claude Code (Anthropic) — upgrade from the published release, one image list
 # Assisted-by: Claude Code (Anthropic) — final build with the tested release files as artifact
+# Assisted-by: Claude Code (Anthropic) — artifact digests handed on outside the artifact, content scan
+# Assisted-by: Claude Code (Anthropic) — package imvscan-rules: tests, release rehearsal, release files
 # =============================================================================
 # Packaging and installation-lifecycle tests: builds the experimental DEB, RPM and portable
 # artifacts from packaging/manifest.toml and runs the lifecycle suites in distribution
@@ -26,7 +28,8 @@
 # one day. Until then everyone who can read the repository can download them.
 # Started by hand with final=true, it builds the final version, runs the same tests on it, and only
 # after all of them passed keeps the tested files as the artifact release-files (30 days). To
-# publish them stays a manual act of the owner (packaging/README.md, "Final build").
+# publish them stays a manual act of the owner (packaging/README.md, "Final build"). With rules=true it does the same for
+# the package imvscan-rules (artifact rules-files). The signature of the rule set must be in the commit: no key is here.
 name: packaging
 on:
   workflow_dispatch:
@@ -35,13 +38,17 @@ on:
         description: "Build the final version instead of a release candidate and keep the tested release files"
         type: boolean
         default: false
+      rules:
+        description: "Also build a release of imvscan-rules from the signed rule set and keep its files"
+        type: boolean
+        default: false
   schedule:
     - cron: "17 3 * * 1"   # weekly, also runs the two-build reproducibility comparison
   pull_request:
-    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "docs/man/**", "docs/completions/**"]
+    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "data/rule-set/**", "data/release-key/**", "docs/man/**", "docs/completions/**"]
   push:
     branches: [main]
-    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "docs/man/**", "docs/completions/**"]
+    paths: ["packaging/**", ".github/workflows/packaging.yml", "src/**", "Cargo.toml", "Cargo.lock", "data/feeds/**", "data/signatures/**", "data/rule-set/**", "data/release-key/**", "docs/man/**", "docs/completions/**"]
 permissions:
   contents: read
 env:
@@ -52,6 +59,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       images: ${{ steps.images.outputs.list }}
+      files: ${{ steps.seal.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -77,10 +85,29 @@ jobs:
       - name: Portable archive lifecycle (unprivileged)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/portable.sh --artifacts target/packages
+      - name: Rehearsal of a signed rules release with a throwaway key
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: make release-rehearsal
+      - name: Test packages of imvscan-rules, signed with a throwaway key
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/rules-release.py packages target/packages/test/rules
+      - name: Release packages of imvscan-rules, refused without the signature of the owner
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          RULES: ${{ inputs.rules }}
+        run: if [ "$RULES" = true ]; then packaging/rules.py build --out target/packages/rules; else echo "not asked for"; fi
       - id: images
         name: Container images for the lifecycle and upgrade jobs (packaging/tests/images.txt)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: python3 -I -c 'import json; print("list=" + json.dumps([l.strip() for l in open("packaging/tests/images.txt") if l.strip() and l[0] != "#"]))' >> "$GITHUB_OUTPUT"
+      - name: Nothing confidential in the files that leave this job
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        # Refused files are deleted, so that the next steps have nothing to hand on and fail as well.
+        run: packaging/confidential.py scan target/packages || { rm -rf target/packages; exit 1; }
+      - id: seal
+        name: List of every file, its digest goes to the next jobs outside the artifact
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/artifacts.sh seal target/packages >> "$GITHUB_OUTPUT"
       - name: Hand the artifacts to the next jobs (kept one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -95,6 +122,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     container: rockylinux:9
+    outputs:
+      files: ${{ steps.seal.outputs.digest }}
     steps:
       - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
         run: |
@@ -108,6 +137,10 @@ jobs:
         with:
           name: packages-unsigned
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.build.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - run: packaging/tests/ci-setup.sh rpmbuild
       - id: ready
         name: Setup complete
@@ -122,6 +155,9 @@ jobs:
           done
           packaging/sums.sh target/packages
           packaging/downloads.sh check --complete target/packages
+          for d in test/rules/old test/rules/new rules; do
+            [ ! -d "target/packages/$d" ] || packaging/rpm-build.sh "target/packages/$d/rpm-input" "target/packages/$d"
+          done
       - name: RPM built a second time from the same input, compared byte for byte
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
@@ -133,6 +169,16 @@ jobs:
       - name: Static artifact checks including the RPM
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/static.sh --artifacts target/packages
+      - name: Nothing confidential in the files that leave this job
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        # Refused files are deleted, so that the next steps have nothing to hand on and fail as well.
+        run: packaging/confidential.py scan target/packages || { rm -rf target/packages; exit 1; }
+      - id: seal
+        name: List of every file, its digest goes to the next jobs outside the artifact
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DIGEST: ${{ needs.build.outputs.files }}
+        run: packaging/artifacts.sh reseal target/packages "$DIGEST" >> "$GITHUB_OUTPUT"
       - name: Hand the RPMs to the lifecycle jobs (kept one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -150,7 +196,10 @@ jobs:
       fail-fast: false
       matrix:
         image: ${{ fromJSON(needs.build.outputs.images) }}
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      # chattr +i for the immutable administrator file (packaging/tests/lifecycle.sh); no other job needs it.
+      options: --cap-add LINUX_IMMUTABLE
     steps:
       - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
         run: |
@@ -164,6 +213,10 @@ jobs:
         with:
           name: packages-with-rpm
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - run: packaging/tests/ci-setup.sh lifecycle
       - id: ready
         name: Setup complete
@@ -171,19 +224,28 @@ jobs:
       - name: Installation lifecycle (real package manager, root, disposable container)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/lifecycle.sh --artifacts target/packages
+      - name: Package imvscan-rules beside the program
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/rules.sh --artifacts target/packages --rules target/packages/test/rules
 
-  # The release that users have now, not a constructed one. The digests are fixed in published.tsv.
+  # The releases that users have now, not constructed ones. The digests are fixed in published.tsv.
   published:
     name: packaging/published
     runs-on: ubuntu-24.04
+    outputs:
+      files: ${{ steps.seal.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: ready
         name: Setup complete
         run: "true"
-      - name: Download the published 0.1.0 packages and compare their SHA-256
+      - name: Download the published packages of 0.1.0 and 0.2.0 and compare their SHA-256
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/upgrade-release.sh fetch target/published
+      - id: seal
+        name: List of every file, its digest goes to the next jobs outside the artifact
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/artifacts.sh seal target/published >> "$GITHUB_OUTPUT"
       - name: Hand them to the upgrade jobs (kept one day)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -215,15 +277,23 @@ jobs:
         with:
           name: packages-with-rpm
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: packages-published
           path: target/published
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.published.outputs.files }}
+        run: packaging/artifacts.sh verify target/published "$DIGEST"
       - run: packaging/tests/ci-setup.sh lifecycle
       - id: ready
         name: Setup complete
         run: "true"
-      - name: Upgrade from the published 0.1.0 (real package manager, root, disposable container)
+      - name: Upgrade from the published 0.1.0 and 0.2.0 (real package manager, root, disposable container)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/upgrade-release.sh run --published target/published --artifacts target/packages
 
@@ -249,6 +319,10 @@ jobs:
         with:
           name: packages-with-rpm
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - run: packaging/tests/ci-setup.sh lifecycle
       - id: ready
         name: Setup complete
@@ -281,6 +355,10 @@ jobs:
         with:
           name: packages-with-rpm
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - run: packaging/tests/ci-setup.sh lifecycle
       - id: ready
         name: Setup complete
@@ -288,6 +366,43 @@ jobs:
       - name: Disk full on the state file system
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: packaging/tests/diskfull.sh --artifacts target/packages
+
+  isolated-scan:
+    name: packaging/isolated-scan (${{ matrix.image }})
+    needs: rpm
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["rockylinux:9", "debian:12"]
+    container:
+      image: ${{ matrix.image }}
+      # Read-only mount and network namespace of packaging/tests/isolated-scan.sh; no other job has these rights.
+      options: --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    steps:
+      - name: Checkout prerequisites (packaging/prereqs.tsv, role checkout)
+        run: |
+          # prereq:checkout - must equal the checkout rows of packaging/prereqs.tsv (make workflow-check)
+          if command -v zypper >/dev/null 2>&1; then zypper -n -q install tar gzip || { rc=$?; [ "$rc" -eq 106 ] && rpm -q tar gzip >/dev/null || exit "$rc"; echo 'zypper exit 106 (repositories skipped), tar gzip installed' >&2; }
+          elif command -v dnf >/dev/null 2>&1; then dnf -y -q install tar gzip
+          elif command -v apt-get >/dev/null 2>&1; then apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends tar gzip
+          else echo 'no supported package manager' >&2; exit 2; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
+      - run: packaging/tests/ci-setup.sh lifecycle
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Scan of a read-only tree without a network
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: packaging/tests/isolated-scan.sh --artifacts target/packages
 
   lint-deb:
     name: packaging/lint-deb
@@ -307,6 +422,10 @@ jobs:
         with:
           name: packages-unsigned
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.build.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - run: packaging/tests/ci-setup.sh lint-deb
       - id: ready
         name: Setup complete
@@ -341,14 +460,23 @@ jobs:
   release-files:
     name: packaging/release-files
     if: ${{ inputs.final }}
-    needs: [build, rpm, lifecycle, upgrade, installer, diskfull, lint-deb, reproducibility]
+    needs: [build, rpm, lifecycle, upgrade, installer, diskfull, isolated-scan, lint-deb, reproducibility]
     runs-on: ubuntu-24.04
+    # Only this job, and only for the last step: an identity token of GitHub, and the right to store attestations.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: packages-with-rpm
           path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
       - id: ready
         name: Setup complete
         run: "true"
@@ -360,11 +488,55 @@ jobs:
             packaging/downloads.sh check --complete target/release-files; then exit 0; fi
           rm -rf target/release-files
           exit 1
+      - name: SHA-256 of SHA256SUMS on the page of this run, for the owner to compare before signing
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: echo "SHA-256 of SHA256SUMS - $(sha256sum < target/release-files/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the release files (30 days)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-files
           path: target/release-files
+          retention-days: 30
+          if-no-files-found: error
+      # An addition to the signature of the owner, not a condition of a release: a failure does not change the kept files.
+      - name: Attest where the release files were built (NOT VERIFIED until the first run on GitHub)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: target/release-files/SHA256SUMS
+
+  rules-files:
+    name: packaging/rules-files
+    if: ${{ inputs.rules }}
+    needs: [build, rpm, lifecycle]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-with-rpm
+          path: target/packages
+      - name: The files are those of the job that built them
+        env:
+          DIGEST: ${{ needs.rpm.outputs.files }}
+        run: packaging/artifacts.sh verify target/packages "$DIGEST"
+      - id: ready
+        name: Setup complete
+        run: "true"
+      - name: Collect the release files of imvscan-rules, with MANIFEST.json and SHA256SUMS
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        # Refused files are deleted, so that the next step has nothing to keep and fails as well.
+        run: packaging/rules.py collect target/packages/rules target/rules-files || { rm -rf target/rules-files; exit 1; }
+      - name: SHA-256 of SHA256SUMS on the page of this run, for the owner to compare before signing
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: echo "imvscan-rules, SHA-256 of SHA256SUMS - $(sha256sum < target/rules-files/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the release files (30 days)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rules-files
+          path: target/rules-files
           retention-days: 30
           if-no-files-found: error

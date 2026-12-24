@@ -144,7 +144,7 @@ def render(recs, images):
          "## Packages tested in containers", "",
          "The [packaging workflow](https://github.com/itcmsgr/imvscan/actions/workflows/packaging.yml) installs, upgrades and "
          "removes the DEB or the RPM (x86_64) with the package manager of the distribution in each of these images. It also "
-         "upgrades from the published release 0.1.0 there. The results are in the runs of that workflow.", "",
+         "upgrades from the published releases 0.1.0 and 0.2.0 there. The results are in the runs of that workflow.", "",
          *(f"- `{i}`" for i in images), "",
          "A container uses the kernel of its host, so this does not test the kernel or the security module of the distribution.", "",
          "## Levels", "",

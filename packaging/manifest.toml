@@ -31,7 +31,7 @@
 #                        payload, kept on remove, removed by a DEB purge only when empty
 #            runtime-dir volatile directory under /run: never created by the package (the
 #                        program creates it on demand), removed on remove
-#   class    binary helper config doc man completion license data state admin secret runtime
+#   class    binary helper unit config doc man completion license data state admin secret runtime
 #   source   repository-relative file or glob; @gnu-binary / @musl-binary / @generated:<name>
 #   mode owner group    octal mode and numeric-root owners. Owners are root:root in this slice:
 #            the service identities (imvscan, imvscan-compile, ...) and the identity guard that
@@ -59,6 +59,7 @@ Free detection rules (selections of signature-base, ReversingLabs, Stratosphere,
 ESET and bartblaze rules, each under its own licence) are part of the package
 and ready after installation, without network access.
 Installing this package starts nothing: no timer, no service and no scan.
+A timer for updates of signature files is included and switched off.
 Run `imvscan doctor` after installation."""
 license = "MPL-2.0"
 homepage = "https://github.com/itcmsgr/imvscan"
@@ -82,6 +83,7 @@ docdir = "/usr/share/doc/imvscan"
 licensedir = "/usr/share/doc/imvscan"
 zshcompdir = "/usr/share/zsh/vendor-completions"
 depends = ["libc6 (>= 2.34)"]
+suggests = ["imvscan-rules"]
 
 [target.rpm]
 format = "rpm"
@@ -91,6 +93,7 @@ docdir = "/usr/share/doc/imvscan"
 licensedir = "/usr/share/licenses/imvscan"
 zshcompdir = "/usr/share/zsh/site-functions"
 depends = []
+suggests = ["imvscan-rules"]
 
 [target.portable]
 format = "tar.gz"
@@ -111,6 +114,25 @@ class = "binary"
 source = "@binary"
 mode = "0755"
 targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/bin/imvscan-update"
+kind = "file"
+class = "binary"
+source = "@updater"
+mode = "0755"
+targets = ["deb", "rpm", "portable"]
+note = "The only program with network code. Nothing starts it"
+
+[[path]]
+path = "/usr/lib/systemd/system"
+kind = "glob"
+class = "unit"
+source = "packaging/files/systemd/*"
+mode = "0644"
+shared_dir = true
+targets = ["deb", "rpm"]
+note = "Timer for updates, not enabled: the administrator switches it on"
 
 [[path]]
 path = "/usr/libexec/imvscan"
@@ -154,6 +176,18 @@ kind = "dir"
 class = "data"
 mode = "0755"
 targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/usr/share/imvscan/rule-set.json"
+kind = "file"
+class = "data"
+source = "data/rule-set/rule-set.json"
+mode = "0644"
+targets = ["deb", "rpm", "portable"]
+note = "Version of the bundled rules; the program compares it with the package imvscan-rules"
+
+# /usr/share/imvscan/release-key.asc, the public key of releases for a check with gpg, is not installed as long as there is no
+# key (data/release-key/fingerprint): nobody should take a placeholder for a key. The program never reads that file. static.sh compares.
 
 [[path]]
 path = "/usr/share/imvscan/signatures/signature-base"
@@ -302,6 +336,14 @@ purge = "explicit"
 targets = ["deb", "rpm", "portable"]
 
 [[path]]
+path = "/var/lib/imvscan/baselines"
+kind = "state-dir"
+class = "state"
+mode = "0700"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+
+[[path]]
 path = "/var/lib/imvscan/signatures"
 kind = "state-dir"
 class = "state"
@@ -316,6 +358,15 @@ class = "state"
 mode = "0750"
 purge = "explicit"
 targets = ["deb", "rpm", "portable"]
+
+[[path]]
+path = "/var/lib/imvscan/rule-sets"
+kind = "state-dir"
+class = "state"
+mode = "0750"
+purge = "explicit"
+targets = ["deb", "rpm", "portable"]
+note = "Downloaded signed rule sets (imvscan-update rules)"
 
 [[path]]
 path = "/run/imvscan"
@@ -389,10 +440,10 @@ mode = "0644"
 targets = ["deb", "rpm", "portable"]
 
 [[path]]
-path = "{docdir}/docs/releases/0.2.0.md"
+path = "{docdir}/docs/releases/0.3.0.md"
 kind = "file"
 class = "doc"
-source = "docs/releases/0.2.0.md"
+source = "docs/releases/0.3.0.md"
 mode = "0644"
 targets = ["deb", "rpm", "portable"]
 

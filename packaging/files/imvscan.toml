@@ -28,6 +28,8 @@ schema_version = 1
 # cross_mounts = false
 # incremental = true
 # roots = []
+# Time limit of one scan in seconds, 0 = none. A scan that reaches it is INCOMPLETE.
+# max_duration_s = 0
 
 # [state]
 # enabled = true
@@ -35,7 +37,19 @@ schema_version = 1
 # max_reports = 1000
 
 # [limits]
+# Memory that a scan may need, in MiB, 0 = no limit. A scan whose settings can need more is refused, nothing is left out.
+# 256 fits the default settings with the bundled rules; 768 leaves room for larger files or more rules.
 # memory_budget_mib = 0
+# Free part of the file system that holds /var/lib/imvscan, in percent: warn below the first, start no import
+# of signatures and make no baseline below the second, 0 = never. A scan that has room for its report always runs.
+# disk_warn_percent = 10
+# disk_defer_percent = 5
+# "none": scans run side by side. "exclusive": one scan at a time, others are deferred (exit 2).
+# coordination = "none"
+
+# [update]
+# Proxy for imvscan-update: "http://HOST:PORT". Proxy variables of the environment are ignored.
+# proxy = ""
 
 # [metrics]
 # enabled = true

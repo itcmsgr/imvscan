@@ -85,6 +85,30 @@ run_to() {
     return "$rc"
 }
 
+# t_hold PID SECONDS MARK: stop a job of this test. A command that waits for the stopped job must not
+# hang the test: after SECONDS the file MARK appears and the job runs on, and after twice that it is killed.
+t_hold() {
+    kill -STOP "$1" || return 1
+    (
+        n=0
+        while kill -0 "$1"; do
+            [ "$n" -ne "$2" ] || { : > "$3"; kill -CONT "$1"; }
+            [ "$n" -lt $((2 * $2)) ] || kill -KILL "$1"
+            sleep 1
+            n=$((n + 1))
+        done
+    ) > /dev/null 2>&1 &
+    T_HOLD=$!
+}
+# t_release PID: the job runs on; returns its exit code.
+t_release() {
+    kill -CONT "$1" 2>/dev/null
+    rc=0
+    wait "$1" || rc=$?
+    { kill "$T_HOLD"; wait "$T_HOLD"; } 2>/dev/null
+    return "$rc"
+}
+
 t_summary() {
     total=$((T_PASS + T_FAIL + T_SKIP + T_NOTEXEC + T_PRECOND + T_TIMEOUT + T_GAP))
     printf '\n%s summary: %d PASS, %d FAIL, %d SKIP, %d NOT_EXECUTED (%d required), %d PRECONDITION, %d TIMEOUT, %d GAP (%d assertions)\n' \
@@ -106,6 +130,20 @@ t_selftest() {
     ( T_SUITE=st; t_pass x >/dev/null; t_notexec_required y >/dev/null; t_summary >/dev/null ) && { echo "selftest: required NOT_EXECUTED counted as pass"; bad=1; }
     ( T_SUITE=st; t_notexec x >/dev/null; t_summary >/dev/null ) && { echo "selftest: NOT_EXECUTED-only run passed"; bad=1; }
     ( T_SUITE=st; t_pass x >/dev/null; t_summary >/dev/null ) || { echo "selftest: a clean PASS run failed"; bad=1; }
-    [ "$bad" -eq 0 ] && echo "harness self-test: OK (7 verdict rules)"
+    # A held job: released in time it ends normally and nothing is marked; never released it runs on after
+    # the limit with a mark; a job that does not end is killed.
+    m=$(mktemp -d) || return 1
+    sleep 1 & j=$!
+    t_hold "$j" 30 "$m/a"
+    { t_release "$j" && [ ! -e "$m/a" ]; } || { echo "selftest: a released job did not end normally"; bad=1; }
+    sleep 1 & j=$!
+    t_hold "$j" 3 "$m/b" # one second to the kill is too short on a busy host
+    { wait "$j" && [ -e "$m/b" ]; } || { echo "selftest: a held job did not run on after the limit"; bad=1; }
+    sleep 300 & j=$!
+    t_hold "$j" 1 "$m/c"
+    rc=0; wait "$j" 2>/dev/null || rc=$?
+    [ "$rc" -eq 137 ] || { echo "selftest: a job that does not end was not killed (exit $rc)"; bad=1; }
+    rm -rf "$m"
+    [ "$bad" -eq 0 ] && echo "harness self-test: OK (7 verdict rules, 3 rules for a held job)"
     return "$bad"
 }

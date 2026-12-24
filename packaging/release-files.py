@@ -21,8 +21,14 @@
   release-files.py collect IN OUT [--built-by TEXT]   IN: packaging/build.sh --final and packaging/rpm-build.sh, tested.
                                                       Copies exactly the release files to the new directory OUT, writes
                                                       MANIFEST.json and SHA256SUMS there, and checks the result.
-  release-files.py check DIR                          the set, every digest and every record in DIR
+  release-files.py check DIR                          the set, every digest and every record in DIR; also the signature
+                                                      SHA256SUMS.asc when it is there
+  release-files.py check DIR --accepted RECORD SHA256 also: RECORD is the acceptance record with this SHA-256, its result is
+                                                      ACCEPTED, and it was made with exactly these files
   release-files.py self-test                          each fault is refused
+
+The acceptance record is a text file. It has one line "Result: ACCEPTED" and every line of SHA256SUMS of the files that
+were tested. It stays outside the repository; its SHA-256 is part of the owner's authorization.
 
 Nothing is built, signed, tagged or published here. Exit: 0 correct, 1 a rule is broken, 2 usage.
 """
@@ -37,6 +43,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import signature  # noqa: E402
+
 LISTS = ("MANIFEST.json", "SHA256SUMS")
 
 
@@ -90,10 +99,16 @@ def sums(directory):
     return out
 
 
-def check(directory):
+def check(directory, tree=REPO):
     p = provenance(directory)
     files = release_set(p["Version"])
     present = sorted(os.listdir(directory))
+    if "SHA256SUMS.asc" in present:  # made by the owner after this check
+        present.remove("SHA256SUMS.asc")
+        try:
+            signature.verify(tree, os.path.join(directory, "SHA256SUMS"), os.path.join(directory, "SHA256SUMS.asc"))
+        except signature.Refused as e:
+            raise Refused(f"SHA256SUMS.asc: {e}") from None
     if present != sorted([*files, *LISTS]):
         raise Refused(f"not the files of a release: {sorted(set(present) ^ {*files, *LISTS})}")
     for f in present:
@@ -115,6 +130,21 @@ def check(directory):
     if (m["version"], m["commit"], m["tree_identity"], m["artifacts"]) != (p["Version"], p["Commit"], p["Tree identity"], want):
         raise Refused("MANIFEST.json does not describe these files")
     return p, files
+
+
+def check_accepted(directory, record, approved):
+    """The record is the approved one, byte for byte, and speaks about these files and no others."""
+    with open(record, "rb") as fh:
+        data = fh.read()
+    if hashlib.sha256(data).hexdigest() != approved:
+        raise Refused("the acceptance record does not have the approved SHA-256")
+    lines = data.decode("utf-8").splitlines()
+    results = [line for line in lines if line.startswith("Result:")]
+    if results != ["Result: ACCEPTED"]:
+        raise Refused(f"the acceptance record does not say once 'Result: ACCEPTED': {results}")
+    tested = [(m[2], m[1]) for m in (re.fullmatch(r"([0-9a-f]{64})  ([^/\s]+)", line) for line in lines) if m]
+    if sorted(tested) != sorted(sums(directory).items()):
+        raise Refused("the acceptance record is not about exactly these files")
 
 
 def git(*args):
@@ -204,6 +234,16 @@ def self_test():
             list_again(d, [*release_set(v), "MANIFEST.json"])
         return change
 
+    def accepted(change=lambda text: text, approve=lambda text: text, after=lambda d: None):
+        """A record for the files in d; change: the record that is there, approve: the record that the owner approved."""
+        def run(d):
+            with open(os.path.join(d, "SHA256SUMS"), encoding="utf-8") as fh:
+                good = f"Acceptance of {v}\nResult: ACCEPTED\n\n{fh.read()}"
+            put(tmp, "record.txt", change(good))
+            after(d)
+            check_accepted(d, os.path.join(tmp, "record.txt"), hashlib.sha256(approve(change(good)).encode()).hexdigest())
+        return run
+
     deb = f"imvscan_{v}_amd64.deb"
     cases = [("good", None, None, None)]
     cases += [(n, c, None, why) for n, c, why in (
@@ -217,11 +257,22 @@ def self_test():
     cases += [(n, None, c, why) for n, c, why in (
         ("a file too many", lambda d: put(d, "extra", "x"), "not the files of a release"),
         ("a missing file", lambda d: os.remove(os.path.join(d, "install.sh")), "not the files of a release"),
+        ("a signature that is none", lambda d: put(d, "SHA256SUMS.asc", "x"), "SHA256SUMS.asc: "),
         ("an empty file", lambda d: put(d, "install.sh", ""), "not a regular file with content"),
         ("a changed file", append("install.sh"), "does not match SHA256SUMS"),
         ("a file without a checksum", unlist("MANIFEST.json"), "does not list every file"),
         ("a fixed name with other content", other_copy, "is not a copy of"),
-        ("a manifest of other files", relisted("install.sh"), "does not describe these files"))]
+        ("a manifest of other files", relisted("install.sh"), "does not describe these files"),
+        ("the approved acceptance record", accepted(), None),
+        ("a record changed after the approval", accepted(approve=lambda t: t + "x"), "does not have the approved SHA-256"),
+        ("a record with another result", accepted(lambda t: t.replace("ACCEPTED", "REJECTED")), "does not say once"),
+        ("a record with two results", accepted(lambda t: t + "Result: REJECTED\n"), "does not say once"),
+        ("a record without a result", accepted(lambda t: t.replace("Result: ACCEPTED\n", "")), "does not say once"),
+        ("a record of files that were built again", accepted(after=lambda d: (append(deb)(d), list_again(d, [*release_set(v), "MANIFEST.json"]))),
+         "not about exactly these files"),
+        ("a record without one of the files", accepted(lambda t: "".join(x for x in t.splitlines(True) if deb not in x)), "not about exactly these files"),
+        ("a record with one more file", accepted(lambda t: t + "0" * 64 + "  other.deb\n"), "not about exactly these files"),
+        ("a record without any file", accepted(lambda t: t.split("\n\n")[0] + "\n"), "not about exactly these files"))]
     with tempfile.TemporaryDirectory(prefix="imvscan-release.") as tmp:
         for i, (name, before, after, why) in enumerate(cases):
             source, out = os.path.join(tmp, f"in{i}"), os.path.join(tmp, f"out{i}")
@@ -248,8 +299,12 @@ def main(argv):
     try:
         if argv == ["self-test"]:
             return self_test()
-        if len(argv) == 2 and argv[0] == "check":
+        record = "acceptance record NOT CHECKED"
+        if argv[:1] == ["check"] and (len(argv) == 2 or (len(argv) == 5 and argv[2] == "--accepted")):
             p, files = check(argv[1])
+            if len(argv) == 5:
+                check_accepted(argv[1], argv[3], argv[4])
+                record = "accepted with these files"
         elif argv[:1] == ["collect"] and (len(argv) == 3 or (len(argv) == 5 and argv[3] == "--built-by")):
             p, files = collect(argv[1], argv[2], argv[4] if len(argv) == 5 else "UNKNOWN", git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}"))
         else:
@@ -258,7 +313,7 @@ def main(argv):
     except (Refused, OSError, KeyError, ValueError) as e:
         print(f"release-files: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
-    print(f"release-files: OK, iMVScan {p['Version']} from {p['Commit']}: {len(files)} files, MANIFEST.json and SHA256SUMS")
+    print(f"release-files: OK, iMVScan {p['Version']} from {p['Commit']}: {len(files)} files, MANIFEST.json and SHA256SUMS; {record}")
     return 0
 
 

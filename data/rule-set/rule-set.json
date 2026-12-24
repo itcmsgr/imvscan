@@ -1,0 +1,417 @@
+{
+ "schema": "imvscan-rule-set-1",
+ "version": "20261222.1",
+ "min_program": "0.3.0",
+ "files": [
+  {
+   "path": "signatures/bartblaze-yara/LICENSE",
+   "size": 1061,
+   "sha256": "a90123cce1ab170abaa97396f6a0b8a8c8d061f1e774f2a7eb2a421925fb5a0e"
+  },
+  {
+   "path": "signatures/bartblaze-yara/Monero_Compromise.yar",
+   "size": 958,
+   "sha256": "1526162c81ad380fed23b5048871628624ef449290727184d1638bd6b52c7e2b"
+  },
+  {
+   "path": "signatures/bartblaze-yara/Webshell_in_image.yar",
+   "size": 1100,
+   "sha256": "267c6d8b1f4170f2fcfa1e1bf03f6b17f69d5b8af357a77e2ee0ccb92077dcfd"
+  },
+  {
+   "path": "signatures/bartblaze-yara/bundle.toml",
+   "size": 1565,
+   "sha256": "999370efa7b2320badb74ecf0fc27c9a985054fa5c0376100d5ea32db6d38cad"
+  },
+  {
+   "path": "signatures/bartblaze-yara/manifest.json",
+   "size": 500,
+   "sha256": "b3fcbd784791dfd87eeb947ca66fa834c2f0fbe512721c41ba05171ea78e7548"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/LICENSE",
+   "size": 1300,
+   "sha256": "995182e185856186fbbe49f150409ae026aa4cda7e94f83c6ed737cbb77fa9c7"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/bundle.toml",
+   "size": 2121,
+   "sha256": "4d841a2cd0f7aac47e9ed9428c6d7e12558e1889d8e5678a49ab1a32145cea22"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/manifest.json",
+   "size": 668,
+   "sha256": "eef68788898527aff518831683c02fc0525833f43d1b57fdac678938e5a70894"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/mumblehard_packer.yar",
+   "size": 2057,
+   "sha256": "9248930d1764b92b41b7f85d74880daeee3021bf993258b908b7dd22d7b3dd98"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/rakos.yar",
+   "size": 2022,
+   "sha256": "6bb6ecb537d7fe397084894f8217492d85c82387712dc6d788ab5fa6c55a229e"
+  },
+  {
+   "path": "signatures/eset-malware-ioc/windigo-onimiki.yar",
+   "size": 2637,
+   "sha256": "25965e3b5a6fde53dd7eb473293be7baf90cdebb73c2f6f16e8a6aa0905420cc"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/LICENSE",
+   "size": 1056,
+   "sha256": "8ac378a5a6716e1aef984c2ea50cbeb28d9a2f0a871846875245f71a02d023fc"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.AutoColor.yara",
+   "size": 12474,
+   "sha256": "ea5910563d78c6c6371fa8b05a550596dab18f92948ae2f72b187903d1a71e6f"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.BPFDoor.yara",
+   "size": 23880,
+   "sha256": "e9842659f6226bab6da5b46a8dd3fc85cc6ec536ba1499ccbc998c06e13aaf17"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.ChaosRAT.yara",
+   "size": 18641,
+   "sha256": "a6b2f6de153bc135a88c0053fc24812b2b757bc9a5e5f1b68d3bfbfed6a8d55d"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.GTPDOOR.yara",
+   "size": 18621,
+   "sha256": "0151ee1a8d9fced85f5a863d2d110c28354f12062460b62e7b31b3f529e3fd96"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.GobRAT.yara",
+   "size": 11633,
+   "sha256": "6baa9aad35ae4c2424a6c9f8d86936e4a4345d5be4bcc7c8ddcdb00521ef34f0"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.Krasue.yara",
+   "size": 7525,
+   "sha256": "d85f8ab809708e2bbe5b91245f15fcb94eddbf9a5fc40a533a7fbcdb2ed3d954"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.Linodas.yara",
+   "size": 14536,
+   "sha256": "336d0396c0aaa00670a518e69dd325c0de49e4b49e00874649858f69a95922e2"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.NoodRAT.yara",
+   "size": 11152,
+   "sha256": "09119abfffbd3faa4240a603128718820b6611d79fddad08ac1ffdc10068ebec"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.PondRAT.yara",
+   "size": 6126,
+   "sha256": "f5bff4eda87a25e038ed6edcd9321a1d989b6529fff7e0d041e9dd76116d11f1"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.PygmyGoat.yara",
+   "size": 8941,
+   "sha256": "c51f0a22516d7f8da42cb6b6e6c187024debdf00e4e03b1ddef4c9cd53b02daf"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.Sshdinjector.yara",
+   "size": 14196,
+   "sha256": "79829c936d3991ff80317593ca4b1b30caaf16d5d408c71c0749eb9c6a5098db"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Backdoor.WolfsBane.yara",
+   "size": 8356,
+   "sha256": "1dc1ae5f2dc3713a2a89ed38f154b0809c37c6d574c12bab8e237b052c7b0082"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Ransomware.GwisinLocker.yara",
+   "size": 25284,
+   "sha256": "c621f649439429a5309636cab076f5d9e1cb0d3ef046336ab61e434549308873"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Ransomware.Helldown.yara",
+   "size": 8088,
+   "sha256": "2da849b584be3feac589b05bb6c2004b9198db7f17d28a9e966a98f4b58d01a2"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Ransomware.KillDisk.yara",
+   "size": 10581,
+   "sha256": "fcd856deff980bf45269cc800eef0aecf63ba85afcf6dfa7fc372f051238a3ff"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Ransomware.LuckyJoe.yara",
+   "size": 10088,
+   "sha256": "222bc37c7054891a8122ce6998512159ff04a5e77711d863e12fb89e082f4f32"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Ransomware.RedAlert.yara",
+   "size": 10002,
+   "sha256": "a6b67e0ce0d93be4a77627508e3699a8f1d282e449f246c57b12af322d19e949"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Rootkit.Pumakit.yara",
+   "size": 11243,
+   "sha256": "6ea76909e7b8a126b17be584050f7a892123cc892148bb59ab4638dde1185bab"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Trojan.AcidRain.yara",
+   "size": 3421,
+   "sha256": "33416451fa8920e3a17f9844843dfb5173732c040a139f875558a0e8ab27024c"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Trojan.BiBiWiper.yara",
+   "size": 4777,
+   "sha256": "2aea081a3ae0ce196a891d88cb7a328e8fcfd854a835641657049748e2b824af"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/Linux.Trojan.ChinaZ.yara",
+   "size": 16835,
+   "sha256": "9b2adf035601910953d70d9a3e5d6069c1c5c14f065d4b4910a54394ed5b546a"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/bundle.toml",
+   "size": 2362,
+   "sha256": "4c4f0663067cf382ccc2352206f6715b0f32478e0fe1dcb1511c58e851c37441"
+  },
+  {
+   "path": "signatures/reversinglabs-yara/manifest.json",
+   "size": 4070,
+   "sha256": "c896867ffe411c4a1972a2508032ee2c060cff84fbb1ccf147037f2de4754b12"
+  },
+  {
+   "path": "signatures/signature-base/LICENSE",
+   "size": 1939,
+   "sha256": "8a959b2413d0c83ca1b3ce9153076c649abf2e4bbfebbb493fb24c2074a1eb8a"
+  },
+  {
+   "path": "signatures/signature-base/apt_laudanum_webshells.yar",
+   "size": 15783,
+   "sha256": "ab895af093afec02cb46582fc06fab320427759dbc43aeefea60499ed28d62cc"
+  },
+  {
+   "path": "signatures/signature-base/apt_lnx_kobalos.yar",
+   "size": 3357,
+   "sha256": "35402caeeca7e3d772387d01f2673e51f8f1ad18ab17cc351ba797ad277b2563"
+  },
+  {
+   "path": "signatures/signature-base/apt_lnx_linadoor_rootkit.yar",
+   "size": 1643,
+   "sha256": "67b7f8a00211018a51e663bc770e3832d98cc3e1f9067d725caaba955e426ba0"
+  },
+  {
+   "path": "signatures/signature-base/apt_triton_mal_sshdoor.yar",
+   "size": 8102,
+   "sha256": "7a52d71545928055c4e4f9faf0020c7d5128fd1439fddfe791ce36215cba70dc"
+  },
+  {
+   "path": "signatures/signature-base/apt_unc2891_mal_jan23.yar",
+   "size": 3309,
+   "sha256": "2474a3e9acb3cb74bb9a7e0bcf659cc84a5e1a69a0030be4d96b0a537c9f4f37"
+  },
+  {
+   "path": "signatures/signature-base/apt_unc2891_tinyshell_slapstick.yar",
+   "size": 2809,
+   "sha256": "a016c36674e015a2cd3fd2b7773f19689ef2031ba7a8253758c7929f7caf59eb"
+  },
+  {
+   "path": "signatures/signature-base/apt_venom_linux_rootkit.yar",
+   "size": 1181,
+   "sha256": "75649e7170ace01986ee1f6d8f1bdcf8f8af194bd71530ef94cf42a77c8706c0"
+  },
+  {
+   "path": "signatures/signature-base/apt_webshell_chinachopper.yar",
+   "size": 672,
+   "sha256": "22da4bfc1eeb2728a7826643ebaa86cd082af6c950752c4c962a3b9f479f909e"
+  },
+  {
+   "path": "signatures/signature-base/apt_winnti_linux.yar",
+   "size": 1778,
+   "sha256": "d73609e9a51afa0a1afd482b24a65ac51c438ef5ddf827ac5058c0408ded3c59"
+  },
+  {
+   "path": "signatures/signature-base/bkdr_xz_util_cve_2024_3094.yar",
+   "size": 3256,
+   "sha256": "cfdb96beeac02bf203ab1d3392b432bccab3d3c42b23ff18ba75085441f28671"
+  },
+  {
+   "path": "signatures/signature-base/bundle.toml",
+   "size": 3158,
+   "sha256": "8f0ad70e0ab4f151fbd17cc738fce56e90aed1928d964094ed5c2ab4185a3841"
+  },
+  {
+   "path": "signatures/signature-base/cn_pentestset_webshells.yar",
+   "size": 52220,
+   "sha256": "974176491d76de1eb58d23b7cd85c28e5e140c6c1f4143a6ae3e52da07927692"
+  },
+  {
+   "path": "signatures/signature-base/crime_academic_data_centers_camp_may20.yar",
+   "size": 1464,
+   "sha256": "c33f8985b7d591460e1f832a96e83a88341f7e13c498daf09c83149c7209556e"
+  },
+  {
+   "path": "signatures/signature-base/crime_crypto_miner.yar",
+   "size": 1324,
+   "sha256": "a9bc0e768fadacf17116ebd2e5c5bd267a651dad03433b0effa733f8920e54ff"
+  },
+  {
+   "path": "signatures/signature-base/crime_h2miner_kinsing.yar",
+   "size": 610,
+   "sha256": "fc580f3fdb553cb41a94ca29ad15c059a25644b00f2dabbe7f5faf135c5ad42f"
+  },
+  {
+   "path": "signatures/signature-base/crime_mirai.yar",
+   "size": 7204,
+   "sha256": "d33bc05b7c620c6ccbdba36d4aa70c247c456e8deb67590cf9ea4104e7f285b9"
+  },
+  {
+   "path": "signatures/signature-base/gen_cn_webshells.yar",
+   "size": 31923,
+   "sha256": "3660d9463a2b386acce79b8363e3b9c55e7f9d16e9a48299fc9ee4884aa4ee82"
+  },
+  {
+   "path": "signatures/signature-base/gen_lnx_malware_indicators.yar",
+   "size": 1034,
+   "sha256": "09b915860e82e373b501cb874699d74e42f04eb4c72a73edf85fdb01b02d3eb1"
+  },
+  {
+   "path": "signatures/signature-base/gen_python_pty_shell.yar",
+   "size": 704,
+   "sha256": "089d34f2cec574a86a886947eb6f2682e0a09565612ccaab5e366be06c9116b4"
+  },
+  {
+   "path": "signatures/signature-base/gen_python_reverse_shell.yara",
+   "size": 1559,
+   "sha256": "e31e100bbcf061575f416331e956fc574713ac1414a0e6b44740e705053b1f46"
+  },
+  {
+   "path": "signatures/signature-base/gen_webshell_csharp.yar",
+   "size": 1005,
+   "sha256": "caa53f6a4d6174d118912b36f6cbf6abecf2fa4f6d376899ab46a00454487e9d"
+  },
+  {
+   "path": "signatures/signature-base/gen_webshells.yar",
+   "size": 300227,
+   "sha256": "15acbfe78864aba2b5026268f767d0c9247fc2519eea83542028dfb6bfbef7ff"
+  },
+  {
+   "path": "signatures/signature-base/imvscan.ign2",
+   "size": 248,
+   "sha256": "6f0027799120438d35f1444800751591f1127b699eaa04c68743047ccd7bb5d0"
+  },
+  {
+   "path": "signatures/signature-base/mal_lnx_barracuda_cve_2023_2868.yar",
+   "size": 1533,
+   "sha256": "e047e0064c0363f4e85a8cb340b9026ab4d6c9613c91ff6ed27e003a247e0d16"
+  },
+  {
+   "path": "signatures/signature-base/mal_lnx_implant_may22.yar",
+   "size": 10648,
+   "sha256": "a012f2405bf620a7fe279848c7ff34b1da01fa163b403c6a6d2e01ec0669f1e4"
+  },
+  {
+   "path": "signatures/signature-base/mal_lnx_plague.yar",
+   "size": 956,
+   "sha256": "fd157d0ab4c231659188874b6db0724bee2e2226ad4d82c6392a7aa6a92c8e56"
+  },
+  {
+   "path": "signatures/signature-base/mal_lockbit_lnx_macos_apr23.yar",
+   "size": 3930,
+   "sha256": "b7b1f9aca344cd120329762dda90ec7e9dc48cec6f396754b2e3ca25904191c5"
+  },
+  {
+   "path": "signatures/signature-base/mal_perfctl_oct24.yar",
+   "size": 1702,
+   "sha256": "6f4f836e16c698fb338a443a73dbaae564908cbf7837a20b4a89f749c342d9ba"
+  },
+  {
+   "path": "signatures/signature-base/mal_ransom_esxi_attacks_feb23.yar",
+   "size": 4911,
+   "sha256": "7d2f5fb2d835b51dcfc2048b359559dc91f70220a548ddff153b908a611f11a9"
+  },
+  {
+   "path": "signatures/signature-base/mal_react2shell_campaigns_dec25.yar",
+   "size": 2087,
+   "sha256": "9c938ef92945923253ccc44098740c2ede8eea38d666ca902f4e37a8935eca84"
+  },
+  {
+   "path": "signatures/signature-base/mal_xlogin_nov24.yar",
+   "size": 940,
+   "sha256": "9a3bb20198a43bf26c89e91bf1a6a3467af7330f72095cc65cb4d9dbf512d76f"
+  },
+  {
+   "path": "signatures/signature-base/manifest.json",
+   "size": 6739,
+   "sha256": "c5b9d7399aeb67c3bc12956affda46203e6b8222ec529a0750b42ddc309c3f77"
+  },
+  {
+   "path": "signatures/signature-base/pua_xmrig_monero_miner.yar",
+   "size": 3822,
+   "sha256": "6c00da6d2f1b2fb21c816e50b4748f9c455cf976d6c3aff51a12ff0cfbf2e851"
+  },
+  {
+   "path": "signatures/signature-base/seaspy_backdoor_jan25.yar",
+   "size": 2766,
+   "sha256": "2f13ccf37c59076df645598c93eda7d8f034fed68180125d672130df162833ae"
+  },
+  {
+   "path": "signatures/signature-base/thor-webshells.yar",
+   "size": 423374,
+   "sha256": "33f0980182dd21a51d7cb255b7a93d81bdbe6cc186fbff9959822ae13fc92fad"
+  },
+  {
+   "path": "signatures/signature-base/vul_php_zlib_backdoor.yar",
+   "size": 561,
+   "sha256": "b3da6044dddb604c6eb1b6d516ed7c292606039f8c88f3e456aa23fa777cfe8c"
+  },
+  {
+   "path": "signatures/signature-base/webshell_regeorg.yar",
+   "size": 677,
+   "sha256": "c138b217948712c379dd0bd7e8fb7c781daaecea0edad5f6f005d39ab7ea2241"
+  },
+  {
+   "path": "signatures/signature-base/webshell_xsl_transform.yar",
+   "size": 704,
+   "sha256": "2443298ee304f2433ae0a7a30a7237f0bd3987489a6087adce027d9f2f65c31c"
+  },
+  {
+   "path": "signatures/stratosphere-yara/LICENSE",
+   "size": 20132,
+   "sha256": "bae5ccc863235f984a52c07d011e48a86c0c12f923be2dedd8624c7abdc22c6c"
+  },
+  {
+   "path": "signatures/stratosphere-yara/bundle.toml",
+   "size": 1703,
+   "sha256": "544373015fff4727863db5b55d0ee28f75c1965759c1ef3def72661e85b8c35b"
+  },
+  {
+   "path": "signatures/stratosphere-yara/generic_backdoor_ircflubotnet.yar",
+   "size": 338,
+   "sha256": "29f30146ca8f6678c2878b3331dd99d3fbae1057e341fb730a7dcb6a17ebe666"
+  },
+  {
+   "path": "signatures/stratosphere-yara/linux_backdoor_godlua.yar",
+   "size": 1050,
+   "sha256": "9ea69ae0c4b8cb8a4bafa47eddee79769523b90383e825b62423ec324b13fb99"
+  },
+  {
+   "path": "signatures/stratosphere-yara/linux_ddos_freakout.yar",
+   "size": 820,
+   "sha256": "aa56f0866440eaf97241554a45c86ac7889084fdb4136ccc3ecb46967c57beba"
+  },
+  {
+   "path": "signatures/stratosphere-yara/linux_miner_doki.yar",
+   "size": 627,
+   "sha256": "c5f10f97cf6e0700fe426f3b8b2d4bf87c045a9fc9b20080bf20d05db2cb6c1c"
+  },
+  {
+   "path": "signatures/stratosphere-yara/linux_trojan_anchorTrickbot.yar",
+   "size": 1289,
+   "sha256": "2cf3cbf65fbcd06062353a3505aaa72b6e86741a9b925626e830b1742a3f72e5"
+  },
+  {
+   "path": "signatures/stratosphere-yara/manifest.json",
+   "size": 1065,
+   "sha256": "ab9dcf312069ed900333cda4f91210b7332f4aeb321ea573ea820ec49d62b249"
+  }
+ ]
+}
