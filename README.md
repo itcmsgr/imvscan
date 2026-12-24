@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/itcmsgr/imvscan/main/docs/assets/imvscan.svg" width="100%" alt="iMVScan — Intelligent Malware &amp; Virus Scanner. Offline malware scanning for Linux.">
+  <img src="https://raw.githubusercontent.com/itcmsgr/imvscan/main/docs/assets/imvscan-logo.png" width="600" alt="iMVScan logo: a penguin examining a file through a magnifying glass that shows a malware symbol">
 </p>
 
 <h1 align="center">Malware and web shell scanner for Linux servers</h1>
