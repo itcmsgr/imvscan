@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-update-key 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-update\-key \- The key of a provider
+.SH SYNOPSIS
+\fBimvscan\-update key\fR [\fB\-\-root\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+The key of a provider
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Use DIR instead of the system directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-update\-key\-set(1)
+Store a key. It is asked for without being shown
+.TP
+imvscan\-update\-key\-status(1)
+Whether a key is stored. Says nothing about a subscription
+.TP
+imvscan\-update\-key\-remove(1)
+Remove the stored key

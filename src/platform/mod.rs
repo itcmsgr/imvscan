@@ -30,6 +30,7 @@
 
 pub mod cgroup;
 pub mod cpus;
+pub mod disk;
 pub mod diskstats;
 pub mod failure;
 pub mod meminfo;
@@ -94,9 +95,18 @@ pub fn peak_rss_bytes() -> Option<u64> {
     parse_peak_rss(&read_bounded(std::path::Path::new("/proc/self/status"), PROC_SMALL_CAP).ok()?)
 }
 
-/// `VmHWM` of a `/proc/<pid>/status` text, in bytes (`None` if absent, malformed or overflowing).
+/// Resident set size of this process now (VmRSS), in bytes.
+pub fn rss_bytes() -> Option<u64> {
+    parse_status_kb(&read_bounded(std::path::Path::new("/proc/self/status"), PROC_SMALL_CAP).ok()?, "VmRSS:")
+}
+
 fn parse_peak_rss(s: &str) -> Option<u64> {
-    let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+    parse_status_kb(s, "VmHWM:")
+}
+
+/// A size in a `/proc/<pid>/status` text, in bytes (`None` if absent, malformed or overflowing).
+fn parse_status_kb(s: &str, field: &str) -> Option<u64> {
+    let line = s.lines().find(|l| l.starts_with(field))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     kb.checked_mul(1024)
 }
@@ -173,20 +183,6 @@ impl CancelToken {
     }
 }
 
-/// When work on one file has to end early: a stop was requested or the deadline passed. Work whose
-/// length depends on the content asks this between blocks, never once per file.
-#[derive(Debug, Clone, Default)]
-pub struct Stop {
-    pub cancel: Option<CancelToken>,
-    pub deadline: Option<std::time::Instant>,
-}
-
-impl Stop {
-    pub fn requested(&self) -> bool {
-        self.cancel.as_ref().is_some_and(|c| c.requested().is_some()) || self.deadline.is_some_and(|d| std::time::Instant::now() >= d)
-    }
-}
-
 /// Why a job was stopped. Encoded in the [`CancelToken`] code so that one atomic carries
 /// every stop: codes below [`StopReason::GOVERNOR_BASE`] are the caller's own codes
 /// (signal numbers from the CLI); governor stops use the codes above it.
@@ -228,6 +224,17 @@ impl StopReason {
             Some(3) => StopReason::PauseBound,
             Some(4) => StopReason::DiskFloor,
             _ => StopReason::Caller(code),
+        }
+    }
+
+    /// Name of the reason in a report (`interrupted.reason`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::Caller(_) => "cancelled",
+            StopReason::Deadline => "deadline",
+            StopReason::MemoryAbort => "memory_abort",
+            StopReason::PauseBound => "pause_bound",
+            StopReason::DiskFloor => "disk_floor",
         }
     }
 
@@ -287,14 +294,57 @@ fn parse_process_stat(s: &str) -> Option<ProcessStat> {
 /// Write `data` to `path` so that `path` is either absent/unchanged or complete
 /// (temp file in the same directory, fsync, rename, directory fsync). Mode 0640.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, |w| w.write_all(data))
+}
+
+/// [`write_atomic`] for content that is written piece by piece and never complete in memory.
+pub fn write_atomic_with(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write_atomic_mode(path, 0o640, write)
+}
+
+/// Whether [`write_operator_file`] may write to `path`: nothing is there, or a regular file. The mode for
+/// the new file, which never gives anyone a right that an existing file did not give.
+pub fn check_operator_file(path: &std::path::Path) -> std::io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0o640),
+        Err(e) => Err(e),
+        Ok(m) if m.is_file() => Ok(m.mode() & 0o640),
+        Ok(m) => {
+            let what = if m.is_symlink() { "a symbolic link" } else { "not a regular file" };
+            Err(std::io::Error::other(format!("it exists and is {what}; it was not changed. Give the name of a file")))
+        }
+    }
+}
+
+/// Write a file whose name a person gave, atomically. The write replaces the name, so a link or a device of
+/// that name would be lost, with root rights also `/dev/null` or `/dev/stdout`: both are refused.
+pub fn write_operator_file(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write_atomic_mode(path, check_operator_file(path)?, write)
+}
+
+fn write_atomic_mode(
+    path: &std::path::Path,
+    mode: u32,
+    write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let name = path.file_name().ok_or_else(|| std::io::Error::other("output path has no file name"))?;
     let tmp = dir.join(format!(".{}.tmp-{}", name.to_string_lossy(), std::process::id()));
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o640).open(&tmp)?;
-        f.write_all(data)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        let mut w = std::io::BufWriter::with_capacity(1 << 16, &mut f);
+        write(&mut w)?;
+        w.flush()?;
+        drop(w);
         f.sync_all()?;
         std::fs::rename(&tmp, path)?;
         std::fs::File::open(dir)?.sync_all()
@@ -314,6 +364,36 @@ pub fn lock_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o640).custom_flags(NOFOLLOW_FLAG).open(path)?;
     rustix::fs::flock(f.as_fd(), rustix::fs::FlockOperation::LockExclusive)?;
     Ok(f)
+}
+
+/// Result of [`try_lock_exclusive`]. The file is open for reading and writing in both cases.
+#[derive(Debug)]
+pub enum TryLock {
+    /// Locked by this call, until the file is dropped or the process ends.
+    Held(std::fs::File),
+    /// Another open file holds the lock.
+    Busy(std::fs::File),
+}
+
+/// Exclusive advisory lock on `path` if it is free, without waiting (created 0640 if absent,
+/// never through a symlink). It can be held for a whole job: the kernel releases it when the
+/// process ends for any reason.
+pub fn try_lock_exclusive(path: &std::path::Path) -> std::io::Result<TryLock> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o640)
+        .custom_flags(NOFOLLOW_FLAG)
+        .open(path)?;
+    match rustix::fs::flock(f.as_fd(), rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(TryLock::Held(f)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(TryLock::Busy(f)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `O_NOFOLLOW` for [`std::os::unix::fs::OpenOptionsExt::custom_flags`].
@@ -674,6 +754,12 @@ pub fn open_path_nofollow(path: &std::path::Path) -> std::io::Result<(std::os::f
     Ok((fd, st))
 }
 
+/// Open a directory itself, not through a symlink, to lock it.
+pub fn open_dir_nofollow(path: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    Ok(rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?)
+}
+
 /// Why a file was not reopened for reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReopenError {
@@ -993,6 +1079,7 @@ mod tests {
         assert_eq!(parse_cpu_ticks(&format!("1 (x) S 1 1 1 0 -1 0 0 0 0 0 {max} 1 0")), None, "utime + stime overflows");
         assert_eq!(parse_peak_rss(&format!("VmHWM:\t{max} kB\n")), None, "kB to bytes overflows");
         assert_eq!(parse_peak_rss("VmHWM:\t2 kB\n"), Some(2048));
+        assert_eq!(parse_status_kb("VmHWM:\t2 kB\nVmRSS:\t1 kB\n", "VmRSS:"), Some(1024));
         assert_eq!(parse_peak_rss("VmHWM:"), None);
     }
 }

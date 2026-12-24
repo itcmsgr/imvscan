@@ -22,6 +22,18 @@
         }
       ]
     },
+    "not_used": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/not_used"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider_warning"
+      }
+    },
     "state_database": {
       "anyOf": [
         {
@@ -106,6 +118,46 @@
                   "type": "null"
                 }
               ]
+            },
+            "files_other_findings": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "files_scanned": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "files_detected": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "files_test": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -113,7 +165,11 @@
             "result",
             "verdict",
             "file_coverage",
-            "completed_at"
+            "completed_at",
+            "files_other_findings",
+            "files_scanned",
+            "files_detected",
+            "files_test"
           ],
           "additionalProperties": false
         },
@@ -124,17 +180,189 @@
     },
     "metrics_dir": {
       "type": "string"
+    },
+    "installation": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "INITIALIZATION_REQUIRED",
+            "WARNING",
+            "FAILURE"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "info",
+              "warn",
+              "fail"
+            ]
+          }
+        }
+      },
+      "required": [
+        "state",
+        "checks"
+      ],
+      "additionalProperties": false
+    },
+    "included_rules": {
+      "$ref": "#/$defs/included_rules"
+    },
+    "rules": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "generation": {
+              "type": "string"
+            },
+            "prepared_at": {
+              "type": "string"
+            },
+            "compiled_by_this_version": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "included",
+                      "imported",
+                      "own",
+                      "unknown"
+                    ]
+                  },
+                  "data_date": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "imported_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "received": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "active": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "suppressed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unsupported": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "invalid": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "provider",
+                  "source",
+                  "data_date",
+                  "imported_at",
+                  "received",
+                  "active",
+                  "suppressed",
+                  "unsupported",
+                  "invalid"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "received": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "active": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "suppressed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unsupported": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "invalid": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "generation",
+            "prepared_at",
+            "compiled_by_this_version",
+            "providers",
+            "received",
+            "active",
+            "suppressed",
+            "unsupported",
+            "invalid"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "full_verification": {
+      "const": "NOT_PERFORMED"
+    },
+    "next_step": {
+      "type": "string"
     }
   },
   "required": [
     "mode",
     "version",
     "active_generation",
+    "not_used",
+    "warnings",
     "state_database",
     "migration",
     "last_scan",
     "last_completed_scan",
-    "metrics_dir"
+    "metrics_dir",
+    "installation",
+    "included_rules",
+    "rules",
+    "full_verification",
+    "next_step"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -145,6 +373,148 @@
         "PARTIAL",
         "UNKNOWN"
       ]
+    },
+    "included_rules": {
+      "type": "object",
+      "properties": {
+        "in_use": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "age_days": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "program",
+                    "package",
+                    "download"
+                  ]
+                },
+                "signature": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "program_package",
+                    "revoked",
+                    "not_checked"
+                  ]
+                },
+                "signed_by": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "date",
+                "age_days",
+                "origin",
+                "signature",
+                "signed_by",
+                "detail"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "not_used": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "origin": {
+                "type": "string",
+                "enum": [
+                  "package",
+                  "download"
+                ]
+              },
+              "version": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "origin",
+              "version",
+              "state",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "in_use",
+        "program_package",
+        "not_used",
+        "warnings"
+      ],
+      "additionalProperties": false
     },
     "migration_state": {
       "type": "object",
@@ -266,11 +636,92 @@
         "portable"
       ]
     },
+    "not_used": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "settings_invalid",
+            "not_recorded"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules_not_used": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_generation": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "reasons",
+        "rules_not_used",
+        "in_generation"
+      ],
+      "additionalProperties": false
+    },
+    "provider_warning": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "expired_permitted",
+            "renewal_due",
+            "stale",
+            "no_data",
+            "not_compiled",
+            "no_active_rules",
+            "not_supported",
+            "left_out"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "text"
+      ],
+      "additionalProperties": false
+    },
     "result": {
       "type": "string",
       "enum": [
         "COMPLETE_NO_MATCH",
         "DETECTED",
+        "SUSPICIOUS",
+        "TEST_FILE",
         "INCOMPLETE"
       ]
     },

@@ -25,7 +25,10 @@
 //!   PARTIAL results are never stored;
 //! * the generation's body and YARA component fingerprints are unchanged
 //!   (they include the exclusion lists, the exclusion policy, the engine version
-//!   and the body-size limit).
+//!   and the body-size limit);
+//! * if the scan analyses PHP code, the stored result has an analysis of the same version
+//!   ([`crate::intel::php::ANALYSIS_VERSION`]). A record from before the analysis, or from a scan
+//!   without it, does not say "nothing suspicious"; the file is read again.
 //!
 //! If only the hash component changed, hash rules are re-evaluated from the stored
 //! digests, provided the digests the new rules need for that file size were computed
@@ -38,7 +41,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::filesystem::Identity;
 use crate::filesystem::reader::Digests;
-use crate::model::{Engine, Finding};
+use crate::intel::php::{Php, Stored};
+use crate::model::{CacheRecord, Engine, Finding};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprints {
@@ -62,39 +66,52 @@ pub struct Entry {
     pub findings: Vec<Finding>,
     /// Container format of a NOT_UNPACKED result.
     pub not_unpacked: Option<String>,
+    /// Result of the PHP analysis, as stored.
+    pub php: Option<Stored>,
+}
+
+/// What is reused of a stored result.
+pub struct Reused {
+    pub findings: Vec<Finding>,
+    /// Container format of a NOT_UNPACKED result.
+    pub not_unpacked: Option<String>,
+    /// `NotExamined` if this scan does not analyse PHP code.
+    pub php: Php,
+    /// The stored analysis, to be kept when the record is written again.
+    pub stored_php: Option<Stored>,
 }
 
 pub enum Decision {
     Miss,
-    /// Stored findings and, for a not-unpacked container, its format.
-    Hit(Vec<Finding>, Option<String>),
-    /// Body/YARA findings to keep + stored digests for hash re-evaluation (+ container format).
-    HashReeval(Vec<Finding>, Digests, Option<String>),
+    Hit(Reused),
+    /// Body/YARA findings to keep + stored digests for hash re-evaluation.
+    HashReeval(Reused, Digests),
 }
 
-/// Stored result payload (the `findings` column). A COMPLETE result keeps the original
-/// encoding, a JSON array of findings; a NOT_UNPACKED result is an object
-/// `{"findings": [...], "not_unpacked": "<format>"}`, which an older binary cannot decode
-/// and therefore treats as a miss (rescan), never as COMPLETE.
+/// Stored result payload (the `findings` column). Two encodings are read: a JSON array of
+/// findings (a COMPLETE result without PHP analysis, the original encoding), and an object with
+/// `findings` and, each only if there is one, `not_unpacked` (the container format) and `php`.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct NotUnpackedPayload {
-    findings: Vec<Finding>,
-    not_unpacked: String,
+struct Payload<F> {
+    findings: F,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_unpacked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    php: Option<Stored>,
 }
 
-pub fn encode_payload(findings: &[Finding], not_unpacked: Option<&str>) -> Result<String, serde_json::Error> {
-    match not_unpacked {
-        None => serde_json::to_string(findings),
-        Some(f) => serde_json::to_string(&NotUnpackedPayload { findings: findings.to_vec(), not_unpacked: f.to_string() }),
+pub fn encode_payload(r: &CacheRecord) -> Result<String, serde_json::Error> {
+    if r.not_unpacked.is_none() && r.php.is_none() {
+        return serde_json::to_string(&r.findings);
     }
+    serde_json::to_string(&Payload { findings: &r.findings, not_unpacked: r.not_unpacked.clone(), php: r.php.clone() })
 }
 
-fn decode_payload(s: &str) -> Option<(Vec<Finding>, Option<String>)> {
-    if let Ok(f) = serde_json::from_str::<Vec<Finding>>(s) {
-        return Some((f, None));
+fn decode_payload(s: &str) -> Option<Payload<Vec<Finding>>> {
+    if let Ok(findings) = serde_json::from_str::<Vec<Finding>>(s) {
+        return Some(Payload { findings, not_unpacked: None, php: None });
     }
-    let p: NotUnpackedPayload = serde_json::from_str(s).ok()?;
-    Some((p.findings, Some(p.not_unpacked)))
+    serde_json::from_str(s).ok()
 }
 
 fn arr<const N: usize>(v: Option<Vec<u8>>) -> Result<Option<[u8; N]>, ()> {
@@ -123,7 +140,7 @@ pub fn lookup(conn: &Connection, path: &[u8]) -> Option<Entry> {
         .optional()
         .ok()??;
     let ((dma, dmi, ino, size), (ms, mns, cs, cns), (h, b, y), (md5, sha1, sha256), f) = row;
-    let (findings, not_unpacked) = decode_payload(&f)?;
+    let Payload { findings, not_unpacked, php } = decode_payload(&f)?;
     Some(Entry {
         ident: Identity {
             dev_major: dma as u32,
@@ -137,21 +154,29 @@ pub fn lookup(conn: &Connection, path: &[u8]) -> Option<Entry> {
         digests: Digests { md5: arr(md5).ok()?, sha1: arr(sha1).ok()?, sha256: arr(sha256).ok()? },
         findings,
         not_unpacked,
+        php,
     })
 }
 
-/// Decide reuse for a discovered file. `want` = digests the current hash rules need at this size.
-pub fn decide(e: Entry, ident: &Identity, cur: &Fingerprints, want: (bool, bool, bool)) -> Decision {
+/// Decide reuse for a discovered file. `want` = digests the current hash rules need at this size;
+/// `analyse` = this scan analyses PHP code.
+pub fn decide(e: Entry, ident: &Identity, cur: &Fingerprints, want: (bool, bool, bool), analyse: bool) -> Decision {
     if e.ident != *ident || e.fps.body != cur.body || e.fps.yara != cur.yara {
         return Decision::Miss;
     }
+    let php = match (analyse, e.php.as_ref().and_then(Stored::restore)) {
+        (false, _) => Php::NotExamined,
+        (true, Some(p)) => p,
+        (true, None) => return Decision::Miss,
+    };
+    let reused = |findings| Reused { findings, not_unpacked: e.not_unpacked, php, stored_php: e.php };
     if e.fps.hash == cur.hash {
-        return Decision::Hit(e.findings, e.not_unpacked);
+        return Decision::Hit(reused(e.findings));
     }
     let (m, s1, s2) = want;
     if (m && e.digests.md5.is_none()) || (s1 && e.digests.sha1.is_none()) || (s2 && e.digests.sha256.is_none()) {
         return Decision::Miss;
     }
     let keep = e.findings.into_iter().filter(|f| f.engine != Engine::Hash).collect();
-    Decision::HashReeval(keep, e.digests, e.not_unpacked)
+    Decision::HashReeval(reused(keep), e.digests)
 }

@@ -14,6 +14,7 @@
 // meta:mutates="none"
 //
 // Assisted-by: Claude Code (Anthropic) — grammar and matcher implementation, fuzz and boundary tests
+// Assisted-by: Claude Code (Anthropic) — subsignatures of logical rules: letter case, wide, full word, counts
 // =============================================================================
 //! Body-signature grammar and matcher shared by ClamAV `.ndb` and LMD HEX
 //! (ADR-038, feed register §Format contract).
@@ -58,14 +59,20 @@
 //! The reference oracle (`BodyBuilder::build_reference`) is the P1 matcher:
 //! Aho-Corasick over every part anchor, collect, sort, verify. Verification
 //! of wildcards, gaps, nibbles and offsets is shared by both.
+//!
+//! Subsignatures of logical rules ([`super::logical`]) are signatures of the same set and
+//! share data with equal body rules. Letters that match in either case have an index of
+//! their own, on capitals. Occurrences are counted only for a signature whose rule needs
+//! more than their presence, and only as far as it needs them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use serde::Serialize;
 
-use crate::platform::Stop;
+use super::logical::{Logical, SubHit};
+use crate::governor::Stop;
 
 /// Maximum width (max − min) of a bounded gap. Wider ranges are unsupported in P1.
 pub const MAX_RANGE_WIDTH: usize = 65_536;
@@ -80,9 +87,13 @@ pub const WORK_BUDGET: u64 = 50_000_000;
 /// pass of the default matcher. Exceeding it is reported (PARTIAL, match_budget).
 pub const HIT_BUDGET: usize = 20_000_000;
 
+/// Mask of a letter that matches in either case: the two cases differ in this one bit.
+const EITHER_CASE: u8 = 0xDF;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Elem {
-    /// Bytes with per-byte mask (0xFF fixed, 0xF0/0x0F nibble, 0x00 any).
+    /// Bytes with per-byte mask (0xFF fixed, 0xF0/0x0F nibble, 0x00 any, [`EITHER_CASE`]
+    /// a letter in either case, stored as a capital).
     /// `mask` is `None` exactly when every byte is fixed (canonical form, so
     /// equality-based deduplication is unaffected).
     Seg {
@@ -101,6 +112,12 @@ pub struct Part {
     anchor_elem: u32,
     anchor_off: u32,
     anchor_len: u32,
+    /// Letters of the signature match in either case (the same for every part of one).
+    fold: bool,
+    /// The byte before the part's start / after its end is not a letter or digit, or there
+    /// is none (full word; set on the first / last part only).
+    word_start: bool,
+    word_end: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -287,11 +304,6 @@ fn build_part(toks: Vec<Tok>) -> Result<Part, Reject> {
             }
         }
     }
-    // Growable build form: (bytes, mask) runs or gaps.
-    enum B {
-        Seg(Vec<u8>, Vec<u8>),
-        Gap(usize, usize),
-    }
     let mut elems: Vec<B> = Vec::new();
     let mut len = 0usize;
     for t in toks {
@@ -323,39 +335,150 @@ fn build_part(toks: Vec<Tok>) -> Result<Part, Reject> {
     if len > MAX_PART_LEN {
         return Err(Reject::Invalid("part_too_long"));
     }
-    // Anchor: longest fully static run (first on ties).
-    let mut best: Option<(usize, usize, usize)> = None; // (elem, off, len)
-    for (ei, e) in elems.iter().enumerate() {
-        if let B::Seg(_, mask) = e {
-            let mut i = 0;
-            while i < mask.len() {
-                if mask[i] == 0xFF {
-                    let j = mask[i..].iter().position(|&m| m != 0xFF).map(|p| p + i).unwrap_or(mask.len());
-                    if best.is_none_or(|b| j - i > b.2) {
-                        best = Some((ei, i, j - i));
+    Part::new(elems)
+}
+
+/// Growable build form of a part: (bytes, mask) runs or gaps.
+enum B {
+    Seg(Vec<u8>, Vec<u8>),
+    Gap(usize, usize),
+}
+
+/// Appends the bytes and masks that replace one (byte, mask).
+type Rewrite = dyn Fn(u8, u8, &mut Vec<u8>, &mut Vec<u8>);
+
+impl Part {
+    fn new(elems: Vec<B>) -> Result<Part, Reject> {
+        let fixed = |m: u8| m == 0xFF || m == EITHER_CASE;
+        // Anchor: longest fully static run (first on ties).
+        let mut best: Option<(usize, usize, usize)> = None; // (elem, off, len)
+        for (ei, e) in elems.iter().enumerate() {
+            if let B::Seg(_, mask) = e {
+                let mut i = 0;
+                while i < mask.len() {
+                    if fixed(mask[i]) {
+                        let j = mask[i..].iter().position(|&m| !fixed(m)).map(|p| p + i).unwrap_or(mask.len());
+                        if best.is_none_or(|b| j - i > b.2) {
+                            best = Some((ei, i, j - i));
+                        }
+                        i = j;
+                    } else {
+                        i += 1;
                     }
-                    i = j;
-                } else {
-                    i += 1;
                 }
             }
         }
+        let Some((ae, ao, al)) = best.filter(|b| b.2 >= MIN_STATIC) else {
+            return Err(Reject::Invalid("no_static_2"));
+        };
+        // Compact, exact-size storage (part length ≤ MAX_PART_LEN, so u32 fields cannot overflow).
+        let elems: Box<[Elem]> = elems
+            .into_iter()
+            .map(|e| match e {
+                B::Seg(bytes, mask) => {
+                    let mask = if mask.iter().all(|&m| m == 0xFF) { None } else { Some(mask.into_boxed_slice()) };
+                    Elem::Seg { bytes: bytes.into_boxed_slice(), mask }
+                }
+                B::Gap(min, max) => Elem::Gap { min, max },
+            })
+            .collect();
+        let (anchor_elem, anchor_off, anchor_len) = (ae as u32, ao as u32, al as u32);
+        Ok(Part { elems, anchor_elem, anchor_off, anchor_len, fold: false, word_start: false, word_end: false })
     }
-    let Some((ae, ao, al)) = best.filter(|b| b.2 >= MIN_STATIC) else {
-        return Err(Reject::Invalid("no_static_2"));
-    };
-    // Compact, exact-size storage (part length ≤ MAX_PART_LEN, so u32 fields cannot overflow).
-    let elems: Box<[Elem]> = elems
-        .into_iter()
-        .map(|e| match e {
-            B::Seg(bytes, mask) => {
-                let mask = if mask.iter().all(|&m| m == 0xFF) { None } else { Some(mask.into_boxed_slice()) };
-                Elem::Seg { bytes: bytes.into_boxed_slice(), mask }
+
+    /// The part with every (byte, mask) replaced by what `f` appends for it.
+    fn rewritten(&self, f: &Rewrite) -> Result<Part, Reject> {
+        let elems = self.elems.iter().map(|e| match e {
+            Elem::Gap { min, max } => B::Gap(*min, *max),
+            Elem::Seg { bytes, mask } => {
+                let (mut b, mut m) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()));
+                for (i, &v) in bytes.iter().enumerate() {
+                    f(v, mask.as_ref().map_or(0xFF, |m| m[i]), &mut b, &mut m);
+                }
+                B::Seg(b, m)
             }
-            B::Gap(min, max) => Elem::Gap { min, max },
-        })
-        .collect();
-    Ok(Part { elems, anchor_elem: ae as u32, anchor_off: ao as u32, anchor_len: al as u32 })
+        });
+        Part::new(elems.collect())
+    }
+}
+
+impl BodySig {
+    fn rewritten(&self, f: &Rewrite) -> Result<BodySig, Reject> {
+        let parts = self.parts.iter().map(|p| p.rewritten(f)).collect::<Result<_, _>>()?;
+        Ok(BodySig { parts, sep_min: self.sep_min.clone(), offset: self.offset })
+    }
+
+    fn has_nibble(&self) -> bool {
+        let nibble = |m: &u8| matches!(m, 0xF0 | 0x0F);
+        self.parts.iter().flat_map(|p| &p.elems).any(|e| matches!(e, Elem::Seg { mask: Some(m), .. } if m.iter().any(nibble)))
+    }
+
+    /// The signature with its letters matching in either case. A half-byte wildcard has no
+    /// documented meaning here.
+    pub fn any_case(&self) -> Result<BodySig, Reject> {
+        if self.has_nibble() {
+            return Err(Reject::Unsupported("modifier_nocase_nibble"));
+        }
+        let mut s = self.rewritten(&|v, m, b, mask| {
+            let letter = m == 0xFF && v.is_ascii_alphabetic();
+            b.push(if letter { v.to_ascii_uppercase() } else { v });
+            mask.push(if letter { EITHER_CASE } else { m });
+        })?;
+        let letters = |e: &Elem| matches!(e, Elem::Seg { mask: Some(m), .. } if m.contains(&EITHER_CASE));
+        let fold = s.parts.iter().flat_map(|p| &p.elems).any(letters);
+        s.parts.iter_mut().for_each(|p| p.fold = fold);
+        Ok(s)
+    }
+
+    /// The signature with a NUL after every byte it names. Wildcards stay as they are, as
+    /// documented; for a half-byte wildcard that is not clear.
+    pub fn wide(&self) -> Result<BodySig, Reject> {
+        if self.has_nibble() {
+            return Err(Reject::Unsupported("modifier_wide_nibble"));
+        }
+        let mut s = self.rewritten(&|v, m, b, mask| {
+            b.push(v);
+            mask.push(m);
+            if m != 0 {
+                b.push(0);
+                mask.push(0xFF);
+            }
+        })?;
+        for (p, old) in s.parts.iter_mut().zip(&self.parts) {
+            p.fold = old.fold;
+        }
+        let len = |p: &Part| p.elems.iter().map(Elem::max_len).sum::<usize>();
+        if s.parts.iter().any(|p| len(p) > MAX_PART_LEN) { Err(Reject::Unsupported("modifier_wide_length")) } else { Ok(s) }
+    }
+
+    /// The signature as a full word: no letter or digit directly before or after it.
+    pub fn full_word(mut self) -> BodySig {
+        if let Some(p) = self.parts.first_mut() {
+            p.word_start = true;
+        }
+        if let Some(p) = self.parts.last_mut() {
+            p.word_end = true;
+        }
+        self
+    }
+
+    /// Whether every occurrence has the same length, so that occurrences can be counted.
+    pub fn fixed_length(&self) -> bool {
+        self.parts.len() == 1 && self.parts[0].elems.iter().all(|e| !matches!(e, Elem::Gap { min, max } if min != max))
+    }
+
+    fn fold(&self) -> bool {
+        self.parts[0].fold
+    }
+}
+
+impl Elem {
+    fn max_len(&self) -> usize {
+        match self {
+            Elem::Seg { bytes, .. } => bytes.len(),
+            Elem::Gap { max, .. } => *max,
+        }
+    }
 }
 
 impl Part {
@@ -437,13 +560,7 @@ fn rarity_score(a: &[u8]) -> u32 {
 impl Part {
     /// Largest distance from the start of the part to its anchor.
     fn lead_max(&self) -> usize {
-        let lead: usize = self.elems[..self.anchor_elem as usize]
-            .iter()
-            .map(|e| match e {
-                Elem::Seg { bytes, .. } => bytes.len(),
-                Elem::Gap { max, .. } => *max,
-            })
-            .sum();
+        let lead: usize = self.elems[..self.anchor_elem as usize].iter().map(Elem::max_len).sum();
         lead + self.anchor_off as usize
     }
 
@@ -481,15 +598,16 @@ impl BodySig {
         }
     }
 
-    /// Single-part signature with its anchor at `h`: does an occurrence start in the window?
-    fn single_at(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<bool, Unfinished> {
-        let Some((lo, hi)) = self.window(buf.len()) else { return Ok(false) };
+    /// Single-part signature with its anchor at `h`: start and end of the first occurrence
+    /// that starts in the window.
+    fn single_at(&self, buf: &[u8], h: usize, w: &mut Work) -> Result<Option<(usize, usize)>, Unfinished> {
+        let Some((lo, hi)) = self.window(buf.len()) else { return Ok(None) };
         let part = &self.parts[0];
         // The part starts at or before its anchor and at most lead_max before it.
         if h < lo || (hi != usize::MAX && h > hi.saturating_add(part.lead_max())) {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(matches!(part.occurrence(buf, h, w)?, Some((starts, _)) if first_at_least(&starts, lo, hi)))
+        Ok(part.occurrence(buf, h, w)?.and_then(|(starts, ends)| part.accept(buf, &starts, &ends, lo, hi)))
     }
 }
 
@@ -565,18 +683,31 @@ pub struct BodySet {
     /// Distinct per-part anchors (the unique-anchor figure of the rule summary).
     part_anchors: usize,
     quality: AnchorQuality,
+    /// (sig, subsignature) pairs of the logical rules, sorted.
+    subs: Vec<(u32, u32)>,
+    /// Signatures whose occurrences are counted → (index of the counter, highest count needed).
+    counted: HashMap<u32, (u32, u32)>,
+    logical: Logical,
 }
 
 // One matcher per loaded rule set: the size difference between the variants is irrelevant.
 #[allow(clippy::large_enum_variant)]
 enum Matcher {
-    /// Default. `primary`: one anchor per signature (its strongest part), verified on hit.
-    /// `parts`: every part anchor of the multi-part signatures, scanned in position order
-    /// only for files in which such a signature's primary anchor occurred.
-    Default { primary: Option<(PrefixIndex, AnchorUsers)>, parts: Option<(PrefixIndex, AnchorUsers)> },
+    /// Default: the signatures matched byte for byte, then those with letters in either case.
+    /// A signature is in exactly one of the two.
+    Default([Anchors; 2]),
     /// Reference oracle (P1 implementation): overlapping Aho-Corasick over every part
     /// anchor, every hit collected and sorted, then verified per signature.
     Reference { ac: Option<AhoCorasick>, users: AnchorUsers },
+}
+
+/// The anchor indexes of one class of signatures.
+struct Anchors {
+    /// One anchor per signature (its strongest part), verified on hit.
+    primary: Option<(PrefixIndex, AnchorUsers)>,
+    /// Every part anchor of the multi-part signatures, scanned in position order only for
+    /// files in which such a signature's primary anchor occurred.
+    parts: Option<(PrefixIndex, AnchorUsers)>,
 }
 
 /// anchor id → (sig, part) pairs, compressed rows: pairs[start[a]..start[a + 1]].
@@ -631,6 +762,12 @@ pub struct BodyBuilder {
     /// the same hash (no clone of a signature is retained).
     index: HashMap<u64, u32>,
     chain: Vec<u32>,
+    subs: Vec<(u32, u32)>,
+    counted: HashMap<u32, (u32, u32)>,
+    /// Logical rules whose subsignatures are in this set.
+    pub logical: Logical,
+    /// Identities of the logical rules added so far (only while the set is built).
+    pub(super) logical_seen: HashSet<[u8; 16]>,
 }
 
 /// One builder per kind of content. A rule goes into exactly one of them, so a rule written
@@ -653,14 +790,39 @@ fn sig_hash(s: &BodySig) -> u64 {
 impl BodyBuilder {
     /// Add a parsed signature for rule `rule_idx`. Returns true if it is a duplicate alias.
     pub fn add(&mut self, sig: BodySig, rule_idx: u32) -> bool {
+        let i = self.intern(sig);
+        let first = &mut self.rules[i as usize];
+        if *first == NONE {
+            // New, or so far only the subsignature of logical rules.
+            *first = rule_idx;
+            return false;
+        }
+        self.aliases.entry(i).or_default().push(rule_idx);
+        true
+    }
+
+    /// Add a parsed signature as subsignature `sub` of a logical rule, which needs its number
+    /// of occurrences up to `count` (1: only whether it occurs). Data is shared with an equal
+    /// signature.
+    pub fn add_sub(&mut self, sig: BodySig, sub: u32, count: u32) {
+        let i = self.intern(sig);
+        self.subs.push((i, sub));
+        if count > 1 {
+            let n = self.counted.len() as u32;
+            let c = self.counted.entry(i).or_insert((n, 0));
+            c.1 = c.1.max(count);
+        }
+    }
+
+    /// The index of `sig`, added without a rule if it is new.
+    fn intern(&mut self, sig: BodySig) -> u32 {
         let h = sig_hash(&sig);
         let new = self.sigs.len() as u32;
         let head = *self.index.entry(h).or_insert(new);
         let mut i = head;
         while i != new && i != NONE {
             if self.sigs[i as usize] == sig {
-                self.aliases.entry(i).or_default().push(rule_idx);
-                return true;
+                return i;
             }
             i = self.chain[i as usize];
         }
@@ -672,20 +834,25 @@ impl BodyBuilder {
             self.chain[head as usize] = new;
         }
         self.sigs.push(sig);
-        self.rules.push(rule_idx);
-        false
+        self.rules.push(NONE);
+        new
     }
 
     fn compact(&mut self) {
         self.index = HashMap::new();
         self.chain = Vec::new();
+        self.logical_seen = HashSet::new();
         self.sigs.shrink_to_fit();
         self.rules.shrink_to_fit();
+        self.subs.sort_unstable();
+        self.subs.shrink_to_fit();
+        self.logical.shrink_to_fit();
     }
 
     fn finish(self, matcher: Matcher, part_anchors: usize) -> BodySet {
         let quality = AnchorQuality::of(&self.sigs);
-        BodySet { matcher, sigs: self.sigs, rules: self.rules, aliases: self.aliases, part_anchors, quality }
+        let BodyBuilder { sigs, rules, aliases, subs, counted, logical, .. } = self;
+        BodySet { matcher, sigs, rules, aliases, part_anchors, quality, subs, counted, logical }
     }
 
     /// Build the default matcher: signature-level anchoring on the strongest part,
@@ -693,22 +860,26 @@ impl BodyBuilder {
     pub fn build(mut self) -> Result<BodySet, aho_corasick::BuildError> {
         self.compact();
         let part_anchors = all_parts(&self.sigs)
-            .map(|(s, p)| self.sigs[s as usize].parts[p as usize].anchor())
-            .collect::<std::collections::HashSet<_>>()
+            .map(|(s, p)| (self.sigs[s as usize].fold(), self.sigs[s as usize].parts[p as usize].anchor()))
+            .collect::<HashSet<_>>()
             .len();
-        let index = |(anchors, users): (Vec<Vec<u8>>, AnchorUsers), rare_key| {
-            (!anchors.is_empty()).then(|| (PrefixIndex::new(&anchors, rare_key), users))
+        let sigs = &self.sigs;
+        let anchors = |fold: bool| {
+            let index = |(anchors, users): (Vec<Vec<u8>>, AnchorUsers), rare_key| {
+                (!anchors.is_empty()).then(|| (PrefixIndex::new(&anchors, rare_key, fold), users))
+            };
+            let strong = sigs.iter().enumerate().filter(|(_, s)| s.fold() == fold).map(|(i, s)| (i as u32, s.strong_part() as u16));
+            let primary = index(group(sigs, strong), true);
+            // The second pass needs start order: prefix windows.
+            let multi = all_parts(sigs).filter(|&(s, _)| sigs[s as usize].fold() == fold && sigs[s as usize].parts.len() > 1);
+            Anchors { primary, parts: index(group(sigs, multi), false) }
         };
-        let strong = self.sigs.iter().enumerate().map(|(i, s)| (i as u32, s.strong_part() as u16));
-        let primary = index(group(&self.sigs, strong), true);
-        // The second pass needs start order: prefix windows.
-        let multi = all_parts(&self.sigs).filter(|&(s, _)| self.sigs[s as usize].parts.len() > 1);
-        let parts = index(group(&self.sigs, multi), false);
-        Ok(self.finish(Matcher::Default { primary, parts }, part_anchors))
+        let matcher = Matcher::Default([anchors(false), anchors(true)]);
+        Ok(self.finish(matcher, part_anchors))
     }
 
     /// Build the P1 matcher (per-part Aho-Corasick anchors, collect, sort, verify): the
-    /// reference oracle of the equivalence tests.
+    /// reference oracle of the equivalence tests, for signatures matched byte for byte.
     #[doc(hidden)]
     pub fn build_reference(mut self) -> Result<BodySet, aho_corasick::BuildError> {
         self.compact();
@@ -797,6 +968,8 @@ struct PrefixIndex {
     kofs: Vec<u32>,
     /// Ascending window length.
     windows: Vec<Window>,
+    /// Anchors hold capitals and match letters in either case.
+    fold: bool,
 }
 
 /// Offset of the rarest 4-byte window of an anchor (first on ties). A key shared by
@@ -814,6 +987,12 @@ fn rarest_window(a: &[u8]) -> usize {
         }
     }
     best.0
+}
+
+/// `key` with every letter a-z in it made a capital.
+#[inline]
+fn fold_key(key: u32) -> u32 {
+    u32::from_be_bytes(key.to_be_bytes().map(|b| b.to_ascii_uppercase()))
 }
 
 #[inline]
@@ -838,7 +1017,8 @@ fn blocks(n: usize, stop: &Stop, f: &mut dyn FnMut(std::ops::Range<usize>) -> bo
 impl PrefixIndex {
     /// `rare_key`: probe each anchor on its rarest 4-byte window instead of its prefix
     /// (same hit set; occurrences are then reported out of start order, so `scan` only).
-    fn new(anchors: &[Vec<u8>], rare_key: bool) -> PrefixIndex {
+    /// `fold`: letters match in either case; the anchors must hold capitals.
+    fn new(anchors: &[Vec<u8>], rare_key: bool, fold: bool) -> PrefixIndex {
         let mut pool = Vec::with_capacity(anchors.iter().map(Vec::len).sum());
         let mut off = Vec::with_capacity(anchors.len() + 1);
         let mut kofs = Vec::with_capacity(anchors.len());
@@ -861,7 +1041,7 @@ impl PrefixIndex {
                 windows.push(Window::new(wi + 2, g));
             }
         }
-        PrefixIndex { pool, off, kofs, windows }
+        PrefixIndex { pool, off, kofs, windows, fold }
     }
 
     #[inline]
@@ -871,11 +1051,13 @@ impl PrefixIndex {
 
     #[inline]
     fn hits_at(&self, win: &Window, buf: &[u8], p: usize, f: &mut dyn FnMut(u32, usize) -> bool) -> bool {
-        if let Some(ids) = win.probe(key_at(buf, p, win.w)) {
+        let key = key_at(buf, p, win.w);
+        if let Some(ids) = win.probe(if self.fold { fold_key(key) } else { key }) {
             for &id in ids {
                 let Some(s) = p.checked_sub(self.kofs[id as usize] as usize) else { continue };
                 let a = self.anchor(id);
-                if buf.len() - s >= a.len() && buf[s..s + a.len()] == *a && !f(id, s) {
+                let equal = |b: &[u8]| if self.fold { b.eq_ignore_ascii_case(a) } else { b == a };
+                if buf.len() - s >= a.len() && equal(&buf[s..s + a.len()]) && !f(id, s) {
                     return false;
                 }
             }
@@ -921,11 +1103,13 @@ pub enum Unfinished {
 /// `first` / `second`: (sig, part, position) hits handled by the default matcher's first and
 /// second pass (HIT_BUDGET each). Each count is a subset of the hits the reference stores,
 /// so the default matcher reports [`Unfinished::Budget`] only where the reference would too.
+/// `eval`: steps of logical expressions ([`super::logical::EVAL_BUDGET`]).
 #[derive(Default)]
 struct Work {
     used: u64,
     first: u64,
     second: u64,
+    eval: u64,
     /// Units since the last look at `stop`.
     unasked: u64,
     stop: Stop,
@@ -1055,8 +1239,20 @@ impl Part {
     }
 }
 
-fn first_at_least(iv: &Iv, lo: usize, hi: usize) -> bool {
-    iv.iter().any(|&(a, b)| b >= lo && a <= hi)
+/// The first position of `iv` in `lo..=hi` that satisfies `ok`.
+fn first_in(iv: &Iv, lo: usize, hi: usize, ok: impl Fn(usize) -> bool) -> Option<usize> {
+    iv.iter().find_map(|&(a, b)| (a.max(lo)..=b.min(hi)).find(|&p| ok(p)))
+}
+
+impl Part {
+    /// First start in `lo..=hi` and first end of an occurrence that satisfy the part's word
+    /// boundaries. Each start of one anchor position goes with each of its ends.
+    fn accept(&self, buf: &[u8], starts: &Iv, ends: &Iv, lo: usize, hi: usize) -> Option<(usize, usize)> {
+        let word = |i: usize| buf.get(i).is_some_and(u8::is_ascii_alphanumeric);
+        let start = first_in(starts, lo, hi, |p| !(self.word_start && p > 0 && word(p - 1)))?;
+        let end = first_in(ends, 0, usize::MAX, |p| !(self.word_end && word(p)))?;
+        Some((start, end))
+    }
 }
 
 impl BodySig {
@@ -1076,9 +1272,8 @@ impl BodySig {
                     break;
                 }
                 if let Some((starts, ends)) = part.occurrence(buf, h, w)?
-                    && first_at_least(&starts, lo, hi)
+                    && let Some((_, e)) = part.accept(buf, &starts, &ends, lo, hi)
                 {
-                    let e = ends[0].0;
                     best_end = Some(best_end.map_or(e, |b: usize| b.min(e)));
                 }
             }
@@ -1106,10 +1301,24 @@ pub struct MatchStats {
     pub armed: u64,
     /// Files that needed the second pass.
     pub second_passes: u64,
+    /// Positions examined by verification.
+    pub verified: u64,
+    /// Steps spent on the expressions of logical rules.
+    pub eval_steps: u64,
 }
 
 /// Unset end position in the per-part state.
 const NO_END: usize = usize::MAX;
+
+/// Occurrences of one signature, in ascending order of their start.
+#[derive(Debug, Default, Clone, Copy)]
+struct Count {
+    /// Every occurrence.
+    all: u32,
+    /// Those that begin at or after the end of the one counted before.
+    apart: u32,
+    end: usize,
+}
 
 /// Per-worker matcher state, reused across files. Its size is bounded by the signature
 /// set (one flag per signature, one end position per part of a second-pass candidate),
@@ -1125,6 +1334,11 @@ pub struct MatchScratch {
     /// Per armed signature and part: earliest end of a valid in-order occurrence.
     ends: Vec<usize>,
     matched: Vec<u32>,
+    /// Occurrences of each counted signature, and the counters in use.
+    counts: Vec<Count>,
+    counting: Vec<u32>,
+    /// Subsignatures found in the current content.
+    found: Vec<SubHit>,
     /// Budget used for the current file, over all of its views.
     work: Work,
     stats: MatchStats,
@@ -1154,6 +1368,11 @@ impl MatchScratch {
         self.armed.clear();
         self.ends.clear();
         self.matched.clear();
+        for &c in &self.counting {
+            self.counts[c as usize] = Count::default();
+        }
+        self.counting.clear();
+        self.found.clear();
         if self.flags.len() < nsigs.div_ceil(64) {
             self.flags.resize(nsigs.div_ceil(64), 0);
         }
@@ -1168,6 +1387,26 @@ impl MatchScratch {
     fn flag(&mut self, s: u32) {
         self.flags[s as usize >> 6] |= 1u64 << (s & 63);
         self.flagged.push(s);
+    }
+
+    /// Count an occurrence for counter `c` of a set with `counters`. True for its first one;
+    /// the second value is true once `limit` separate occurrences are known.
+    fn count(&mut self, c: u32, counters: usize, limit: u32, (start, end): (usize, usize)) -> (bool, bool) {
+        if self.counts.len() < counters {
+            self.counts.resize(counters, Count::default());
+        }
+        let n = &mut self.counts[c as usize];
+        let first = n.all == 0;
+        n.all = n.all.saturating_add(1);
+        if start >= n.end {
+            n.apart += 1;
+            n.end = end;
+        }
+        let enough = n.apart >= limit;
+        if first {
+            self.counting.push(c);
+        }
+        (first, enough)
     }
 
     fn arm(&mut self, s: u32, parts: usize, nsigs: usize) {
@@ -1196,7 +1435,7 @@ impl BodySet {
     /// Heap bytes of the anchor scanners (prefix indexes or AC automaton).
     pub fn scanner_heap_bytes(&self) -> usize {
         match &self.matcher {
-            Matcher::Default { primary, parts } => primary.iter().chain(parts.iter()).map(|(ix, _)| ix.heap_bytes()).sum(),
+            Matcher::Default(classes) => classes.iter().flat_map(|a| a.primary.iter().chain(&a.parts)).map(|(ix, _)| ix.heap_bytes()).sum(),
             Matcher::Reference { ac, .. } => ac.as_ref().map_or(0, AhoCorasick::memory_usage),
         }
     }
@@ -1214,8 +1453,11 @@ impl BodySet {
             hits.len() <= HIT_BUDGET
         };
         let complete = match &self.matcher {
-            Matcher::Default { primary: None, .. } | Matcher::Reference { ac: None, .. } => true,
-            Matcher::Default { primary: Some((ix, users)), .. } => ix.scan(buf, &Stop::default(), &mut |id, pos| collect(users, id, pos)),
+            Matcher::Reference { ac: None, .. } => true,
+            Matcher::Default(classes) => classes
+                .iter()
+                .flat_map(|a| &a.primary)
+                .all(|(ix, users)| ix.scan(buf, &Stop::default(), &mut |id, pos| collect(users, id, pos))),
             Matcher::Reference { ac: Some(ac), users } => {
                 ac.find_overlapping_iter(buf).all(|m| collect(users, m.pattern().as_usize() as u32, m.start()))
             }
@@ -1243,7 +1485,7 @@ impl BodySet {
     /// As `matches_with`, for a further view of the same file: the budget continues where the
     /// call before stopped, so views do not raise the work allowed for one file.
     pub fn matches_more(&self, buf: &[u8], out: &mut Vec<u32>, sc: &mut MatchScratch) -> Result<(), Unfinished> {
-        let Matcher::Default { primary, parts } = &self.matcher else {
+        let Matcher::Default(classes) = &self.matcher else {
             return self.matches_reference(buf, out);
         };
         if self.sigs.is_empty() {
@@ -1256,26 +1498,54 @@ impl BodySet {
         sc.stats.calls += 1;
         sc.stats.bytes += buf.len() as u64;
         let mut w = std::mem::take(&mut sc.work);
-        let mut res = self.first_pass(primary.as_ref(), buf, sc, &mut w);
-        if res.is_ok()
-            && !sc.armed.is_empty()
-            && let Some(parts) = parts
-        {
-            res = self.second_pass(parts, buf, sc, &mut w);
+        let (used, eval) = (w.used, w.eval);
+        let mut res = Ok(());
+        for a in classes {
+            let armed = sc.armed.len();
+            res = self.first_pass(a.primary.as_ref(), buf, sc, &mut w);
+            if res.is_ok()
+                && sc.armed.len() > armed
+                && let Some(parts) = &a.parts
+            {
+                res = self.second_pass(parts, buf, sc.armed.len() - armed, sc, &mut w);
+            }
+            if res.is_err() {
+                break;
+            }
         }
-        sc.work = w;
         sc.matched.sort_unstable();
-        for &s in &sc.matched {
-            out.push(self.rules[s as usize]);
+        for i in 0..sc.matched.len() {
+            let s = sc.matched[i];
+            if self.rules[s as usize] != NONE {
+                out.push(self.rules[s as usize]);
+            }
             if let Some(more) = self.aliases.get(&s) {
                 out.extend_from_slice(more);
             }
+            self.found_subs(s, sc);
         }
-        res
+        // After an incomplete search the logical rules still see what was found, and know that
+        // there may be more.
+        let logical = self.logical.evaluate(&mut sc.found, res.is_ok(), buf.len(), &mut w.eval, out);
+        sc.stats.verified += w.used - used;
+        sc.stats.eval_steps += w.eval - eval;
+        sc.work = w;
+        res.and(logical)
+    }
+
+    /// Note the subsignatures of logical rules that signature `s`, which matched, stands for.
+    fn found_subs(&self, s: u32, sc: &mut MatchScratch) {
+        let from = self.subs.partition_point(|p| p.0 < s);
+        let (apart, all) = match self.counted.get(&s) {
+            Some(&(c, _)) => (sc.counts[c as usize].apart, sc.counts[c as usize].all),
+            None => (1, 1),
+        };
+        sc.found.extend(self.subs[from..].iter().take_while(|p| p.0 == s).map(|p| SubHit { sub: p.1, apart, all }));
     }
 
     /// Probe one anchor per signature. A single-part signature is verified on the hit and
-    /// resolved at its first match; a multi-part signature is armed for the second pass.
+    /// resolved at its first match, or once it has been counted as far as a logical rule needs
+    /// it; a multi-part signature is armed for the second pass.
     fn first_pass(
         &self,
         primary: Option<&(PrefixIndex, AnchorUsers)>,
@@ -1301,11 +1571,19 @@ impl BodySet {
                 let sig = &self.sigs[s as usize];
                 if sig.parts.len() == 1 {
                     match sig.single_at(buf, pos, w) {
-                        Ok(true) => {
-                            sc.flag(s);
-                            sc.matched.push(s);
+                        Ok(Some(at)) => {
+                            let (first, enough) = match self.counted.get(&s) {
+                                Some(&(c, limit)) => sc.count(c, self.counted.len(), limit, at),
+                                None => (true, true),
+                            };
+                            if first {
+                                sc.matched.push(s);
+                            }
+                            if enough {
+                                sc.flag(s);
+                            }
                         }
-                        Ok(false) => {}
+                        Ok(None) => {}
                         Err(e) => {
                             res = Err(e);
                             return false;
@@ -1331,11 +1609,11 @@ impl BodySet {
         &self,
         (ix, users): &(PrefixIndex, AnchorUsers),
         buf: &[u8],
+        mut pending: usize,
         sc: &mut MatchScratch,
         w: &mut Work,
     ) -> Result<(), Unfinished> {
         sc.stats.second_passes += 1;
-        let mut pending = sc.armed.len();
         let stop = w.stop.clone();
         let mut res = Ok(());
         let done = ix.scan_ordered(buf, &stop, &mut |id, pos| {
@@ -1374,8 +1652,9 @@ impl BodySet {
                         res = Err(e);
                         return false;
                     }
-                    Ok(Some((starts, ends))) if first_at_least(&starts, lo, hi) => {
-                        st[p] = st[p].min(ends[0].0);
+                    Ok(Some((starts, ends))) => {
+                        let Some((_, end)) = sig.parts[p].accept(buf, &starts, &ends, lo, hi) else { continue };
+                        st[p] = st[p].min(end);
                         if p == np - 1 {
                             sc.matched.push(s);
                             pending -= 1;
@@ -1614,10 +1893,15 @@ mod tests {
         assert_eq!(sc.stats().second_passes, 1);
     }
 
+    /// The stop of a job without a time limit.
+    fn stopped_by(cancel: &crate::platform::CancelToken) -> Stop {
+        Stop::of(&crate::governor::JobBudget::manual(&Default::default(), cancel.clone()))
+    }
+
     #[test]
     fn matching_notices_a_stop_request_between_units_of_work() {
         let cancel = crate::platform::CancelToken::new();
-        let mut w = Work { stop: Stop { cancel: Some(cancel.clone()), deadline: None }, ..Work::default() };
+        let mut w = Work { stop: stopped_by(&cancel), ..Work::default() };
         assert_eq!(w.spend(STOP_INTERVAL), Ok(()));
         cancel.request(15);
         let mut n = 0;
@@ -1637,17 +1921,18 @@ mod tests {
     #[test]
     fn a_pass_without_hits_notices_a_stop_request() {
         let set = set_of(&[("4142", "*"), ("51525354*55565758", "*")], false);
-        let Matcher::Default { primary, parts } = &set.matcher else { unreachable!() };
+        let Matcher::Default(classes) = &set.matcher else { unreachable!() };
+        let [Anchors { primary, parts }, _] = classes;
         let cancel = crate::platform::CancelToken::new();
         cancel.request(15);
         let buf = vec![b'.'; 1 << 20];
         let mut sc = MatchScratch::default();
         sc.begin(set.sigs.len());
-        let mut w = Work { stop: Stop { cancel: Some(cancel), deadline: None }, ..Work::default() };
+        let mut w = Work { stop: stopped_by(&cancel), ..Work::default() };
         assert_eq!(set.first_pass(primary.as_ref(), &buf, &mut sc, &mut w), Err(Unfinished::Stopped));
         let two_parts = set.sigs.iter().position(|s| s.parts.len() == 2).unwrap();
         sc.arm(two_parts as u32, 2, set.sigs.len());
-        assert_eq!(set.second_pass(parts.as_ref().unwrap(), &buf, &mut sc, &mut w), Err(Unfinished::Stopped));
+        assert_eq!(set.second_pass(parts.as_ref().unwrap(), &buf, 1, &mut sc, &mut w), Err(Unfinished::Stopped));
     }
 
     /// Anchors around every block border are found once each, and a stop ends the pass at the next one.
@@ -1662,7 +1947,7 @@ mod tests {
                 buf[start..start + n].copy_from_slice(&b"ABCDEFGH"[..n]);
                 let want: Vec<(u32, usize)> = (0u32..3).filter(|&i| anchors[i as usize].len() <= n).map(|i| (i, start)).collect();
                 for rare in [false, true] {
-                    let ix = PrefixIndex::new(&anchors, rare);
+                    let ix = PrefixIndex::new(&anchors, rare, false);
                     let mut got = Vec::new();
                     assert!(ix.scan(&buf, &Stop::default(), &mut |id, p| {
                         got.push((id, p));
@@ -1672,7 +1957,7 @@ mod tests {
                     assert_eq!(got, want, "start {start}, rare {rare}");
                 }
                 let mut got = Vec::new();
-                assert!(PrefixIndex::new(&anchors, false).scan_ordered(&buf, &Stop::default(), &mut |id, p| {
+                assert!(PrefixIndex::new(&anchors, false, false).scan_ordered(&buf, &Stop::default(), &mut |id, p| {
                     got.push((id, p));
                     true
                 }));
@@ -1685,10 +1970,10 @@ mod tests {
         for p in [0, STOP_BLOCK - 2, STOP_BLOCK, len - 2] {
             buf[p..p + 2].copy_from_slice(b"AB");
         }
-        let ix = PrefixIndex::new(&anchors[..1], false);
+        let ix = PrefixIndex::new(&anchors[..1], false, false);
         for ordered in [false, true] {
             let cancel = crate::platform::CancelToken::new();
-            let stop = Stop { cancel: Some(cancel.clone()), deadline: None };
+            let stop = stopped_by(&cancel);
             let mut got = Vec::new();
             let mut f = |_: u32, p: usize| {
                 cancel.request(15);
@@ -1747,8 +2032,8 @@ mod tests {
             uniq.sort();
             uniq.dedup();
             let buf: Vec<u8> = (0..rnd() % 300).map(|_| b"AB\x00"[(rnd() % 3) as usize]).collect();
-            let ix = PrefixIndex::new(&uniq, false);
-            let rare = PrefixIndex::new(&uniq, true);
+            let ix = PrefixIndex::new(&uniq, false, false);
+            let rare = PrefixIndex::new(&uniq, true, false);
             let ac = AhoCorasick::builder().match_kind(MatchKind::Standard).build(&uniq).unwrap();
             let mut got = Vec::new();
             ix.scan_ordered(&buf, &Stop::default(), &mut |id, p| {

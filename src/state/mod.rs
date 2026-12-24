@@ -52,6 +52,16 @@
 //!   not-unpacked containers per format; not incomplete). They let a read-only command compare
 //!   a scan with the previous comparable one ([`Db::previous_comparable_scan`]) without
 //!   reading report files. NULL in records written before v4.
+//! * v5: `scans.files_suspicious`, files with a strong finding of the PHP analysis and no rule
+//!   match. NULL when the number is not known: in records written before v5 and for scans without
+//!   the analysis. A reader shows that as unknown, never as 0.
+//! * v6: `scans.files_test`, EICAR test files (never part of `files_detected`). NULL in records
+//!   written before v6.
+//! * v7: `feed_updates`, one row for each `feeds update` ([`updates`]).
+//! * v8: `scans.files_other_findings`, files with findings that are not malware. NULL in records
+//!   written before v8: not known, never 0.
+//! * v9: `detections`, findings that a scan saved while it ran; only those of scans without a report
+//!   stay ([`stream`]).
 //!
 //! Read-only commands open the database with [`Db::open_read`], which never creates or
 //! writes any file (not the database, its write-ahead log or its shared-memory index).
@@ -63,13 +73,17 @@
 
 use std::path::Path;
 
+pub mod baseline;
+pub mod early;
 pub mod jobs;
 pub mod migrate;
+pub mod stream;
+pub mod updates;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
-pub const DB_SCHEMA_VERSION: i64 = 4;
+pub const DB_SCHEMA_VERSION: i64 = 9;
 
 /// Migration `i` takes the schema from version `i` to `i + 1` (public so tests can build
 /// an older database exactly as an older build would have).
@@ -171,6 +185,60 @@ ALTER TABLE scans ADD COLUMN proc_start INTEGER;
 ALTER TABLE scans ADD COLUMN policy TEXT;
 ALTER TABLE scans ADD COLUMN incomplete_by_reason TEXT;
 ALTER TABLE scans ADD COLUMN not_unpacked_by_format TEXT;
+"#,
+    // v5: files with a strong finding of the PHP analysis and no rule match. NULL = not known: the
+    // record is older, or the analysis was off. Never 0 for an unknown number.
+    r#"
+ALTER TABLE scans ADD COLUMN files_suspicious INTEGER;
+"#,
+    // v6: EICAR test files of the scan. NULL in records written before v6: not looked for.
+    r#"
+ALTER TABLE scans ADD COLUMN files_test INTEGER;
+"#,
+    // v7: attempts to update a signature provider ([`updates`]). The lists of
+    // values are checked by the program: SQLite cannot change a CHECK.
+    r#"
+CREATE TABLE feed_updates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  started_unix INTEGER NOT NULL,
+  completed_at TEXT,
+  outcome TEXT,
+  reason TEXT,
+  mode TEXT NOT NULL,
+  databases TEXT,
+  content_sha256 TEXT,
+  snapshot TEXT,
+  generation_before TEXT,
+  generation_after TEXT,
+  rules_before INTEGER,
+  rules_after INTEGER,
+  accept_fewer INTEGER NOT NULL,
+  pid INTEGER NOT NULL,
+  boot_id TEXT NOT NULL,
+  proc_start INTEGER
+);
+CREATE INDEX feed_updates_provider ON feed_updates(provider, id);
+CREATE TRIGGER seq_feed_updates_ins AFTER INSERT ON feed_updates BEGIN UPDATE meta SET value = value + 1 WHERE key = 'state_seq'; END;
+CREATE TRIGGER seq_feed_updates_upd AFTER UPDATE ON feed_updates BEGIN UPDATE meta SET value = value + 1 WHERE key = 'state_seq'; END;
+"#,
+    // v8: files with findings that are not malware. NULL = not known (the record is older), never 0.
+    r#"
+ALTER TABLE scans ADD COLUMN files_other_findings INTEGER;
+"#,
+    // v9: findings of scans that have no report, saved while they ran (see `stream`). Not derived for
+    // older records: for them nothing was saved.
+    r#"
+CREATE TABLE detections (
+  id INTEGER PRIMARY KEY,
+  scan_id TEXT NOT NULL,
+  path BLOB NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('DETECTED','SUSPICIOUS')),
+  result TEXT NOT NULL,
+  result_sha256 BLOB NOT NULL
+);
+CREATE INDEX detections_scan ON detections(scan_id);
 "#,
 ];
 
@@ -335,14 +403,20 @@ impl std::fmt::Display for StaleReason {
 /// Liveness of the job recorded in `row`, bound to boot id, pid and process start time.
 /// Reads only kernel state (`/proc`, and `kill(pid, 0)`, which sends no signal).
 pub fn job_liveness(row: &ScanRow) -> JobLiveness {
+    process_liveness(&row.boot_id, row.pid, row.proc_start)
+}
+
+/// Whether the process recorded with this boot id, pid and start time still runs.
+pub fn process_liveness(recorded_boot: &str, pid: i64, proc_start: Option<i64>) -> JobLiveness {
     let boot = boot_id();
-    if !boot.is_empty() && !row.boot_id.is_empty() && boot != row.boot_id {
+    if !boot.is_empty() && !recorded_boot.is_empty() && boot != recorded_boot {
         return JobLiveness::Stale(StaleReason::PreviousBoot);
     }
+    let recorded = pid;
     let Some((pid, raw)) =
-        u32::try_from(row.pid).ok().and_then(|p| i32::try_from(p).ok().and_then(rustix::process::Pid::from_raw).map(|raw| (p, raw)))
+        u32::try_from(pid).ok().and_then(|p| i32::try_from(p).ok().and_then(rustix::process::Pid::from_raw).map(|raw| (p, raw)))
     else {
-        return JobLiveness::Unknown(format!("invalid process id {} recorded", row.pid));
+        return JobLiveness::Unknown(format!("invalid process id {} recorded", recorded));
     };
     match rustix::process::test_kill_process(raw) {
         Err(rustix::io::Errno::SRCH) => return JobLiveness::Stale(StaleReason::ProcessGone),
@@ -360,7 +434,7 @@ pub fn job_liveness(row: &ScanRow) -> JobLiveness {
     if st.exited() {
         return JobLiveness::Stale(StaleReason::ProcessExited);
     }
-    match row.proc_start {
+    match proc_start {
         Some(t) if u64::try_from(t).ok() == Some(st.start_ticks) => JobLiveness::Running,
         Some(_) => JobLiveness::Stale(StaleReason::PidReused),
         None => JobLiveness::Unknown(format!(
@@ -516,6 +590,14 @@ fn open_snapshot_once(path: &Path) -> (Result<(Connection, Option<Stamp>), State
 /// `true` unless `s` is the stamp of an at-rest snapshot and the file changed since.
 fn unchanged(path: &Path, s: Option<&Stamp>) -> bool {
     s.is_none_or(|s| stamp(path).as_ref() == Some(s))
+}
+
+/// A job whose process died, now recorded as `interrupted`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovered {
+    pub id: String,
+    /// Files with findings that it had saved ([`Db::saved_findings`]).
+    pub saved: u64,
 }
 
 /// Result of the read-only integrity check (`db check`).
@@ -774,7 +856,8 @@ impl Db {
     /// Mark the jobs proven stale by [`job_liveness`] (earlier boot, process gone or exited,
     /// pid reused) as interrupted. A job whose liveness cannot be proven either way is left
     /// `running`. Returns the ids recovered.
-    pub fn recover_interrupted(&mut self) -> Result<Vec<String>, StateError> {
+    /// The findings that such a job had saved are counted in the same transaction.
+    pub fn recover_interrupted(&mut self) -> Result<Vec<Recovered>, StateError> {
         let stale: Vec<(String, StaleReason)> = self
             .running_scans()?
             .into_iter()
@@ -794,11 +877,13 @@ impl Db {
                 continue;
             }
             bump(&tx, "scans_interrupted_total", 1)?;
+            let saved = stream::settle(&tx, &id)?;
+            let detail = serde_json::json!({ "scan_id": id, "reason": why.to_string(), "files_with_saved_findings": saved });
             tx.execute(
                 "INSERT INTO audit(ts, uid, action, detail) VALUES (?1, ?2, 'scan_interrupted_recovered', ?3)",
-                params![now(), uid(), serde_json::json!({ "scan_id": id, "reason": why.to_string() }).to_string()],
+                params![now(), uid(), detail.to_string()],
             )?;
-            recovered.push(id);
+            recovered.push(Recovered { id, saved });
         }
         tx.commit()?;
         Ok(recovered)
@@ -824,9 +909,15 @@ impl Db {
         )?;
         if n == 1 {
             bump(&tx, "scans_failed_total", 1)?;
+            let saved = stream::settle(&tx, id)?;
             tx.execute(
                 "INSERT INTO audit(ts, uid, action, detail) VALUES (?1, ?2, 'scan_failed', ?3)",
-                params![now(), uid(), serde_json::json!({ "scan_id": id, "exit_code": exit_code, "reason": reason }).to_string()],
+                params![
+                    now(),
+                    uid(),
+                    serde_json::json!({ "scan_id": id, "exit_code": exit_code, "reason": reason, "files_with_saved_findings": saved })
+                        .to_string()
+                ],
             )?;
         }
         tx.commit()?;
@@ -1004,6 +1095,7 @@ impl Db {
                 st.query_map(params![cutoff, max_reports], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             for (id, rp) in rows {
                 tx.execute("DELETE FROM scans WHERE id = ?1", params![id])?;
+                stream::forget(&tx, &id)?;
                 if let Some(p) = rp {
                     removed.push(p);
                 }
@@ -1126,6 +1218,12 @@ pub struct ScanRow {
     pub files_hash_reevaluated: Option<i64>,
     pub files_incomplete: Option<i64>,
     pub files_detected: Option<i64>,
+    /// Schema v5; `None`: not known (older record, or a scan without the PHP analysis).
+    pub files_suspicious: Option<i64>,
+    /// Schema v6; `None`: not looked for (older record).
+    pub files_test: Option<i64>,
+    /// Schema v8; `None`: not known (older record). These files are not malware.
+    pub files_other_findings: Option<i64>,
     pub findings: Option<i64>,
     pub corpus_bytes: Option<i64>,
     pub bytes_read: Option<i64>,
@@ -1203,6 +1301,9 @@ impl ScanRow {
             files_hash_reevaluated: r.get("files_hash_reevaluated")?,
             files_incomplete: r.get("files_incomplete")?,
             files_detected: r.get("files_detected")?,
+            files_suspicious: opt_col(r, "files_suspicious")?,
+            files_test: opt_col(r, "files_test")?,
+            files_other_findings: opt_col(r, "files_other_findings")?,
             findings: r.get("findings")?,
             corpus_bytes: r.get("corpus_bytes")?,
             bytes_read: r.get("bytes_read")?,

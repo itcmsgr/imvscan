@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-detections:0.6",
+  "$id": "urn:imvscan:schema:report-detections:0.7",
   "title": "imvscan report detections --json output",
   "description": "JSON written to stdout by `imvscan report detections --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "type": "object",
   "properties": {
     "scan_id": {
@@ -21,6 +21,47 @@
     "files_detected": {
       "type": "integer",
       "minimum": 0
+    },
+    "files_suspicious": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "files_test": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "test_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "test_file": {
+            "$ref": "#/$defs/test_file"
+          }
+        },
+        "required": [
+          "path",
+          "test_file"
+        ],
+        "additionalProperties": false
+      }
     },
     "detections_by_provider": {
       "type": "object",
@@ -89,6 +130,18 @@
             "items": {
               "$ref": "#/$defs/finding"
             }
+          },
+          "other_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          },
+          "suspicious": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/suspicion"
+            }
           }
         },
         "required": [
@@ -98,7 +151,207 @@
           "owner",
           "modified_at",
           "coverage",
-          "findings"
+          "findings",
+          "other_findings",
+          "suspicious"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "suspicious_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/sha256"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/owner"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "$ref": "#/$defs/coverage"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          },
+          "other_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          },
+          "suspicious": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/suspicion"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "size",
+          "owner",
+          "modified_at",
+          "coverage",
+          "findings",
+          "other_findings",
+          "suspicious"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "saved_findings": {
+      "type": "object",
+      "properties": {
+        "scan_status": {
+          "type": "string"
+        },
+        "damaged": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "scan_status",
+        "damaged"
+      ],
+      "additionalProperties": false
+    },
+    "files_other_findings": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "other_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/sha256"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/owner"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "$ref": "#/$defs/coverage"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          },
+          "other_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/finding"
+            }
+          },
+          "suspicious": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/suspicion"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "size",
+          "owner",
+          "modified_at",
+          "coverage",
+          "findings",
+          "other_findings",
+          "suspicious"
         ],
         "additionalProperties": false
       }
@@ -110,9 +363,15 @@
     "verdict",
     "file_coverage",
     "files_detected",
+    "files_suspicious",
+    "files_test",
+    "test_files",
     "detections_by_provider",
     "detection_groups",
-    "files"
+    "files",
+    "suspicious_files",
+    "files_other_findings",
+    "other_files"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -237,6 +496,15 @@
             "normalized_text",
             "normalized_html"
           ]
+        },
+        "class": {
+          "type": "string",
+          "enum": [
+            "pua",
+            "vulnerability",
+            "pua_or_vulnerability",
+            "spam"
+          ]
         }
       },
       "required": [
@@ -282,11 +550,70 @@
       "enum": [
         "COMPLETE_NO_MATCH",
         "DETECTED",
+        "SUSPICIOUS",
+        "TEST_FILE",
         "INCOMPLETE"
       ]
     },
     "sha256": {
       "type": "string"
+    },
+    "suspicion": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "type": "string",
+          "enum": [
+            "php_data_flow"
+          ]
+        },
+        "structure": {
+          "type": "string",
+          "enum": [
+            "request_data_reaches_execution",
+            "decoded_data_reaches_execution",
+            "remote_content_reaches_execution",
+            "zip_content_reaches_execution",
+            "encoded_path_reaches_include"
+          ]
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "structure",
+        "line",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "test_file": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "EICAR"
+        },
+        "recognised_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
     },
     "verdict_text": {
       "type": "string"

@@ -51,6 +51,48 @@ impl Storage {
     }
 }
 
+/// What an object is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Directory,
+    /// A symbolic link itself, never what it names.
+    Link,
+    /// A named pipe, a socket or a device.
+    Other,
+}
+
+/// The metadata of an object that an integrity baseline compares, from the `statx` of discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    pub kind: Kind,
+    /// Permission bits with set-id and sticky.
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub mtime: (i64, u32),
+}
+
+impl Meta {
+    pub fn from_statx(s: &Statx) -> Self {
+        use rustix::fs::FileType;
+        Meta {
+            kind: match FileType::from_raw_mode(s.stx_mode.into()) {
+                FileType::RegularFile => Kind::File,
+                FileType::Directory => Kind::Directory,
+                FileType::Symlink => Kind::Link,
+                _ => Kind::Other,
+            },
+            mode: u32::from(s.stx_mode) & 0o7777,
+            uid: s.stx_uid,
+            gid: s.stx_gid,
+            size: s.stx_size,
+            mtime: (s.stx_mtime.tv_sec, s.stx_mtime.tv_nsec),
+        }
+    }
+}
+
 impl Identity {
     pub fn from_statx(s: &Statx) -> Self {
         Identity {

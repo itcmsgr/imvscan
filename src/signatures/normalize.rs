@@ -51,7 +51,7 @@
 //! ([`unmatchable`]): it would look active and could never match.
 
 use super::body::{BodySig, Elem, Unfinished};
-use crate::platform::Stop;
+use crate::governor::Stop;
 
 /// Bytes at the start of a file that decide whether it is text.
 const SAMPLE: usize = 4096;
@@ -381,7 +381,10 @@ pub fn needs_script_view(sig: &BodySig) -> bool {
     let word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
     sig.parts.iter().flat_map(|p| p.elems.iter()).any(|e| match e {
         Elem::Seg { bytes, .. } => bytes.windows(4).enumerate().any(|(i, w)| {
-            w[0] == b'n' && w[1..].iter().all(u8::is_ascii_digit) && !(i > 0 && word(bytes.get(i - 1))) && !word(bytes.get(i + 4))
+            w[0].eq_ignore_ascii_case(&b'n')
+                && w[1..].iter().all(u8::is_ascii_digit)
+                && !(i > 0 && word(bytes.get(i - 1)))
+                && !word(bytes.get(i + 4))
         }),
         Elem::Gap { .. } => false,
     })
@@ -390,6 +393,7 @@ pub fn needs_script_view(sig: &BodySig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::governor::{CancelToken, JobBudget, StopReason};
     use crate::signatures::body::{Offset, parse_content};
 
     fn t(raw: &[u8]) -> Vec<u8> {
@@ -549,10 +553,10 @@ mod tests {
         assert_eq!(run(&mut work(&raw), &mut out), [Ok(()); 5]);
         assert_eq!(run(&mut Work { limit: 100_000, ..Work::default() }, &mut out), [Err(Unfinished::Budget); 5]);
         // A request ends the work within one block, not at the end of the file.
-        let cancel = crate::platform::CancelToken::new();
-        cancel.request(15);
-        for stop in [Stop { cancel: Some(cancel), deadline: None }, Stop { cancel: None, deadline: Some(std::time::Instant::now()) }] {
-            let mut w = Work::new(raw.len(), stop);
+        for reason in [StopReason::Caller(15), StopReason::Deadline] {
+            let job = JobBudget::manual(&Default::default(), CancelToken::new());
+            job.stop(reason);
+            let mut w = Work::new(raw.len(), Stop::of(&job));
             assert_eq!(text(&raw, &mut out, &mut w), Err(Unfinished::Stopped));
             assert!(w.used() <= 2 * BLOCK as u64, "{}", w.used());
             let before = w.used();

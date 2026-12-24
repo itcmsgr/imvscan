@@ -1,0 +1,40 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-baseline-show 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-baseline\-show \- Show one baseline and check its seal (exit 3: it does not match or there is no such baseline)
+.SH SYNOPSIS
+\fBimvscan baseline show\fR [\fB\-\-format\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> 
+.SH DESCRIPTION
+Show one baseline and check its seal (exit 3: it does not match or there is no such baseline)
+.SH OPTIONS
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR
+Output format. Without it: human on a terminal, json in a pipe or a file. Scripts should name the format
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+json
+.IP \(bu 2
+human
+.RE
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+The same as \-\-format json
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fINAME\fR>
+
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.3.0)

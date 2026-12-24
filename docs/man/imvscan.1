@@ -1,12 +1,12 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
-imvscan \- iMVScan — Intelligent Malware & Virus Scanner (prototype, read\-only, report\-only)
+imvscan \- iMVScan — Intelligent Malware & Virus Scanner (preview, read\-only, report\-only)
 .SH SYNOPSIS
 \fBimvscan\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
-iMVScan — Intelligent Malware & Virus Scanner (prototype, read\-only, report\-only)
+iMVScan — Intelligent Malware & Virus Scanner (preview, read\-only, report\-only)
 .SH OPTIONS
 .TP
 \fB\-\-root\fR \fI<DIR>\fR
@@ -34,6 +34,9 @@ Print a shell completion script (generated from the command tree)
 imvscan\-scan(1)
 Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted)
 .TP
+imvscan\-baseline(1)
+Local integrity baselines: what a directory was like at one time, to see later what changed
+.TP
 imvscan\-report(1)
 Persisted scan reports (all derived from the canonical scan report)
 .TP
@@ -41,10 +44,16 @@ imvscan\-stats(1)
 Statistics over recorded scans and cumulative counters
 .TP
 imvscan\-status(1)
-Operational summary: mode, paths, generation, last scans, database, metrics
+The installation at a glance: scanner, rules, health, last scan and next step
 .TP
 imvscan\-doctor(1)
 Check the installation and environment (exit 0: no check failed; 3: a check failed)
+.TP
+imvscan\-selftest(1)
+Test the scanner itself with harmless test files (exit 0: passed)
+.TP
+imvscan\-credits(1)
+The people and free projects whose work helped iMVScan
 .TP
 imvscan\-paths(1)
 Show resolved application paths (JSON)
@@ -70,22 +79,25 @@ Signature import diagnostics
 imvscan\-license(1)
 Licence and entitlement information
 .SH VERSION
-v0.2.0
+v0.3.0
 .SH "EXIT STATUS"
 .TP
 \fB0\fR COMPLETE_NO_MATCH
-Scan: no rule matched and no file of the scanned scope was left incomplete. Policy exclusions (other mounts, pseudo filesystems, symlinks below a root, non\-regular files), containers whose members were not unpacked and received rules that were not executed (unsupported or invalid) do not change this code; they are counted in the report (`scope_coverage`, `detection_coverage`, `rule_coverage`) and named on its result line. Any other command: success.
+Scan: no malware rule matched, the PHP analysis has no strong finding and no file of the scanned scope was left incomplete. Other findings (rules for possibly unwanted programs, vulnerable versions or spam) do not change any exit code: read `counts.other_findings` and look at these files. Policy exclusions (other mounts, pseudo filesystems, symlinks below a root, non\-regular files), containers whose members were not unpacked and received rules that were not executed (unsupported or invalid) do not change this code; they are counted in the report (`scope_coverage`, `detection_coverage`, `rule_coverage`) and named on its result line. Any other command: success.
 .TP
-\fB1\fR DETECTED
-Scan: at least one rule matched. Takes precedence over 2 and 4: detections are reported even when coverage is incomplete or when the result could not be persisted (the persistence failure is then reported separately on stderr as `OPERATIONAL FAILURE`).
+\fB1\fR DETECTED, SUSPICIOUS or TEST_FILE
+Scan: there are files to review. `DETECTED`: at least one malware rule matched. `SUSPICIOUS`: no malware rule matched, but the PHP analysis has a strong finding: request data, decoded data or remote content is run as code, or the code that runs is hidden in a ZIP archive or behind an encoded path. `TEST_FILE`: only the EICAR test file was found. It is harmless and ends with 1 so that it tests the whole alarm chain, for example cron, mail and monitoring. The field `result` of the report says which. Takes precedence over 2 and 4: these files are reported even when coverage is incomplete, when the scan was interrupted or when the result could not be persisted (the persistence failure is then reported separately on stderr as `OPERATIONAL FAILURE`). Changed in 0.3.0: before, 1 meant only that a rule matched. A script that acts on detections alone must read `counts.files_detected`; `\-\-no\-php\-analysis` switches the analysis off.
 .TP
 \fB2\fR INCOMPLETE
-Scan: no rule matched but at least one file was not fully scanned (unreadable, vanished or changed, size limit, work budget; a container that was not unpacked does not count), or the scan was interrupted (SIGINT/SIGTERM) before it reached every file; this is NOT a clean result. The reasons are counted per reason in `counts.incomplete_by_reason`; for routine, stable reasons monitor the per\-reason change (`report health`, `imvscan_last_scan_incomplete_increase`) rather than this code alone. With `\-\-duplicates` also when the duplicate analysis is incomplete (`duplicates.complete` is false). Duplicates themselves never change the exit code. Also `rules coverage` when the rule accounting does not reconcile.
+Scan: no malware rule matched and nothing is suspicious, but at least one file was not fully scanned (unreadable, vanished or changed, one of several given paths does not exist, size limit, work budget, PHP code that was not analysed to its end; a container that was not unpacked does not count), or the scan was interrupted (SIGINT/SIGTERM) or reached its time limit (`\-\-max\-duration`) before it reached every file; this is NOT a clean result. The reasons are counted per reason in `counts.incomplete_by_reason`; for routine, stable reasons monitor the per\-reason change (`report health`, `imvscan_last_scan_incomplete_increase`) rather than this code alone. With `\-\-duplicates` also when the duplicate analysis is incomplete (`duplicates.complete` is false). Duplicates themselves never change the exit code. With `\-\-baseline` also when an object could not be compared (`baseline_integrity.complete` is false), for example because a mount is missing. Differences do not change the exit code without `\-\-fail\-on\-change`. Also when a provider may not be used now (expired, revoked, or not authorized) and its rules are in the active generation, or it is a commercial provider that is switched on: the scan runs with all other rules and names the provider (`signatures.not_used`). Results are regular again when its record is valid, or when it is switched off (`enabled = false`) and `imvscan signatures compile` has run. A licence that ends soon and old rules are warnings and do not change the exit code. Also a scan that did not start because another scan is running (`limits.coordination` is `exclusive`): stderr says `DEFERRED` with the reason, there is no report and no scan record. The same when the disk has no room for the report and the record of the scan (reason `disk`), and for `feeds import` and `baseline create` below `limits.disk_defer_percent`. Also `selftest` when a signal interrupted it. Also `rules coverage` when the rule accounting does not reconcile.
 .TP
 \fB3\fR CONFIG
-Configuration, argument or prerequisite error (e.g. the state database has a newer schema than this build, a schema migration was refused because a scan job is still running, there is no active signature generation, the rule set has no executable rule, or a scan root is on a pseudo filesystem such as proc or sysfs); no scan result was produced and nothing was changed. Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed), `metrics validate` (errors).
+Configuration, argument or prerequisite error (e.g. the state database has a newer schema than this build, a schema migration was refused because a scan job is still running, there is no active signature generation, a compile or an import does not fit on the disk, another process was still preparing the rules after two minutes, the rule set has no executable rule, no rule of the active generation may be used now, a generation to activate or to roll back to contains rules of a provider that may not be used now, none of the given scan paths exists, a baseline does not exist or its seal does not match, the name of a new baseline is in use, or a scan root is on a pseudo filesystem such as proc or sysfs); no scan result was produced and nothing was changed. Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed; before the first scan, `report health` also when the rules are not prepared yet), `metrics validate` (errors), `selftest` (no temporary directory, or the installed rules cannot be used).
 .TP
 \fB4\fR INTERNAL
-Internal or operational I/O failure (a defect, or e.g. the state database or report could not be written, or a schema migration failed and was rolled back: not enough free space, backup or validation failure; the message names the kept backup). Nothing is recorded as complete; the failure is reported on stderr as `OPERATIONAL FAILURE` or `INTERNAL FAILURE`. Also `help \-\-json` when a command has no status declaration.
+Internal or operational I/O failure (a defect, or e.g. the state database or report could not be written, or a schema migration failed and was rolled back: not enough free space, backup or validation failure; the message names the kept backup). Nothing is recorded as complete; the failure is reported on stderr as `OPERATIONAL FAILURE` or `INTERNAL FAILURE`. Also `selftest` when a step of the scanner failed, and `help \-\-json` when a command has no status declaration.
+.TP
+\fB5\fR CHANGED
+Only `scan \-\-baseline NAME \-\-fail\-on\-change`: the scan would end with 0, but an object is new, missing or different from the baseline. It is no detection; `result` in the report stays `COMPLETE_NO_MATCH`. The codes 1, 2, 3 and 4 have precedence.
 .SH "SEE ALSO"
-\fBimvscan\-version\fR(1), \fBimvscan\-help\fR(1), \fBimvscan\-completion\fR(1), \fBimvscan\-scan\fR(1), \fBimvscan\-report\fR(1), \fBimvscan\-stats\fR(1), \fBimvscan\-status\fR(1), \fBimvscan\-doctor\fR(1), \fBimvscan\-paths\fR(1), \fBimvscan\-config\fR(1), \fBimvscan\-db\fR(1), \fBimvscan\-metrics\fR(1), \fBimvscan\-feeds\fR(1), \fBimvscan\-signatures\fR(1), \fBimvscan\-rules\fR(1), \fBimvscan\-license\fR(1)
+\fBimvscan\-version\fR(1), \fBimvscan\-help\fR(1), \fBimvscan\-completion\fR(1), \fBimvscan\-scan\fR(1), \fBimvscan\-baseline\fR(1), \fBimvscan\-report\fR(1), \fBimvscan\-stats\fR(1), \fBimvscan\-status\fR(1), \fBimvscan\-doctor\fR(1), \fBimvscan\-selftest\fR(1), \fBimvscan\-credits\fR(1), \fBimvscan\-paths\fR(1), \fBimvscan\-config\fR(1), \fBimvscan\-db\fR(1), \fBimvscan\-metrics\fR(1), \fBimvscan\-feeds\fR(1), \fBimvscan\-signatures\fR(1), \fBimvscan\-rules\fR(1), \fBimvscan\-license\fR(1)

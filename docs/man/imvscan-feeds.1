@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-feeds 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-feeds 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-feeds \- Feed registry (provider definitions, authorization, local import)
 .SH SYNOPSIS
@@ -19,8 +19,11 @@ User mode: XDG directories
 Print help
 .SH SUBCOMMANDS
 .TP
+imvscan\-feeds\-status(1)
+Show what arrived from each provider and what is in use
+.TP
 imvscan\-feeds\-list(1)
-List providers: technical compatibility and authorization status (JSON)
+List the signature providers: those in use first, then the others
 .TP
 imvscan\-feeds\-import(1)
 Import signature files placed by the administrator as an immutable snapshot (JSON)

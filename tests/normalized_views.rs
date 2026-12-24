@@ -307,20 +307,21 @@ fn cached_results_keep_the_view_and_older_ones_are_not_reused() {
     // What a binary without these views stored: a complete "no match" for both files.
     let m: imvscan::generation::GenManifest =
         serde_json::from_slice(&fs::read(r.s("var/lib/imvscan/signatures/generations/000001/manifest.json")).unwrap()).unwrap();
-    let store = |running: &str| {
+    let store = |running: &str, findings: &str| {
         let fp = imvscan::generation::fingerprints_for(&m, 8 * 1024 * 1024, running);
         let db = rusqlite::Connection::open(r.s("var/lib/imvscan/db/state.sqlite")).unwrap();
-        let sql = "UPDATE cache SET hash_fp = ?1, body_fp = ?2, yara_fp = ?3, findings = '[]'";
-        assert_eq!(db.execute(sql, [fp.hash, fp.body, fp.yara]).unwrap(), 2);
+        let sql = "UPDATE cache SET hash_fp = ?1, body_fp = ?2, yara_fp = ?3, findings = ?4";
+        assert_eq!(db.execute(sql, [&fp.hash, &fp.body, &fp.yara, findings]).unwrap(), 2);
     };
-    store(&format!("{}+rs4", env!("CARGO_PKG_VERSION")));
+    store(&format!("{}+rs4", env!("CARGO_PKG_VERSION")), "[]");
     let (_, v) = scan();
     for f in ["a.txt", "b.txt"] {
         assert!(file(&v, f).get("cache").is_none(), "{f} is scanned again: {v:#}");
     }
     assert_eq!(found(&v, "a.txt"), pairs(&[("Text", TEXT)]));
     // The same record under the running identity would be served: the identity decides.
-    store(&imvscan::generation::engine_identity());
+    let stored = serde_json::json!({ "findings": [], "php": imvscan::intel::php::Php::NoCode.stored() });
+    store(&imvscan::generation::engine_identity(), &stored.to_string());
     let (_, v) = scan();
     assert_eq!(file(&v, "b.txt")["cache"], "hit", "{v:#}");
 }
@@ -340,7 +341,7 @@ fn every_report_names_the_view() {
     let out = |a: &[&str]| r.raw(a).1;
     let (latest, page) = (out(&["report", "latest"]), out(&["report", "html"]));
     for t in [&human, &latest, &page] {
-        assert!(t.contains("1 file to review (1 rule match, 1 in normalized text or html)"), "{t}");
+        assert!(t.contains("1 file detected (1 rule match, 1 in normalized text or html)"), "{t}");
     }
     for t in [&human, &out(&["report", "detections"]), &page] {
         assert!(t.contains(" (in normalized text)"), "{t}");
@@ -387,22 +388,38 @@ fn planted_bytes_do_not_hide_a_script() {
     }
 }
 
-/// A stop or a passed deadline ends the content rules of the file being scanned: PARTIAL with a
-/// reason of its own, never clean.
+/// The time limit of the scan can pass at any check while the content rules run: the file is then
+/// PARTIAL and says that its content was not finished and why, once each, never clean.
 #[test]
 fn content_rules_stopped_midway_are_incomplete() {
+    use imvscan::config::Config;
     use imvscan::engine::{ScanOptions, scan};
+    use imvscan::governor::{Ceilings, FakeClock, GovernorHandle, JobClass, LimitPolicy, NoTelemetry, Preset};
+    use imvscan::model::Reason;
     let r = Root::new("stopped");
     r.w("tree/a.html", b"<div>marker</div>");
     for rules in ["Raw:0:*:", "Text:7:*:", "Html:3:*:"] {
         r.w("rules/a.ndb", format!("{rules}{}\n", hex(b"other")).as_bytes());
         let rs = imvscan::signatures::load_dir(&r.0.join("rules")).unwrap();
-        let mut opts = ScanOptions { deadline: Some(std::time::Instant::now()), ..Default::default() };
-        let f = &scan(&[r.0.join("tree")], &rs, &opts)[0];
-        assert!(f.is_incomplete(), "{f:?}");
-        assert_eq!(f.reasons, [imvscan::model::Reason::ContentIncomplete], "{rules}");
-        opts.deadline = None;
-        assert!(!scan(&[r.0.join("tree")], &rs, &opts)[0].is_incomplete());
+        let (mut cut, mut whole) = (0, 0);
+        for readings in 1..80 {
+            let clock = FakeClock::new();
+            clock.step_per_reading(std::time::Duration::from_nanos(1_000_000_000 / readings));
+            let mut cfg = Config::default();
+            cfg.scan.workers = 1;
+            cfg.scan.max_duration_s = 1;
+            let g = GovernorHandle::with_clock(Preset::Manual, 1, Ceilings::default(), Box::new(NoTelemetry), clock.clock()).unwrap();
+            let job = g.job_budget(JobClass::Reader, LimitPolicy::from_config(&cfg), imvscan::platform::CancelToken::new());
+            for f in scan(&[r.0.join("tree")], &rs, &ScanOptions::governed(&job)) {
+                if f.is_incomplete() {
+                    assert_eq!(f.reasons, [Reason::DeadlineReached, Reason::ContentIncomplete], "{rules} {readings}");
+                    cut += 1;
+                } else {
+                    whole += 1;
+                }
+            }
+        }
+        assert!(cut > 0 && whole > 0, "{rules} {cut} {whole}");
     }
 }
 

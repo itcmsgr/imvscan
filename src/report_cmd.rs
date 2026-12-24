@@ -23,7 +23,7 @@
 // =============================================================================
 //! Report, stats, status and doctor commands.
 //!
-//! Report categories (owner P2 instruction; HLD-AMD-002 §7) and their single source:
+//! Report categories and their single source:
 //! | category     | command                    | derived from                                  |
 //! |--------------|----------------------------|-----------------------------------------------|
 //! | summary      | `report latest` / `show`   | persisted canonical report                    |
@@ -36,7 +36,7 @@
 //! | feeds        | `report feeds`             | active generation manifest + feed registry    |
 //! | health       | `report health`            | state DB, generation, metrics snapshot        |
 //!
-//! `report health` is bounded by default (DEF-NTX-02): metadata checks only, no generation
+//! `report health` is bounded by default: metadata checks only, no generation
 //! source body is read and no database integrity scan runs; `--full-verify` adds both and the
 //! output always states which verification ran.
 //! Nothing is recomputed from the filesystem; an INCOMPLETE scan is never shown as clean.
@@ -46,19 +46,25 @@
 //! (`state::job_liveness`); otherwise it is shown as stale or unverified.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use clap::Subcommand;
 use serde_json::{Value, json};
 
 use imvscan::generation;
+use imvscan::generation::eligibility::Evaluator;
+use imvscan::model::TEST_FILE_LABEL;
 use imvscan::platform::paths::Paths;
 use imvscan::reporting::{EXIT_CONFIG, FILE_COVERAGE_COMPLETE, FILE_COVERAGE_PARTIAL, FILE_COVERAGE_UNKNOWN, file_coverage};
+use imvscan::reporting::{command, scan_command};
 use imvscan::scanjob;
+use imvscan::state::early::Uncovered;
 use imvscan::state::{Db, JobLiveness, ScanRow, job_liveness};
 
 use imvscan::reporting::compare::{self, Comparison};
 use imvscan::reporting::escape::field;
 use imvscan::reporting::operator;
+use imvscan::reporting::other::{self, OtherFindings};
 
 use crate::output::{errln, outln};
 use crate::{config_error, print_json, tryc};
@@ -86,6 +92,8 @@ pub enum ReportCmd {
         scan_id: String,
     },
     /// Detections of a scan (default: latest).
+    ///
+    /// For a scan that was killed or failed, give its id: this lists the findings that it had saved while it ran.
     Detections {
         /// Scan id (default: the latest completed scan).
         scan_id: Option<String>,
@@ -110,12 +118,21 @@ pub enum ReportCmd {
     },
     /// Report of a scan as one HTML page (default: latest).
     ///
+    /// Example: sudo imvscan report html --output /root/imvscan-report.html
+    ///
+    /// The page names files of the server and what was found in them. Keep it private: do not write it into a directory
+    /// that the web server publishes. With --output only the owner and the group can read the file; a redirection with >
+    /// uses the default permissions of the shell, which often let every user read it.
+    ///
     /// The page is static and self-contained: no script and no remote resource. It holds the paths
     /// and SHA-256 of the detected files, so keep it as private as the report itself.
     Html {
         /// Scan id (default: the latest completed scan).
         scan_id: Option<String>,
-        /// Write the page to this file atomically (mode 0640) instead of stdout.
+        /// Write the page to this file (atomically, mode 0640) instead of stdout.
+        ///
+        /// An existing file is replaced and gets no more permissions than it had. A symbolic link or a device is
+        /// refused (exit code 3).
         #[arg(long, value_name = "FILE")]
         output: Option<std::path::PathBuf>,
     },
@@ -163,8 +180,9 @@ pub enum ReportCmd {
 
 fn open_db(p: &Paths) -> Result<Db, String> {
     let f = p.db_file();
-    if !f.exists() {
-        return Err(format!("no state database at {} (no stateful scan has run in this mode)", f.display()));
+    // A directory that this user may not enter does not mean that no scan has run.
+    if !f.try_exists().map_err(|e| format!("cannot read the state database {}: {e}", f.display()))? {
+        return Err(format!("There is no scan yet. Next: {}", "imvscan scan DIRECTORY"));
     }
     Db::open_read(&f).map_err(|e| e.to_string())
 }
@@ -185,8 +203,22 @@ fn shown_status(row: &ScanRow) -> &str {
 fn row_for(db: &Db, id: Option<&str>) -> Result<ScanRow, String> {
     match id {
         Some(i) => db.scan(i).map_err(|e| e.to_string())?.ok_or_else(|| format!("unknown scan id '{i}'")),
-        None => db.last_scan(true).map_err(|e| e.to_string())?.ok_or_else(|| "no completed scan recorded".to_string()),
+        None => db
+            .last_scan(true)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("There is no completed scan yet. Next: {}", "imvscan scan DIRECTORY")),
     }
+}
+
+/// What scans that ended early found, for a reader who sees the latest completed scan. Empty if there is nothing to say.
+fn early_alerts(db: &Db) -> Vec<Vec<String>> {
+    db.uncovered_findings().unwrap_or_default().iter().map(Uncovered::lines).collect()
+}
+
+/// Lines that belong together, below each other.
+fn block(label: &str, lines: &[String]) -> String {
+    let gap = format!("\n{}", " ".repeat(label.chars().count()));
+    label.to_string() + &lines.iter().map(|l| field(l).to_string()).collect::<Vec<_>>().join(&gap)
 }
 
 /// Largest persisted report read back into memory.
@@ -209,30 +241,138 @@ fn load_report(p: &Paths, row: &ScanRow) -> Result<Value, String> {
     Ok(v)
 }
 
+/// The findings that a scan without a report saved while it ran, in the form of a report, with one line that says
+/// what they are. None if it saved nothing.
+fn saved_report(db: &Db, row: &ScanRow) -> Result<Option<(Value, String)>, String> {
+    let s = db.saved_findings(&row.id).map_err(|e| e.to_string())?;
+    if s.files.is_empty() && s.damaged == 0 {
+        return Ok(None);
+    }
+    let mut v = json!({ "scan_id": row.id, "files": s.files });
+    let (detected, suspicious) = (operator::detected(&v).count(), operator::suspicious(&v).count());
+    let mut providers = std::collections::BTreeMap::<String, u64>::new();
+    for f in operator::detected(&v).flat_map(|f| f["findings"].as_array().into_iter().flatten()) {
+        *providers.entry(f["provider"].as_str().unwrap_or("unknown").to_string()).or_default() += 1;
+    }
+    v["result"] = json!(match (detected, suspicious) {
+        (0, 0) => "INCOMPLETE",
+        (0, _) => "SUSPICIOUS",
+        _ => "DETECTED",
+    });
+    v["counts"] = json!({ "files_detected": detected, "files_suspicious": suspicious, "detections_by_provider": providers });
+    v["saved_findings"] = json!({ "scan_status": shown_status(row), "damaged": s.damaged });
+    let mut note = format!(
+        "Scan {} has no report (status: {}), and not every file was checked. This is what it had saved while it ran; \
+         files that have only other findings are not saved.",
+        row.id,
+        shown_status(row)
+    );
+    if s.damaged > 0 {
+        note += &format!(" {} saved result(s) are damaged and not shown.", s.damaged);
+    }
+    Ok(Some((v, note)))
+}
+
+/// What a scan record alone can say about it.
+const MISSING_ANALYSIS: &str = "the duplicate analysis is incomplete or rules of a provider were not used";
+
 /// Verdict wording. The file coverage is a separate dimension and is always named with it:
-/// incomplete coverage is never presented as clean, and a detection never hides it.
-fn verdict(result: &str, coverage: &str, incomplete: Option<u64>) -> String {
+/// incomplete coverage never looks like a finished check, and a detection never hides it. No verdict
+/// says that a system is clean: "no match" is all that a scan can tell. `missing`: the part of the
+/// analysis that is missing although every file was read, if the caller knows it.
+/// `other`: files with other findings; None: not known (an older record), so the text does not say that no
+/// rule matched at all.
+fn verdict(
+    result: &str,
+    coverage: &str,
+    incomplete: Option<u64>,
+    suspicious: Option<u64>,
+    other: Option<u64>,
+    missing: Option<&str>,
+) -> String {
+    let other_files = OtherFindings { files: other.unwrap_or(0), ..Default::default() }.files_text();
+    let none = match other {
+        None => "no malware rule matched".to_string(),
+        Some(0) => "no rule matched".to_string(),
+        Some(_) => format!("no malware match, {other_files}, please review"),
+    };
     let files = match (coverage, incomplete) {
         (FILE_COVERAGE_COMPLETE, _) => "no file incomplete".to_string(),
         (FILE_COVERAGE_PARTIAL, Some(n)) if n > 0 => format!("coverage PARTIAL: {n} file(s) incomplete"),
         (FILE_COVERAGE_PARTIAL, _) => "coverage PARTIAL: interrupted before every file was reached".to_string(),
         _ => "coverage UNKNOWN: not recorded".to_string(),
     };
-    match result {
-        "DETECTED" => format!("DETECTED — at least one rule matched; {files}"),
-        // With every file scanned, only a requested duplicate analysis leaves a result incomplete.
-        "INCOMPLETE" if coverage == FILE_COVERAGE_COMPLETE => {
-            "INCOMPLETE — every file was scanned and no rule matched, but the duplicate analysis is incomplete".to_string()
+    let text = match result {
+        "DETECTED" => {
+            let mut more = suspicious.filter(|n| *n > 0).map(|n| format!("; {n} more file(s) suspicious")).unwrap_or_default();
+            if other.is_some_and(|n| n > 0) {
+                more += &format!("; {other_files}");
+            }
+            format!("DETECTED — at least one rule matched; {files}{more}")
         }
-        "INCOMPLETE" => "INCOMPLETE — some files were not fully scanned; this is NOT a clean result".to_string(),
-        "COMPLETE_NO_MATCH" if coverage == FILE_COVERAGE_COMPLETE => format!("CLEAN — no rule matched, {files}"),
-        "COMPLETE_NO_MATCH" => format!("NOT PROVEN CLEAN — no rule matched; {files}"),
-        _ => "UNKNOWN".to_string(),
-    }
+        "SUSPICIOUS" => format!("SUSPICIOUS — {none}; the PHP analysis found code to review; {files}"),
+        "TEST_FILE" => {
+            format!("{TEST_FILE_LABEL} — the harmless test file was found, {}; {files}", other::beside_a_test_file(other))
+        }
+        // With every file scanned, a part of the analysis is missing; the report says which.
+        "INCOMPLETE" if coverage == FILE_COVERAGE_COMPLETE => {
+            format!("INCOMPLETE — {none}; every file was scanned, but {}", missing.unwrap_or(MISSING_ANALYSIS))
+        }
+        "INCOMPLETE" if other.is_some_and(|n| n > 0) => {
+            format!("INCOMPLETE — {none}; some files were not fully scanned; this does not mean that the files are harmless")
+        }
+        "INCOMPLETE" => "INCOMPLETE — some files were not fully scanned; this does not mean that the files are harmless".to_string(),
+        "COMPLETE_NO_MATCH" if coverage == FILE_COVERAGE_COMPLETE => format!("NO MATCH — {none}, {files}"),
+        "COMPLETE_NO_MATCH" => format!("NO MATCH, NOT PROVEN COMPLETE — {none}; {files}"),
+        _ => return "UNKNOWN".to_string(),
+    };
+    let text = if suspicious.is_none() { text + "; suspicious files not known (no PHP analysis)" } else { text };
+    if other.is_none() { text + "; other findings not known (older record)" } else { text }
 }
 
-fn row_verdict(r: &ScanRow) -> String {
-    verdict(r.result.as_deref().unwrap_or(""), r.file_coverage(), r.files_incomplete.map(i64::unsigned_abs))
+/// The missing part of the analysis of a completed scan, from its report if there still is one.
+fn missing_analysis(p: &Paths, row: &ScanRow) -> String {
+    /// Only what is needed: `status` must stay small.
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Part {
+        complete: Option<bool>,
+        not_used: Vec<Value>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Parts {
+        scan_id: String,
+        signatures: Part,
+        baseline_integrity: Option<Part>,
+        duplicates: Option<Part>,
+    }
+    let read = || {
+        let path = Path::new(row.report_path.as_deref()?);
+        let inside = path.parent() == Some(p.reports.as_path());
+        let bytes = inside.then(|| imvscan::platform::read_regular(path, true, imvscan::state::early::READ_MAX).ok())??;
+        let r = serde_json::from_slice::<Parts>(&bytes).ok().filter(|r| r.scan_id == row.id)?;
+        let complete = |x: Option<Part>| json!({ "complete": x.and_then(|x| x.complete) });
+        Some(json!({
+            "signatures": { "not_used": r.signatures.not_used },
+            "baseline_integrity": complete(r.baseline_integrity),
+            "duplicates": complete(r.duplicates),
+        }))
+    };
+    read().map_or(MISSING_ANALYSIS.to_string(), |v| operator::missing_analysis(&v))
+}
+
+fn row_verdict(p: &Paths, r: &ScanRow) -> String {
+    // The report says which part is missing; without one, both causes are named.
+    let missing = (r.result.as_deref() == Some("INCOMPLETE") && r.files_incomplete == Some(0)).then(|| missing_analysis(p, r));
+    let n = |v: Option<i64>| v.map(i64::unsigned_abs);
+    verdict(
+        r.result.as_deref().unwrap_or(""),
+        r.file_coverage(),
+        n(r.files_incomplete),
+        n(r.files_suspicious),
+        n(r.files_other_findings),
+        missing.as_deref(),
+    )
 }
 
 /// File coverage of a persisted report, whatever its result is.
@@ -246,7 +386,12 @@ fn report_coverage(v: &Value) -> &'static str {
 
 /// Verdict of a persisted report with its file coverage and the received rules not executed.
 fn report_verdict(v: &Value) -> String {
-    let mut s = verdict(v["result"].as_str().unwrap_or(""), report_coverage(v), v["counts"]["files_incomplete"].as_u64());
+    let c = &v["counts"];
+    let (incomplete, suspicious) = (c["files_incomplete"].as_u64(), c["files_suspicious"].as_u64());
+    let missing = operator::missing_analysis(v);
+    // An older report counts every match as a detection.
+    let other = OtherFindings::from_report(v).map_or(0, |o| o.files);
+    let mut s = verdict(v["result"].as_str().unwrap_or(""), report_coverage(v), incomplete, suspicious, Some(other), Some(&missing));
     let n = |k: &str| v["rule_coverage"][k].as_u64();
     if let (Some(all), Some(active), Some(suppressed)) = (n("rules_received"), n("rules_active"), n("rules_suppressed")) {
         let not = all.saturating_sub(active + suppressed);
@@ -284,6 +429,18 @@ fn summary(v: &Value) -> Value {
     })
 }
 
+/// The reasons of a file entry as words: `size limit, php analysis incomplete: input`.
+fn reasons_text(v: &Value) -> String {
+    let one = |r: &Value| match r {
+        Value::String(s) => s.replace('_', " "),
+        Value::Object(m) => {
+            m.iter().map(|(k, v)| format!("{}: {}", k.replace('_', " "), v.as_str().unwrap_or("see the JSON report"))).collect()
+        }
+        _ => String::new(),
+    };
+    v.as_array().into_iter().flatten().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// Human marker for a path that was not valid UTF-8 (shown lossy; `\u{fffd}` marks the bytes).
 fn lossy_note(f: &Value) -> &'static str {
     if f["path_lossy"] == true { "  (path not valid UTF-8; \\u{fffd} marks undecodable bytes)" } else { "" }
@@ -306,12 +463,14 @@ fn print_summary(s: &Value) {
     );
     let c = &s["counts"];
     outln!(
-        "Files      : discovered {}  scanned {}  incomplete {}  error {}  detected {}  cache reused {}",
+        "Files      : discovered {}  scanned {}  incomplete {}  error {}  detected {}  suspicious {}  test files {}  cache reused {}",
         c["files_discovered"],
         c["files_scanned"],
         c["files_incomplete"],
         c["files_error"],
         c["files_detected"],
+        c["files_suspicious"].as_u64().map_or("unknown".to_string(), |n| n.to_string()),
+        c["files_test"].as_u64().map_or("not recorded".to_string(), |n| n.to_string()),
         c["files_cache_hit"]
     );
     outln!("Result     : {}  (exit {})", s["verdict"].as_str().unwrap_or(""), s["exit_code"]);
@@ -324,6 +483,42 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
         _ => {}
     }
     let db = tryc!(open_db(p));
+    // Without an id these show the latest completed scan. It must not hide what a scan that ended early found.
+    let early = match cmd {
+        ReportCmd::List { .. } | ReportCmd::Show { .. } | ReportCmd::Feeds { .. } | ReportCmd::Health { .. } => Vec::new(),
+        ReportCmd::Latest { .. } => early_alerts(&db),
+        ReportCmd::Detections { scan_id, .. }
+        | ReportCmd::Compare { scan_id, .. }
+        | ReportCmd::Html { scan_id, .. }
+        | ReportCmd::Coverage { scan_id, .. }
+        | ReportCmd::Performance { scan_id, .. } => {
+            if scan_id.is_none() {
+                early_alerts(&db)
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    let text = matches!(
+        cmd,
+        ReportCmd::Latest { json: false }
+            | ReportCmd::Detections { json: false, .. }
+            | ReportCmd::Compare { json: false, .. }
+            | ReportCmd::Coverage { json: false, .. }
+            | ReportCmd::Performance { json: false, .. }
+    );
+    for a in &early {
+        if text {
+            outln!("{}", block("ALERT: ", a));
+        } else {
+            for (i, l) in a.iter().enumerate() {
+                errln!("{}{l}", if i == 0 { "imvscan: ALERT: " } else { "                " });
+            }
+        }
+    }
+    if text && !early.is_empty() {
+        outln!("\nThe latest completed scan:\n");
+    }
     match cmd {
         ReportCmd::List { limit, json } => {
             let rows = tryc!(db.scans_since(0).map_err(|e| e.to_string()));
@@ -331,28 +526,34 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
             if *json {
                 print_json(&json!({ "scans": rows }));
             } else {
-                outln!(
-                    "{:<32} {:<20} {:<12} {:<18} {:>8} {:>8} {:>8}",
-                    "SCAN",
-                    "STARTED",
-                    "STATUS",
-                    "RESULT",
-                    "FILES",
-                    "DETECT",
-                    "INCOMPL"
-                );
+                if rows.is_empty() {
+                    outln!("There is no scan yet. Next: {}", "imvscan scan DIRECTORY");
+                    return 0;
+                }
+                outln!("{:<26} {:<16} {:<18} {:>7} {:>8}", "SCAN", "STARTED (UTC)", "RESULT", "FILES", "REVIEW");
                 for r in rows {
+                    let word = imvscan::reporting::result_word(r.result.as_deref().unwrap_or("-"));
+                    let result = match shown_status(r) {
+                        "complete" => word.to_string(),
+                        // Not every file was reached, whatever it found.
+                        "interrupted" => format!("{word}, stopped"),
+                        "running_unverified" => "running?".into(),
+                        other => other.to_string(),
+                    };
+                    // Not known is no 0.
+                    let review = match (r.files_detected, r.files_suspicious) {
+                        (Some(d), s) => (d + s.unwrap_or(0)).to_string(),
+                        _ => "-".into(),
+                    };
                     outln!(
-                        "{:<32} {:<20} {:<12} {:<18} {:>8} {:>8} {:>8}",
+                        "{:<26} {:<16} {:<18} {:>7} {review:>8}",
                         field(&r.id),
-                        field(r.started_at.get(..19).unwrap_or(&r.started_at)),
-                        field(shown_status(r)),
-                        field(r.result.as_deref().unwrap_or("-")),
+                        field(&r.started_at.get(..16).unwrap_or(&r.started_at).replace('T', " ")),
+                        field(&result),
                         r.files_discovered.map(|v| v.to_string()).unwrap_or("-".into()),
-                        r.files_detected.map(|v| v.to_string()).unwrap_or("-".into()),
-                        r.files_incomplete.map(|v| v.to_string()).unwrap_or("-".into()),
                     );
                 }
+                outln!("\nREVIEW: detected and suspicious files. Show them: {}", "imvscan report detections SCAN");
             }
             0
         }
@@ -377,39 +578,83 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
                 print_json(&s)
             } else {
                 let o = operator::overview(&operator::Facts::from_report(&v));
-                let mut text = operator::summary_text(&operator::Head::from_report(&v), &o, Some(&compared.line()));
-                text.push('\n');
-                text += &operator::groups_text(&operator::groups_of_report(&v));
-                text += "DETAILS";
-                outln!("{text}");
-                print_summary(&s)
+                let line = compared.line();
+                let add = operator::Added { compared: Some(&line), saved: None };
+                outln!("DETAILS");
+                print_summary(&s);
+                let groups = operator::groups_text(&operator::groups_of_report(&v));
+                outln!("\n{groups}{}", operator::summary_text(&operator::Head::from_report(&v), &o, &add).trim_end());
             }
             0
         }
         ReportCmd::Detections { scan_id, limit, json } => {
             let row = tryc!(row_for(&db, scan_id.as_deref()));
-            let v = tryc!(load_report(p, &row));
-            let det: Vec<Value> = v["files"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter(|f| f["findings"].as_array().is_some_and(|x| !x.is_empty()))
-                        .map(|f| json!({ "path": f["path"], "sha256": f["sha256"], "size": f["size"], "owner": f["owner"], "modified_at": f["modified_at"], "coverage": f["coverage"], "findings": f["findings"] }))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let out = json!({ "scan_id": v["scan_id"], "result": v["result"], "verdict": report_verdict(&v), "file_coverage": report_coverage(&v),
-                              "files_detected": v["counts"]["files_detected"], "detections_by_provider": v["counts"]["detections_by_provider"],
-                              "detection_groups": operator::groups_of_report(&v), "files": det });
+            let saved = if row.report_path.is_none() { tryc!(saved_report(&db, &row)) } else { None };
+            let (v, note) = match saved {
+                Some((v, note)) => (v, Some(note)),
+                None => (tryc!(load_report(p, &row)), None),
+            };
+            let (coverage, said) = match note {
+                None => (report_coverage(&v), report_verdict(&v)),
+                Some(_) => {
+                    let result = v["result"].as_str().unwrap_or("");
+                    (
+                        FILE_COVERAGE_PARTIAL,
+                        verdict(result, FILE_COVERAGE_PARTIAL, None, v["counts"]["files_suspicious"].as_u64(), None, None),
+                    )
+                }
+            };
+            let entry = |f: &Value| {
+                let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
+                json!({ "path": f["path"], "sha256": f["sha256"], "size": f["size"], "owner": f["owner"], "modified_at": f["modified_at"],
+                        "coverage": f["coverage"], "findings": list("findings"), "other_findings": list("other_findings"),
+                        "suspicious": list("suspicious") })
+            };
+            let det: Vec<Value> = operator::detected(&v).map(entry).collect();
+            let sus: Vec<Value> = operator::suspicious(&v).map(entry).collect();
+            let other: Vec<Value> = imvscan::reporting::other::entries(&v).map(entry).collect();
+            let mut out = json!({ "scan_id": v["scan_id"], "result": v["result"], "verdict": said, "file_coverage": coverage,
+                              "files_other_findings": v["counts"]["other_findings"]["files"], "other_files": other,
+                              "files_detected": v["counts"]["files_detected"], "files_suspicious": v["counts"]["files_suspicious"], "detections_by_provider": v["counts"]["detections_by_provider"],
+                              "detection_groups": operator::groups_of_report(&v), "files": det, "suspicious_files": sus, "files_test": v["counts"]["files_test"],
+                              "test_files": operator::test_files(&v).map(|f| json!({ "path": f["path"], "test_file": f["test_file"] })).collect::<Vec<_>>() });
+            if note.is_some() {
+                out["saved_findings"] = v["saved_findings"].clone();
+            }
             if *json {
                 print_json(&out);
             } else {
+                if let Some(n) = note {
+                    outln!("{n}\n");
+                }
                 // The report's own file entries (they carry path_lossy for the human marker).
                 let mut text = operator::groups_text(&operator::groups_of_report(&v));
                 let rest = "use --limit 0 to show all, or --json";
-                text += &operator::files_text(operator::detected(&v), det.len() as u64, *limit, rest);
+                text += &operator::files_text(operator::detected(&v), "detected", det.len() as u64, *limit, rest);
+                if !sus.is_empty() {
+                    if !det.is_empty() {
+                        text.push('\n');
+                    }
+                    text += &operator::files_text(operator::suspicious(&v), "suspicious", sus.len() as u64, *limit, rest);
+                }
+                if !other.is_empty() {
+                    if !det.is_empty() || !sus.is_empty() {
+                        text.push('\n');
+                    }
+                    text += &operator::other_text(imvscan::reporting::other::entries(&v), other.len() as u64, *limit, rest);
+                }
+                let tests = operator::test_files_text(operator::test_files(&v), v["counts"]["files_test"].as_u64().unwrap_or(0));
+                if !text.is_empty() && !tests.is_empty() && !text.ends_with("\n\n") {
+                    text.push('\n');
+                }
+                text += tests.trim_start_matches('\n');
+                let gap = if text.is_empty() { "" } else { "\n" };
                 crate::output::text(&text);
-                outln!("{} file(s) detected — {}", det.len(), out["verdict"].as_str().unwrap_or(""));
+                let files = |n: u64| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                let suspicious = v["counts"]["files_suspicious"].as_u64().map_or("not known".to_string(), files);
+                outln!("{gap}Detected   : {}", files(det.len() as u64));
+                outln!("Suspicious : {suspicious}");
+                outln!("Result     : {}", out["verdict"].as_str().unwrap_or(""));
             }
             0
         }
@@ -428,14 +673,19 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
             0
         }
         ReportCmd::Html { scan_id, output } => {
+            if let Some(o) = output {
+                tryc!(crate::check_report_file(o));
+            }
             let row = tryc!(row_for(&db, scan_id.as_deref()));
             let v = tryc!(load_report(p, &row));
-            let page = imvscan::reporting::html::page(&v, &tryc!(comparison(p, &db, &row, &v)));
+            let page = imvscan::reporting::html::page(&v, &tryc!(comparison(p, &db, &row, &v)), &early);
             match output {
                 Some(o) => {
                     if let Err(e) = crate::write_report_file(o, &page) {
                         return crate::operational_failure(e);
                     }
+                    let word = imvscan::reporting::result_word(v["result"].as_str().unwrap_or("unknown"));
+                    crate::output::told(&format!("Report written to {} (result of the scan: {word})", o.display()));
                 }
                 None => crate::output::raw(&page),
             }
@@ -464,15 +714,13 @@ pub fn run(p: &Paths, cmd: &ReportCmd) -> i32 {
             if *json {
                 print_json(&out);
             } else {
-                outln!("Coverage   : by coverage {}  by reason {}", c["by_coverage"], c["by_reason"]);
+                let h = operator::Head::from_report(&v);
+                outln!("Files      : {}", h.files_text());
+                for n in operator::overview(&operator::Facts::from_report(&v)).not_checked.iter().filter(|n| n.kind == "incomplete") {
+                    outln!("Not checked: {}", field(&n.text));
+                }
                 for f in v["files"].as_array().into_iter().flatten().filter(|f| f["coverage"] != "COMPLETE") {
-                    outln!(
-                        "{:<10} {}  {}{}",
-                        field(f["coverage"].as_str().unwrap_or("")),
-                        field(f["path"].as_str().unwrap_or("")),
-                        f["reasons"],
-                        lossy_note(f)
-                    );
+                    outln!("  {}  ({}){}", field(f["path"].as_str().unwrap_or("")), field(&reasons_text(&f["reasons"])), lossy_note(f));
                 }
                 outln!("Result     : {}", out["verdict"].as_str().unwrap_or(""));
             }
@@ -535,11 +783,11 @@ fn other_version(m: &generation::GenManifest) -> Option<String> {
 fn feeds(p: &Paths, json_out: bool) -> i32 {
     let cur = tryc!(generation::current(p));
     let Some(id) = cur else {
-        return config_error("no active signature generation");
+        return config_error(generation::NONE_ACTIVE);
     };
     let m = tryc!(generation::read_manifest(p, &id));
-    let reg = imvscan::feeds::Registry::load(p).ok();
-    let providers = reg.map(|r| r.status(p, &imvscan::state::now()[..10]));
+    let now = Evaluator::new(p);
+    let e = now.check(&m);
     let out = json!({
         "generation": id, "created_at": m.created_at, "engine_version": m.engine_version,
         "program_version": env!("CARGO_PKG_VERSION"), "compiled_by_this_version": m.by_this_program(),
@@ -547,7 +795,7 @@ fn feeds(p: &Paths, json_out: bool) -> i32 {
         "excluded_providers": m.excluded_providers, "global_exclusion_providers": m.global_exclusion_providers,
         "sources": m.sources.iter().map(|s| json!({ "provider": s.provider, "format": s.format, "path": s.path, "size": s.size, "sha256": s.sha256 })).collect::<Vec<_>>(),
         "load_peak_rss_bytes": m.load_peak_rss_bytes,
-        "registry": providers,
+        "registry": now.report(Some(&m)), "not_used": e.not_used, "warnings": e.warnings,
     });
     if json_out {
         print_json(&out);
@@ -571,18 +819,46 @@ fn feeds(p: &Paths, json_out: bool) -> i32 {
         for e in &m.excluded_providers {
             outln!("  excluded: {} ({})", field(&e.provider), field(&e.reasons.join("; ")));
         }
+        for n in &e.not_used {
+            outln!("  NOT USED: {}", field(&n.text()));
+        }
+        if !e.not_used.is_empty() {
+            outln!("  Next: {}", field(&e.next_step(p)));
+        }
+        for w in &e.warnings {
+            outln!("  warning: {}: {}", field(&w.provider), field(&w.text));
+        }
+        for x in e.states.iter().filter(|x| x.worth_a_line()) {
+            outln!(
+                "  states : {}: {}data {}, rules {}",
+                field(&x.provider),
+                x.licence.as_ref().map(|l| format!("licence {}, ", l.state)).unwrap_or_default(),
+                x.database.state,
+                x.availability.state
+            );
+        }
     }
     0
 }
 
 /// One health check: ok / warn / fail with detail.
 pub(crate) fn check(name: &str, level: &str, detail: impl Into<String>) -> Value {
-    json!({ "check": name, "level": level, "category": "operational", "detail": detail.into() })
+    json!({ "check": name, "level": level, "category": "operational", "detail": crate::plain(&detail.into()) })
 }
 
 /// A security finding (level `alert`): reported next to, never folded into, operational health.
-fn security_check(name: &str, detail: impl Into<String>) -> Value {
-    json!({ "check": name, "level": "alert", "category": "security", "detail": detail.into() })
+/// `lines`: the same for people, one text for each line. Only [`print_checks`] reads them; [`for_programs`] leaves them out.
+fn security_check(name: &str, detail: String, lines: Vec<String>) -> Value {
+    json!({ "check": name, "level": "alert", "category": "security", "detail": detail, LINES: lines })
+}
+
+const LINES: &str = "lines";
+
+/// The checks for programs.
+fn for_programs(checks: &[Value]) -> Vec<Value> {
+    let mut checks = checks.to_vec();
+    checks.iter_mut().filter_map(Value::as_object_mut).for_each(|c| drop(c.remove(LINES)));
+    checks
 }
 
 /// Health of one `running` record: OK only when its process is proven alive.
@@ -604,7 +880,7 @@ fn running_check(name: &str, row: &ScanRow) -> Value {
     }
 }
 
-/// How much `report health` verifies in one run (DEF-NTX-02).
+/// How much `report health` verifies in one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Depth {
     /// Default: bounded, metadata only. Its cost does not grow with the size of the rule
@@ -622,19 +898,19 @@ fn verification(depth: Depth) -> Value {
     match depth {
         Depth::Bounded => json!({
             "mode": "bounded", "generation_digests_verified": false, "database_integrity_checked": false,
-            "note": "bounded checks only (manifest, source presence/type/size/mtime, database opened read-only); generation \
-                     source digests and database integrity were NOT verified in this run: use --full-verify",
+            "note": "quick checks only: the content of the rule files and of the scan history was NOT checked. \
+                     Full check: imvscan report health --full-verify",
         }),
         Depth::Full => json!({
             "mode": "full", "generation_digests_verified": true, "database_integrity_checked": true,
-            "note": "full verification ran in this run: every source of the active generation re-hashed against its manifest \
-                     and PRAGMA quick_check on the state database (see the check levels for the results)",
+            "note": "full check: the content of every active rule file was compared with its recorded checksum, and the scan history was \
+                     checked (the lines above have the results)",
         }),
     }
 }
 
 fn print_verification(v: &Value) {
-    outln!("Verify     : {} — {}", field(&v["mode"].as_str().unwrap_or("").to_uppercase()), field(v["note"].as_str().unwrap_or("")));
+    outln!("Checked    : {}", field(v["note"].as_str().unwrap_or("")));
 }
 
 /// Application paths against the trust rules (read-only: nothing is created).
@@ -678,9 +954,8 @@ fn generation_check(p: &Paths, depth: Depth) -> Value {
             "signature_generation",
             "ok",
             format!(
-                "{id}: manifest and {} source(s) present with their recorded sizes ({} bytes not read); \
-                 digests NOT verified in this run (--full-verify)",
-                m.sources, m.source_bytes
+                "{id}: {} files present with their recorded sizes (rule files and lists of exclusions); their content was not checked",
+                m.sources
             ),
         ),
         Ok(m) => {
@@ -688,6 +963,91 @@ fn generation_check(p: &Paths, depth: Depth) -> Value {
         }
         Err(e) => check("signature_generation", "fail", e.to_string()),
     }
+}
+
+/// The set of the included rules in use, its signature, and signed sets that are not used.
+fn included_rules_checks(p: &Paths) -> Vec<Value> {
+    const NAME: &str = "included_rules";
+    let r = generation::included::included_rules(p, &imvscan::state::now()[..10]);
+    let mut out: Vec<Value> = r.warnings.iter().map(|w| check(NAME, "warn", w.as_str())).collect();
+    if let Some(u) = &r.in_use {
+        let signature = match (u.signature, &u.detail) {
+            ("verified", _) => "signature verified in this run".to_string(),
+            ("program_package", _) => "no signature of its own".to_string(),
+            ("revoked", d) => format!("REVOKED: {}", d.as_deref().unwrap_or("not known")),
+            (_, d) => format!("signature not checked: {}", d.as_deref().unwrap_or("not known")),
+        };
+        let level = match u.signature {
+            "revoked" => "fail",
+            "not_checked" => "info",
+            _ => "ok",
+        };
+        out.push(check(NAME, level, format!("version {} from {}; {signature}", u.version, u.origin.text())));
+    }
+    out
+}
+
+/// Whether the rules of the active generation may be used now, and what else the terms and the
+/// settings of the providers ask for.
+fn provider_checks(p: &Paths) -> Vec<Value> {
+    const NAME: &str = "provider_eligibility";
+    let now = Evaluator::new(p);
+    let m = generation::current(p).ok().flatten().and_then(|id| generation::read_manifest(p, &id).ok());
+    let e = now.check_active(m.as_ref());
+    let mut out = Vec::new();
+    if !e.not_used.is_empty() {
+        let text = format!("rules that are installed or expected are not used: {}. Next: {}", e.reasons(), e.next_step(p));
+        out.push(check(NAME, "fail", text));
+    }
+    let unusable: Vec<String> = now.unusable.defs.values().chain(now.unusable.admin.values()).cloned().collect();
+    if !unusable.is_empty() {
+        out.push(check("provider_settings", "fail", format!("{}; correct it, every compile and import is refused", unusable.join("; "))));
+    }
+    for w in &e.warnings {
+        out.push(check(NAME, "warn", format!("{}: {}", w.provider, w.text)));
+    }
+    if out.iter().all(|c| c["check"] != NAME) {
+        out.push(check(NAME, "ok", "every provider of the active generation may be used now"));
+    }
+    for (provider, places) in now.to_delete() {
+        out.push(check(
+            "provider_data_deletion",
+            "warn",
+            format!(
+                "the terms of {provider} demand the deletion of its data; iMVScan does not delete it. Run `imvscan signatures compile` \
+                 if the active generation is among them, then delete: {}",
+                places.join(", ")
+            ),
+        ));
+    }
+    out.extend(update_checks(p));
+    if let Some(t) = now.clock.warning() {
+        out.push(check("clock", "warn", format!("{t} for the end of an authorization; correct the clock")));
+    }
+    out
+}
+
+/// Providers whose updates fail, or did not succeed for some days. A state database that cannot be read has its
+/// own check, so it is not repeated here.
+fn update_checks(p: &Paths) -> Vec<Value> {
+    use imvscan::feeds::{Registry, view};
+    let unix = imvscan::state::jobs::unix_now();
+    let v = view::status(p, &Registry::load_usable(p).0, None, &imvscan::state::now()[..10], unix).ok();
+    let bad = |x: &&Value| x["overdue"] == true || !x["error"].is_null();
+    let text = |x: &Value| {
+        if x["error"].is_null() && view::only_data_is_old(x) {
+            let (id, n) = (x["id"].as_str().unwrap_or_default(), &x["data_age_days"]);
+            let see = command("imvscan feeds status", id, "PROVIDER");
+            return format!("the updates of {id} work, but the newest file of the provider is {n} days old. See: {see}");
+        }
+        let (id, days) = (x["id"].as_str().unwrap_or_default(), &x["days_since_success"]);
+        let age = days.as_i64().map_or("it never succeeded".into(), |n| format!("the last success was {n} days ago"));
+        let why = x["error"]["text"].as_str().map(|t| format!(" ({t})")).unwrap_or_default();
+        let see = command("imvscan feeds status", id, "PROVIDER");
+        format!("the update of {id} does not work: {age}{why}. See: {see}")
+    };
+    let l = v.as_ref().and_then(|v| v["providers"].as_array()).into_iter().flatten();
+    l.filter(bad).map(|x| check("provider_updates", "warn", text(x))).collect()
 }
 
 /// Signature compile/activation lock, read passively from the kernel lock table.
@@ -707,7 +1067,9 @@ fn health_checks(p: &Paths, depth: Depth) -> (Vec<Value>, Option<Value>) {
     let f = p.db_file();
     // Never create the database from a read-only command.
     let mig = imvscan::state::migrate::migration_state(&f);
-    if !f.exists() {
+    if let Err(e) = f.try_exists() {
+        out.push(check("state_database", "fail", format!("cannot read {}: {e}", f.display())));
+    } else if !f.exists() {
         out.push(check("state_database", "warn", "no state database yet (no stateful scan has run)"));
     } else if matches!(mig.state, "MIGRATION_PENDING" | "MIGRATION_FAILED") {
         // Read-only: never migrates. The scan records of the old schema are not read.
@@ -737,6 +1099,8 @@ fn health_checks(p: &Paths, depth: Depth) -> (Vec<Value>, Option<Value>) {
         }
     }
     out.push(generation_check(p, depth));
+    out.extend(included_rules_checks(p));
+    out.extend(provider_checks(p));
     if let Some(n) =
         generation::current(p).ok().flatten().and_then(|id| generation::read_manifest(p, &id).ok()).and_then(|m| other_version(&m))
     {
@@ -746,8 +1110,11 @@ fn health_checks(p: &Paths, depth: Depth) -> (Vec<Value>, Option<Value>) {
     let snap = p.metrics.join("snapshot.json");
     match std::fs::metadata(&snap).and_then(|m| m.modified()) {
         Ok(t) => {
-            let age = std::time::SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
-            out.push(check("metrics_snapshot", if age > 2 * 86_400 { "warn" } else { "ok" }, format!("published {age} s ago")));
+            // A time after the present one is no age: it would look fresh until the clock gets there.
+            out.push(match std::time::SystemTime::now().duration_since(t).map(|d| d.as_secs()) {
+                Ok(age) => check("metrics_snapshot", if age > 2 * 86_400 { "warn" } else { "ok" }, format!("published {age} s ago")),
+                Err(_) => check("metrics_snapshot", "warn", "age not known, the clock of this system is before the publication time"),
+            });
         }
         Err(_) => out.push(check("metrics_snapshot", "warn", "no metrics snapshot published")),
     }
@@ -784,7 +1151,7 @@ fn not_unpacked_check(p: &Paths, row: &ScanRow) -> Option<Value> {
 /// Incomplete reasons of the latest completed scan compared with the previous comparable
 /// scan (same roots as a set, same recorded scan policy; `Db::previous_comparable_scan`).
 /// Warns only when a reason is new or its count grew; stable or lower counts of known reasons
-/// are `ok` (OD-EXIT-01). The exit code of the scans is unchanged by this.
+/// are `ok`, because the same few large files are normal on a system. The exit code of the scans is unchanged by this.
 fn incomplete_check(db: &Db, c: &ScanRow) -> (Value, Value) {
     let total = c.files_incomplete.unwrap_or(0);
     let Some(cur) = &c.incomplete_by_reason else {
@@ -888,13 +1255,11 @@ pub(crate) fn migration_summary(m: &imvscan::state::migrate::MigrationState) -> 
 fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<Value> {
     let v = imvscan::state::DB_SCHEMA_VERSION;
     match depth {
-        Depth::Bounded => out.push(check(
-            "state_database",
-            "ok",
-            format!("schema v{v}, opened read-only; integrity NOT checked in this run (--full-verify runs quick_check)"),
-        )),
+        Depth::Bounded => {
+            out.push(check("state_database", "ok", format!("the scan history can be read (schema {v}); its content was not checked")))
+        }
         Depth::Full => match db.quick_check() {
-            Ok(r) if r == ["ok"] => out.push(check("state_database", "ok", format!("schema v{v}; quick_check ok"))),
+            Ok(r) if r == ["ok"] => out.push(check("state_database", "ok", format!("the scan history is in order (schema {v})"))),
             Ok(r) => out.push(check("state_database", "fail", r.join("; "))),
             Err(e) => out.push(check("state_database", "fail", e.to_string())),
         },
@@ -922,21 +1287,21 @@ fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<V
             match lc {
                 Some(c) => {
                     let (inc_chk, inc) = incomplete_check(db, &c);
-                    // Incomplete coverage warns only when a reason is new or increased (OD-EXIT-01).
+                    // Incomplete coverage warns only when a reason is new or increased.
                     let inc_level = inc_chk["level"].as_str().unwrap_or("warn").to_string();
                     let at = c.completed_at.clone().unwrap_or_default();
                     match c.result.as_deref() {
                         Some("INCOMPLETE") if c.files_incomplete == Some(0) => out.push(check(
                             "last_completed_scan",
                             "info",
-                            format!("{} completed {at} INCOMPLETE (no file incomplete; the duplicate analysis is incomplete)", c.id),
+                            format!("{} completed {at} INCOMPLETE (no file incomplete; {})", c.id, missing_analysis(p, &c)),
                         )),
                         Some("INCOMPLETE") => out.push(check(
                             "last_completed_scan",
                             &inc_level,
-                            format!("{} completed {at} with INCOMPLETE coverage (not clean)", c.id),
+                            format!("{} completed {at} INCOMPLETE: some files were not fully checked", c.id),
                         )),
-                        Some("DETECTED") => {
+                        Some(result @ ("DETECTED" | "SUSPICIOUS")) => {
                             // The detections are a security finding, reported separately and never as an
                             // operational failure. Verdict and coverage are independent: a DETECTED scan
                             // with incomplete files says so.
@@ -944,47 +1309,75 @@ fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<V
                                 None => out.push(check(
                                     "last_completed_scan",
                                     "info",
-                                    format!("{} completed {at} DETECTED (coverage UNKNOWN: incomplete files not recorded)", c.id),
+                                    format!("{} completed {at} {result} (coverage UNKNOWN: incomplete files not recorded)", c.id),
                                 )),
                                 Some(0) => out.push(check(
                                     "last_completed_scan",
                                     "ok",
-                                    format!("{} completed {at} DETECTED (no file incomplete)", c.id),
+                                    format!("{} completed {at} {result} (no file incomplete)", c.id),
                                 )),
                                 Some(n) => out.push(check(
                                     "last_completed_scan",
                                     &inc_level,
-                                    format!("{} completed {at} DETECTED (coverage PARTIAL: {n} files incomplete)", c.id),
+                                    format!("{} completed {at} {result} (coverage PARTIAL: {n} files incomplete)", c.id),
                                 )),
                             }
-                            out.push(security_check(
-                                "security_findings",
-                                format!(
-                                    "{} completed {at} with DETECTIONS in {} file(s): review `imvscan report detections`",
-                                    c.id,
-                                    c.files_detected.unwrap_or(0)
-                                ),
-                            ));
+                            let suspicious = c.files_suspicious.unwrap_or(0);
+                            let mut what = Vec::new();
+                            if result == "DETECTED" {
+                                what.push(format!("DETECTIONS in {} file(s)", c.files_detected.unwrap_or(0)));
+                            }
+                            if suspicious > 0 {
+                                what.push(format!("SUSPICIOUS code in {suspicious} file(s)"));
+                            }
+                            let text = format!("{} completed {at} with {}", c.id, what.join(" and "));
+                            let see = "imvscan report detections";
+                            let lines = vec![format!("{text}. To see them:"), see.into()];
+                            out.push(security_check("security_findings", format!("{text}: review `{see}`"), lines));
                         }
-                        _ => out.push(check(
+                        Some("TEST_FILE") => out.push(check(
+                            "last_completed_scan",
+                            &inc_level,
+                            format!(
+                                "{} completed {at}: {TEST_FILE_LABEL} in {} file(s), harmless; {} file(s) incomplete",
+                                c.id,
+                                c.files_test.unwrap_or(0),
+                                c.files_incomplete.unwrap_or(0)
+                            ),
+                        )),
+                        Some("COMPLETE_NO_MATCH") => out.push(check(
                             "last_completed_scan",
                             "ok",
-                            format!("{} completed {at} clean (no rule matched, no file incomplete)", c.id),
+                            format!("{} completed {at} with NO MATCH (no malware rule matched, no file incomplete)", c.id),
                         )),
+                        other => out.push(check(
+                            "last_completed_scan",
+                            "warn",
+                            format!("{} completed {at} with an unknown result ({})", c.id, other.unwrap_or("none")),
+                        )),
+                    }
+                    if let Some(n) = c.files_other_findings.filter(|n| *n > 0) {
+                        let files = OtherFindings { files: n.unsigned_abs(), ..Default::default() }.files_text();
+                        out.push(check(
+                            OTHER_FINDINGS_CHECK,
+                            "info",
+                            format!("{} completed {at} with {files}, not malware: review `imvscan report detections`", c.id),
+                        ));
                     }
                     let age = c
                         .completed_at
                         .as_deref()
                         .and_then(imvscan::metrics::parse_rfc3339)
-                        .map(|t| imvscan::state::jobs::unix_now().saturating_sub(t).max(0));
-                    out.push(check(
-                        "last_completed_scan_age",
-                        "ok",
-                        match age {
-                            Some(s) => format!("{} completed {s} s ago", c.id),
-                            None => format!("{}: completion time not recorded", c.id),
-                        },
-                    ));
+                        .map(|t| imvscan::state::jobs::unix_now().saturating_sub(t));
+                    let (level, said) = match (age, &c.completed_at) {
+                        (Some(s), _) if s < 0 => {
+                            ("warn", "age not known, the clock of this system is before the completion time".to_string())
+                        }
+                        (Some(s), _) => ("ok", format!("completed {s} s ago")),
+                        (None, Some(_)) => ("warn", "age not known, the recorded completion time cannot be read".to_string()),
+                        (None, None) => ("ok", "completion time not recorded".to_string()),
+                    };
+                    out.push(check("last_completed_scan_age", level, format!("{}: {said}", c.id)));
                     out.push(inc_chk);
                     incomplete = Some(inc);
                     if let Some(nu) = not_unpacked_check(p, &c) {
@@ -1006,14 +1399,49 @@ fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<V
         (Ok(None), _) => out.push(check("last_scan", "warn", "no scan recorded")),
         (Err(e), _) | (_, Err(e)) => out.push(check("last_scan", "fail", e.to_string())),
     }
+    match db.uncovered_findings() {
+        Ok(v) => {
+            let days = imvscan::config::Loaded::load(p, &Default::default()).map_or(90, |l| l.config.state.retention_days);
+            for u in v {
+                let text = format!(
+                    "{} ended early, but {}: review `{}`. A complete scan that can read these files ends this message: `{}`; \
+                     else it stays until the record is removed after {days} days (state.retention_days)",
+                    u.id,
+                    u.found(),
+                    u.command(),
+                    u.scan_again() + u.condition()
+                );
+                let named = u.directories().iter().map(|d| format!(". DIRECTORY: {d}")).collect::<String>();
+                let mut lines = u.lines();
+                lines.push(format!("Else it stays until the record is removed after {days} days (state.retention_days)"));
+                out.push(security_check("security_findings", text + &named, lines));
+            }
+        }
+        Err(e) => out.push(check("last_scan", "fail", format!("the findings of scans that ended early cannot be read: {e}"))),
+    }
+    // A later completed scan ends these warnings; the numbers stay for information.
+    let since = if matches!(db.last_finished_scan(), Ok(Some(s)) if s.status == "complete") { "info" } else { "warn" };
     if let Ok(c) = db.counters() {
         let n = c.get("scans_interrupted_total").copied().unwrap_or(0);
         if n > 0 {
-            out.push(check("interrupted_scans", "warn", format!("{n} scan job(s) interrupted in total")));
+            out.push(check("interrupted_scans", since, format!("{n} scan job(s) interrupted in total")));
+        }
+        if let Ok(scans) = db.scans_with_saved_findings()
+            && let Some((id, n)) = scans.first()
+        {
+            let more = if scans.len() > 1 { format!("; {} earlier scan(s) too", scans.len() - 1) } else { String::new() };
+            out.push(check(
+                "saved_findings",
+                since,
+                format!(
+                    "scan {id} ended without a report and had saved findings in {n} file(s): `{}`{more}",
+                    command("imvscan report detections", id, "SCAN")
+                ),
+            ));
         }
         let n = c.get("scans_failed_total").copied().unwrap_or(0);
         if n > 0 {
-            out.push(check("failed_scans", "warn", format!("{n} scan job(s) failed in total")));
+            out.push(check("failed_scans", since, format!("{n} scan job(s) failed in total")));
         }
     }
     incomplete
@@ -1021,12 +1449,9 @@ fn db_checks(p: &Paths, db: &Db, depth: Depth, out: &mut Vec<Value>) -> Option<V
 
 fn print_checks(checks: &[Value]) {
     for c in checks {
-        outln!(
-            "[{:<5}] {:<24} {}",
-            field(&c["level"].as_str().unwrap_or("").to_uppercase()),
-            field(c["check"].as_str().unwrap_or("")),
-            field(c["detail"].as_str().unwrap_or(""))
-        );
+        let label = format!("[{:<5}] {:<24} ", c["level"].as_str().unwrap_or("").to_uppercase(), c["check"].as_str().unwrap_or(""));
+        let lines = c[LINES].as_array().map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect());
+        outln!("{}", block(&label, &lines.unwrap_or_else(|| vec![c["detail"].as_str().unwrap_or("").to_string()])));
     }
 }
 
@@ -1042,6 +1467,9 @@ fn overall(checks: &[Value]) -> &'static str {
     }
 }
 
+/// Files with findings that are not malware in the latest completed scan. No security finding and no failure.
+const OTHER_FINDINGS_CHECK: &str = "other_findings";
+
 fn health(p: &Paths, json_out: bool, depth: Depth) -> i32 {
     let mut checks = vec![match imvscan::config::Loaded::load(p, &Default::default()) {
         Ok(l) if !l.warnings.is_empty() => check("configuration", "warn", l.warnings.join("; ")),
@@ -1050,13 +1478,22 @@ fn health(p: &Paths, json_out: bool, depth: Depth) -> i32 {
     }];
     let (more, incomplete) = health_checks(p, depth);
     checks.extend(more);
+    let stateful = imvscan::config::Loaded::load(p, &Default::default()).map_or(true, |l| l.config.state.enabled);
     let o = overall(&checks);
+    // Rules that the first scan prepares are missing: a failure for monitoring, as ever, and nothing that is broken.
+    let mut first = o == "fail" && before_first_scan(p, stateful);
+    if first && !json_out {
+        expect_first_scan(p, &mut checks);
+        first = overall(&checks) != "fail";
+    }
+    // Nothing is known about the files before a scan has completed, whatever else is broken.
+    let scanned = Db::open_read(&p.db_file()).is_ok_and(|db| matches!(db.last_scan(true), Ok(Some(_))));
     let sec = if checks.iter().any(|c| c["category"] == "security") { "findings" } else { "none" };
     let ver = verification(depth);
     let partial = incomplete.as_ref().and_then(|i| i["files_incomplete"].as_i64()).unwrap_or(0);
     if json_out {
         let mig = imvscan::state::migrate::migration_state(&p.db_file());
-        let mut v = json!({ "status": o, "security_status": sec, "verification": ver, "migration": mig, "checks": checks });
+        let mut v = json!({ "status": o, "security_status": sec, "verification": ver, "migration": mig, "checks": for_programs(&checks) });
         if let Some(i) = incomplete.filter(|i| !i.is_null()) {
             v["incomplete"] = i;
         }
@@ -1064,13 +1501,21 @@ fn health(p: &Paths, json_out: bool, depth: Depth) -> i32 {
     } else {
         print_checks(&checks);
         print_verification(&ver);
-        outln!("Health     : {}  (operational)", o.to_uppercase());
+        if first {
+            outln!("Health     : INITIALIZATION REQUIRED, exit {EXIT_CONFIG}: the first scan prepares the rules");
+        } else {
+            outln!("Health     : {}  (operational)", o.to_uppercase());
+        }
         outln!(
             "Security   : {}{}",
-            if sec == "findings" {
-                "FINDINGS — detections reported (not a service failure)"
+            if !scanned && sec != "findings" {
+                format!("not known, no scan has completed yet. Next: {}", "imvscan scan DIRECTORY")
+            } else if sec == "findings" {
+                "FINDINGS — see the lines with ALERT (not a service failure)".into()
+            } else if checks.iter().any(|c| c["check"] == OTHER_FINDINGS_CHECK) {
+                "no detections in the latest completed scan, but other findings (see above)".into()
             } else {
-                "no findings in the latest completed scan"
+                "no findings in the latest completed scan".into()
             },
             if partial > 0 { format!("; its coverage was PARTIAL: {partial} file(s) incomplete") } else { String::new() }
         );
@@ -1097,14 +1542,17 @@ pub fn stats(p: &Paths, days: u32, json_out: bool) -> i32 {
                    "interrupted": rows.iter().filter(|r| r.status == "interrupted").count(),
                    "running": rows.iter().filter(|r| r.status == "running").count(),
                    "failed": rows.iter().filter(|r| r.status == "failed").count(),
-                   "clean": by_result("COMPLETE_NO_MATCH"), "detected": by_result("DETECTED"), "incomplete": by_result("INCOMPLETE") },
+                   "clean": by_result("COMPLETE_NO_MATCH"), "detected": by_result("DETECTED"), "suspicious": by_result("SUSPICIOUS"),
+                   "test_file": by_result("TEST_FILE"),
+                   "incomplete": by_result("INCOMPLETE") },
         // Operational outcome of the jobs (did the scanner work?) …
         "jobs": { "completed": done.len(),
                   "interrupted": rows.iter().filter(|r| r.status == "interrupted").count(),
                   "failed": rows.iter().filter(|r| r.status == "failed").count(),
                   "running": rows.iter().filter(|r| r.status == "running").count() },
         // … versus the security result of the completed ones (what did it find?).
-        "security_results": { "clean": by_result("COMPLETE_NO_MATCH"), "detected": by_result("DETECTED"),
+        "security_results": { "clean": by_result("COMPLETE_NO_MATCH"), "detected": by_result("DETECTED"), "suspicious": by_result("SUSPICIOUS"),
+                              "test_file": by_result("TEST_FILE"),
                               "incomplete": by_result("INCOMPLETE") },
         // File coverage of the completed scans, independent of the result: a scan with
         // detections and incomplete files counts as partial here.
@@ -1112,6 +1560,10 @@ pub fn stats(p: &Paths, days: u32, json_out: bool) -> i32 {
                            "unknown": by_coverage(FILE_COVERAGE_UNKNOWN) },
         "files": { "discovered": discovered, "cache_hit": sum(|r| r.files_cache_hit), "hash_reevaluated": sum(|r| r.files_hash_reevaluated),
                    "incomplete": sum(|r| r.files_incomplete), "detected": sum(|r| r.files_detected),
+                   // Null: no scan of the window has this number. Scans without it are counted, not added as 0.
+                   "suspicious": done.iter().filter_map(|r| r.files_suspicious).reduce(|a, b| a + b),
+                   "scans_without_suspicious_count": done.iter().filter(|r| r.files_suspicious.is_none()).count(),
+                   "test_files": sum(|r| r.files_test),
                    "cache_hit_ratio": if discovered > 0 { sum(|r| r.files_cache_hit) as f64 / discovered as f64 } else { 0.0 } },
         "bytes_read": sum(|r| r.bytes_read),
         "wall_ms": { "p50": pct(0.5), "p95": pct(0.95), "max": walls.last() },
@@ -1132,9 +1584,11 @@ pub fn stats(p: &Paths, days: u32, json_out: bool) -> i32 {
             j["failed"]
         );
         outln!(
-            "Results    : clean {}  detected {}  incomplete {}  (security; detections are findings, not failures)",
+            "Results    : no match {}  detected {}  suspicious {}  test file {}  incomplete {}  (security; findings, not failures)",
             r["clean"],
             r["detected"],
+            r["suspicious"],
+            r["test_file"],
             r["incomplete"]
         );
         let k = &out["file_coverage"];
@@ -1146,14 +1600,23 @@ pub fn stats(p: &Paths, days: u32, json_out: bool) -> i32 {
         );
         let f = &out["files"];
         outln!(
-            "Files      : discovered {}  cache reused {} ({:.1}%)  incomplete {}  detected {}",
+            "Files      : discovered {}  cache reused {} ({:.1}%)  incomplete {}  detected {}  suspicious {}  test files {}",
             f["discovered"],
             f["cache_hit"],
             f["cache_hit_ratio"].as_f64().unwrap_or(0.0) * 100.0,
             f["incomplete"],
-            f["detected"]
+            f["detected"],
+            match (f["suspicious"].as_i64(), f["scans_without_suspicious_count"].as_u64().unwrap_or(0)) {
+                (None, _) => "not known".to_string(),
+                (Some(n), 0) => n.to_string(),
+                (Some(n), gaps) => format!("{n} (not known for {gaps} scan(s))"),
+            },
+            f["test_files"]
         );
         outln!("Wall time  : p50 {} ms  p95 {} ms  max {} ms", out["wall_ms"]["p50"], out["wall_ms"]["p95"], out["wall_ms"]["max"]);
+        for a in early_alerts(&db) {
+            outln!("{}", block("ALERT      : ", &a));
+        }
     }
     0
 }
@@ -1165,34 +1628,102 @@ pub fn status(p: &Paths, json_out: bool) -> i32 {
     let mig = imvscan::state::migrate::migration_state(&f);
     let last = db.as_ref().and_then(|d| d.last_scan(false).ok().flatten());
     let last_complete = db.as_ref().and_then(|d| d.last_scan(true).ok().flatten());
+    let manifest = cur.as_ref().and_then(|id| generation::read_manifest(p, id).ok());
+    let e = Evaluator::new(p).check_active(manifest.as_ref());
+    let (installation, rights_missing) = installation(p);
+    let early = db.as_ref().and_then(|d| d.uncovered_findings().ok()).unwrap_or_default();
+    let review = early.first().map(|u| u.command());
+    let stopped = last.as_ref().filter(|r| r.status != "complete" && r.status != "running");
+    let again = stopped.map(|r| scan_command(&r.roots));
+    let next = match (installation["state"].as_str(), last_complete.as_ref().and_then(|r| r.result.as_deref())) {
+        _ if rights_missing => "sudo imvscan status",
+        _ if review.is_some() => review.as_deref().unwrap_or_default(),
+        // The result that is shown is an older one.
+        _ if again.is_some() => again.as_ref().map(|a| a.0.as_str()).unwrap_or_default(),
+        (Some("FAILURE" | "WARNING"), _) => "imvscan doctor",
+        (_, None) => "imvscan scan <directory>",
+        _ => "imvscan report latest",
+    };
     let out = json!({
         "mode": p.mode,
         "version": imvscan::reporting::build_info().engine_version,
         "active_generation": cur,
+        "not_used": e.not_used,
+        "warnings": e.warnings,
         "state_database": if db.is_some() { json!(f) } else { Value::Null },
         "migration": mig,
         "last_scan": last.as_ref().map(|r| json!({ "id": r.id, "status": shown_status(r), "result": r.result, "started_at": r.started_at })),
         "last_completed_scan": last_complete.as_ref().map(|r| json!({ "id": r.id, "result": r.result,
-            "verdict": row_verdict(r), "file_coverage": r.file_coverage(), "completed_at": r.completed_at })),
+            "verdict": row_verdict(p, r), "file_coverage": r.file_coverage(), "completed_at": r.completed_at,
+            "files_scanned": r.files_scanned, "files_detected": r.files_detected, "files_test": r.files_test,
+            "files_other_findings": r.files_other_findings })),
         "metrics_dir": p.metrics,
+        "installation": installation,
+        "rules": crate::status_views::rules(p),
+        "included_rules": generation::included::included_rules(p, &imvscan::state::now()[..10]),
+        "full_verification": "NOT_PERFORMED",
+        "next_step": next,
     });
     if json_out {
         print_json(&out);
     } else {
-        outln!("Mode       : {}", out["mode"].as_str().unwrap_or(""));
-        outln!("Generation : {}", field(cur.as_deref().unwrap_or("(none active)")));
-        if !matches!(mig.state, "CURRENT" | "NO_DATABASE") {
-            outln!("Database   : {}", field(&migration_summary(&mig)));
+        let mut text = crate::status_views::status_text(&out, rights_missing, &early);
+        // What DIRECTORY in the next step stands for.
+        for d in again.iter().filter(|a| a.0 == next).flat_map(|a| a.1) {
+            text += &format!("  DIRECTORY: {}\n", field(d));
         }
-        match &last {
-            Some(r) => outln!("Last scan  : {} {} {}", field(&r.id), field(shown_status(r)), field(r.result.as_deref().unwrap_or(""))),
-            None => outln!("Last scan  : (none recorded)"),
-        }
-        if let Some(r) = &last_complete {
-            outln!("Last result: {}  at {}", row_verdict(r), field(r.completed_at.as_deref().unwrap_or("")));
+        crate::output::text(&text);
+        // Without the rights the text above says it already: the history cannot be read.
+        if !matches!(mig.state, "CURRENT" | "NO_DATABASE") && !(rights_missing && mig.state == "UNREADABLE") {
+            outln!("\nDatabase   : {}", field(&migration_summary(&mig)));
         }
     }
     0
+}
+
+/// Checks of `doctor` that depend on when a scan ran and how it ended, not on the installation.
+const SCAN_CHECKS: &[&str] = &[
+    "last_scan",
+    "last_completed_scan",
+    "last_completed_scan_age",
+    "incomplete_reasons",
+    "containers_not_unpacked",
+    "security_findings",
+    OTHER_FINDINGS_CHECK,
+    "interrupted_scans",
+    "saved_findings",
+    "failed_scans",
+    "running_job",
+    "metrics_snapshot",
+];
+
+/// The state of the installation for `status`: what `doctor` finds, without the checks of the scans. With
+/// active rules it is ready before the first scan too.
+fn installation(p: &Paths) -> (Value, bool) {
+    let (checks, first) = doctor_checks(p);
+    let checks: Vec<Value> = checks.into_iter().filter(|c| !SCAN_CHECKS.contains(&c["check"].as_str().unwrap_or(""))).collect();
+    let state = match overall(&checks) {
+        "fail" => "FAILURE",
+        _ if first && !matches!(generation::current(p), Ok(Some(_))) => "INITIALIZATION_REQUIRED",
+        "warn" => "WARNING",
+        _ => "READY",
+    };
+    // The worst level of every check name.
+    let rank = |l: &str| ["ok", "info", "warn", "fail"].iter().position(|x| *x == l).unwrap_or(3);
+    let mut levels: BTreeMap<String, &str> = BTreeMap::new();
+    for c in &checks {
+        let l = c["level"].as_str().unwrap_or("fail");
+        let e = levels.entry(c["check"].as_str().unwrap_or("").to_string()).or_insert(l);
+        if rank(l) > rank(e) {
+            *e = l;
+        }
+    }
+    (json!({ "state": state, "checks": levels }), rights_missing(&checks))
+}
+
+/// A check failed because this user may not read or write something: the state is not known then.
+fn rights_missing(checks: &[Value]) -> bool {
+    checks.iter().any(|c| c["level"] == "fail" && !crate::permission_hint(c["detail"].as_str().unwrap_or("")).is_empty())
 }
 
 /// Effective (euid/egid, ACLs, read-only mounts, immutable flag) write and search access,
@@ -1261,14 +1792,69 @@ fn roots_check(cfg: &imvscan::config::Config) -> Value {
     if roots.is_empty() {
         return check("scan_roots", "info", "scan.roots is empty: `imvscan scan` needs paths on the command line");
     }
+    if let Err(e) = scanjob::refuse_missing_roots(&roots) {
+        return check("scan_roots", "fail", format!("a scan without paths is refused: {e}"));
+    }
+    let missing: Vec<String> = scanjob::missing_roots(&roots).iter().map(|p| p.display().to_string()).collect();
     match scanjob::refuse_pseudo_roots(&scanjob::resolve_roots(&roots).0) {
+        Ok(()) if !missing.is_empty() => {
+            check("scan_roots", "warn", format!("{}; every scan without paths is INCOMPLETE", operator::missing_paths_text(&missing)))
+        }
         Ok(()) => check("scan_roots", "ok", format!("{} configured", roots.len())),
         Err(e) => check("scan_roots", "fail", format!("a scan without paths is refused: {e}")),
     }
 }
 
-/// `doctor`: strictly read-only (nothing is created or written, including the state database).
-pub fn doctor(p: &Paths, json_out: bool) -> i32 {
+/// Prints the result of `selftest`.
+pub fn selftest(t: &imvscan::selftest::Selftest, json_out: bool) {
+    use imvscan::selftest::{InstalledStatus, Status};
+    if json_out {
+        return print_json(&json!(t));
+    }
+    let word = |s: Status| match s {
+        Status::Passed => "PASSED",
+        Status::Failed => "FAILED",
+        Status::NotRun => "NOT RUN",
+    };
+    for s in &t.steps {
+        outln!("[{:<7}] {:<18} {}", word(s.status), s.step.replace('_', " "), field(&s.detail));
+    }
+    let r = &t.installed_rules;
+    let state = match r.status {
+        InstalledStatus::Active => "ACTIVE",
+        InstalledStatus::NotPrepared => "NOT PREPARED YET",
+        InstalledStatus::Failed => "FAILED",
+        InstalledStatus::NotChecked => "NOT CHECKED",
+    };
+    let id = r.generation.as_deref().map(|g| format!(" (generation {g})")).unwrap_or_default();
+    outln!("Scanner    : {}", word(t.engine));
+    outln!("Rules      : {state}: {}{}", field(&r.detail), field(&id));
+    outln!("Selftest   : {}", if t.interrupted { "INTERRUPTED" } else { word(t.result) });
+    outln!("{}", t.meaning);
+}
+
+/// The checks of `doctor`, and whether this is a first start: strictly read-only (nothing is created or written,
+/// including the state database).
+/// Whether the installed files are those of the package. Only the package manager can tell, and iMVScan starts no other
+/// program, so the check names the command. `exe`: this program; `has`: does this file exist.
+fn package_check(exe: Option<&Path>, has: impl Fn(&str) -> bool) -> Value {
+    let command = if exe != Some(Path::new("/usr/bin/imvscan")) {
+        None
+    } else if has("/var/lib/dpkg/info/imvscan.list") {
+        Some("dpkg --verify imvscan")
+    } else if has("/usr/lib/sysimage/rpm") || has("/var/lib/rpm") {
+        Some("rpm -V imvscan")
+    } else {
+        None
+    };
+    let text = match command {
+        Some(c) => format!("NOT TESTED: iMVScan starts no other program. To compare the installed files with the package: {c}"),
+        None => "NOT APPLICABLE: this program is not at the place where a package installs it, or no package database was found".into(),
+    };
+    check("package_files", "info", text)
+}
+
+fn doctor_checks(p: &Paths) -> (Vec<Value>, bool) {
     let mut checks = Vec::new();
     let mut stateful = true;
     match imvscan::config::Loaded::load(p, &Default::default()) {
@@ -1286,13 +1872,21 @@ pub fn doctor(p: &Paths, json_out: bool) -> i32 {
             });
             let b = l.config.limits.memory_budget_mib;
             if b == 0 {
-                checks.push(check("memory_budget", "warn", "limits.memory_budget_mib = 0 (no budget enforced)"));
+                // The default setting, so nothing to correct.
+                checks.push(check("memory_budget", "info", "limits.memory_budget_mib = 0: no memory limit is set"));
             } else if let Some(m) = generation::current(p).ok().flatten().and_then(|id| generation::read_manifest(p, &id).ok()) {
-                let need = m.load_peak_rss_bytes / (1024 * 1024);
+                // As the scan checks it: the PHP analysis is on by default.
+                let s = &l.config.scan;
+                let need = scanjob::memory_need(m.load_peak_rss_bytes, s.workers, s.max_body_size, true).div_ceil(1 << 20);
+                let rules = m.load_peak_rss_bytes >> 20;
                 checks.push(check(
                     "memory_budget",
                     if need > b { "fail" } else { "ok" },
-                    format!("active generation needs ~{need} MiB; budget {b} MiB"),
+                    format!(
+                        "active generation needs ~{rules} MiB, a scan with {} worker(s), files of up to {} bytes and the PHP analysis \
+                         up to {need} MiB; budget {b} MiB",
+                        s.workers, s.max_body_size
+                    ),
                 ));
             }
         }
@@ -1311,25 +1905,113 @@ pub fn doctor(p: &Paths, json_out: bool) -> i32 {
     } else {
         check(
             "privilege",
-            "warn",
-            "unprivileged: unreadable files are reported INCOMPLETE (never clean); system scans need the read-only capability unit (P4)",
+            "info",
+            "not root: files that this user cannot read are reported as incomplete; to scan them, run the scan with sudo",
         )
     });
     let b = imvscan::reporting::build_info();
     checks.push(check("build", "ok", format!("{} {} {} yara={}", b.engine_version, b.arch, b.libc, b.yara_mode)));
+    checks.push(package_check(std::env::current_exe().ok().as_deref(), |f| Path::new(f).exists()));
     // Bounded like default `report health`: the full verification is `report health --full-verify`.
     let (more, _) = health_checks(p, Depth::Bounded);
     checks.extend(more);
+    let first = before_first_scan(p, stateful);
+    if first {
+        expect_first_scan(p, &mut checks);
+    }
+    (checks, first)
+}
+
+pub fn doctor(p: &Paths, json_out: bool) -> i32 {
+    let (checks, first) = doctor_checks(p);
     let o = overall(&checks);
+    let state = match o {
+        "fail" => "FAILURE",
+        _ if first => "INITIALIZATION_REQUIRED",
+        "warn" => "WARNING",
+        _ => "READY",
+    };
+    let next = match state {
+        "FAILURE" if rights_missing(&checks) => "a line marked FAIL names a missing permission. Probably: run the same command with sudo",
+        "FAILURE" => "correct the lines marked FAIL, then run: imvscan doctor",
+        "INITIALIZATION_REQUIRED" => "imvscan scan <directory>",
+        "WARNING" => "read the lines marked WARN; scans work",
+        _ => "imvscan scan <directory>",
+    };
     let ver = verification(Depth::Bounded);
     if json_out {
-        print_json(&json!({ "status": o, "verification": ver, "checks": checks }));
+        print_json(&json!({ "status": o, "state": state, "next_step": next, "verification": ver, "checks": for_programs(&checks) }));
     } else {
         print_checks(&checks);
         print_verification(&ver);
-        outln!("Doctor     : {}", o.to_uppercase());
+        let more = match state {
+            "INITIALIZATION_REQUIRED" if o == "warn" => {
+                " (nothing is broken: the first scan has not run yet; read also the lines marked WARN)"
+            }
+            "INITIALIZATION_REQUIRED" => " (nothing is broken: the first scan has not run yet)",
+            _ => "",
+        };
+        // The findings of a scan that ended early come first. For programs the check itself names them.
+        let found = checks.iter().find_map(|c| c[LINES][1].as_str());
+        let more = if found.is_some() { format!("{more}. Files with findings: read the lines marked ALERT") } else { more.to_string() };
+        outln!("Doctor     : {}{more}", state.replace('_', " "));
+        outln!("Next step  : {}", found.unwrap_or(next));
     }
     if o == "fail" { EXIT_CONFIG } else { 0 }
+}
+
+/// Whether no scan was ever recorded and the next one can work: the rules are active, or it makes them
+/// active itself. Anything that was there before and is gone is not a first start: a generation without
+/// activation, or scans in the counters, which are never pruned.
+fn before_first_scan(p: &Paths, stateful: bool) -> bool {
+    let f = p.db_file();
+    let never = match (stateful, f.symlink_metadata()) {
+        // Without the state nothing tells whether a scan ran; the rules do, if they are missing.
+        (false, _) => !matches!(generation::current(p), Ok(Some(_))),
+        (true, Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
+        (true, Ok(_)) => Db::open_read(&f).is_ok_and(|db| {
+            let none = |n: &str, c: &BTreeMap<String, i64>| c.get(n).copied().unwrap_or(0) == 0;
+            matches!(db.last_scan(false), Ok(None))
+                && db.counters().is_ok_and(|c| ["scans_total", "scans_failed_total", "scans_interrupted_total"].iter().all(|n| none(n, &c)))
+        }),
+    };
+    never
+        && match generation::current(p) {
+            Ok(Some(_)) => true,
+            Ok(None) => {
+                generation::list(p).is_ok_and(|l| l.is_empty())
+                    && generation::first_scan_prepares(p, &imvscan::state::now()).unwrap_or(false)
+            }
+            Err(_) => false,
+        }
+}
+
+/// What the first scan creates is expected to be missing before it: those checks become `info`. Each
+/// condition is looked at again here, so no other finding of the same check is lowered.
+fn expect_first_scan(p: &Paths, checks: &mut [Value]) {
+    let absent = |d: &std::path::Path| matches!(d.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    for c in checks {
+        let (name, level) = (c["check"].as_str().unwrap_or(""), c["level"].as_str().unwrap_or(""));
+        let expected = match (name, level) {
+            ("signature_generation", "fail") => matches!(generation::current(p), Ok(None)),
+            ("signatures_dir", "warn") => absent(&p.signatures),
+            ("db_dir", "warn") => absent(&p.db_dir),
+            ("reports_dir", "warn") => absent(&p.reports),
+            ("metrics_dir", "warn") => absent(&p.metrics),
+            ("state_database", "warn") => absent(&p.db_file()),
+            ("metrics_snapshot", "warn") => absent(&p.metrics.join("snapshot.json")),
+            // Lowered only when no scan was ever recorded (`before_first_scan`).
+            ("last_scan", "warn") => true,
+            _ => false,
+        };
+        if expected {
+            let rules = name == "signature_generation";
+            c["level"] = json!("info");
+            if rules {
+                c["detail"] = json!("not prepared yet: the first scan prepares the included rules");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1337,8 +2019,31 @@ mod tests {
     use super::*;
 
     fn report(result: &str, incomplete: Value, complete: bool) -> Value {
-        json!({ "result": result, "complete": complete, "counts": { "files_incomplete": incomplete, "files_error": 0 },
+        json!({ "result": result, "complete": complete, "counts": { "files_incomplete": incomplete, "files_error": 0, "files_suspicious": 0 },
                 "rule_coverage": { "rules_received": 5, "rules_active": 3, "rules_suppressed": 1 } })
+    }
+
+    #[test]
+    fn the_command_that_verifies_the_package_is_named_and_nothing_is_claimed() {
+        let text = |exe: Option<&str>, there: &[&str]| {
+            let c = package_check(exe.map(Path::new), |f| there.contains(&f));
+            assert_eq!(c["level"], "info");
+            c["detail"].as_str().unwrap().to_string()
+        };
+        let (exe, deb, rpm) = (Some("/usr/bin/imvscan"), "/var/lib/dpkg/info/imvscan.list", "/usr/lib/sysimage/rpm");
+        for (there, command) in [
+            (&[deb][..], "dpkg --verify imvscan"),
+            (&[rpm], "rpm -V imvscan"),
+            (&["/var/lib/rpm"], "rpm -V imvscan"),
+            (&[deb, rpm], "dpkg --verify imvscan"),
+        ] {
+            let t = text(exe, there);
+            assert!(t.starts_with("NOT TESTED: ") && t.ends_with(command), "{t}");
+        }
+        // A portable program beside an installed package, no package database, a program without a known path.
+        for (exe, there) in [(Some("/opt/imvscan/imvscan"), &[deb, rpm][..]), (exe, &[]), (None, &[deb])] {
+            assert!(text(exe, there).starts_with("NOT APPLICABLE: "));
+        }
     }
 
     #[test]
@@ -1351,8 +2056,14 @@ mod tests {
         assert_eq!(report_coverage(&v), FILE_COVERAGE_UNKNOWN);
         assert!(report_verdict(&v).contains("coverage UNKNOWN"), "{}", report_verdict(&v));
         let v = report("COMPLETE_NO_MATCH", Value::Null, true);
-        assert!(!report_verdict(&v).starts_with("CLEAN"), "{}", report_verdict(&v));
+        assert!(report_verdict(&v).starts_with("NO MATCH, NOT PROVEN COMPLETE"), "{}", report_verdict(&v));
         let v = report("COMPLETE_NO_MATCH", json!(0), true);
-        assert_eq!(report_verdict(&v), "CLEAN — no rule matched, no file incomplete; 1 of 5 received rules NOT executed");
+        assert_eq!(report_verdict(&v), "NO MATCH — no rule matched, no file incomplete; 1 of 5 received rules NOT executed");
+        // A report without the number of suspicious files says so, whatever the result is.
+        for result in ["COMPLETE_NO_MATCH", "DETECTED", "INCOMPLETE"] {
+            let mut v = report(result, json!(0), true);
+            v["counts"]["files_suspicious"] = Value::Null;
+            assert!(report_verdict(&v).contains("suspicious files not known"), "{}", report_verdict(&v));
+        }
     }
 }

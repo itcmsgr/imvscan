@@ -23,6 +23,10 @@
 //! directory above it, was not checked this time, or not as far as before, it is listed as
 //! "not verified" instead.
 //!
+//! Suspicious files (a strong finding of the PHP analysis, no rule match) are compared in the same
+//! way, in lists of their own. A file that changes from one kind to the other is never "gone":
+//! `now_suspicious` and `suspicious.now_detected` name it.
+//!
 //! A report lists only a bounded part of what a scan left out. So the scan itself, which knows all
 //! of it, records what became of the files detected before ([`PreviousDetections`]). Without that
 //! record (a report of an older program, or another previous scan) everything the report cannot
@@ -37,7 +41,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::escape::field;
-use super::operator::detected;
+use super::operator::{detected, suspicious};
+use super::other::entries;
 use crate::model::{Coverage, Disposition, FileResult};
 
 /// Files listed per category in the comparison; the rest is counted.
@@ -74,9 +79,59 @@ pub struct Changes {
     pub gone: Files,
     /// Detected before; not checked this time, so nothing can be said.
     pub not_verified: Files,
+    /// Detected before; no rule matches now, but the file is suspicious. Not gone.
+    pub now_suspicious: Files,
+    /// Detected before, and the same rule now counts as another finding (its database has a class
+    /// now). Not gone: the file still matches.
+    pub class_changed: Files,
+    /// Files with findings that are not malware. Null when one of the two reports does not tell them
+    /// from detections (it is older).
+    pub other_findings: Option<OtherChanges>,
+    /// This report has other findings, but the previous one does not tell them apart.
+    #[serde(skip)]
+    other_not_compared: bool,
+    /// Null when one of the two reports has no number of suspicious files (the PHP analysis was off,
+    /// or the report is older than it): nothing is claimed about them.
+    pub suspicious: Option<SuspiciousChanges>,
+    /// One of the two reports has suspicious files or could have them, and the other does not say.
+    #[serde(skip)]
+    suspicious_not_compared: bool,
     /// The list of paths left out by policy was cut in this report. No file is listed as gone
     /// because of that: what the report cannot prove is not verified.
     pub exclusions_truncated: bool,
+    /// EICAR test files: numbers of their own, in none of the lists above unless another rule matched too.
+    pub test_files: TestFiles,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct TestFiles {
+    /// Null when a report does not say.
+    pub previous: Option<u64>,
+    pub current: Option<u64>,
+}
+
+/// The same lists for suspicious files.
+#[derive(Debug, Serialize)]
+pub struct SuspiciousChanges {
+    /// Without files that were detected before (`now_suspicious`).
+    pub new: Files,
+    pub still_present: Files,
+    pub gone: Files,
+    pub not_verified: Files,
+    /// Suspicious before, and a rule matches now. Also listed as a new detection.
+    pub now_detected: Files,
+}
+
+/// The same lists for files with other findings, whatever else is known about them.
+#[derive(Debug, Serialize)]
+pub struct OtherChanges {
+    /// Without files that were detected before by the same rule (`class_changed`).
+    pub new: Files,
+    pub still_present: Files,
+    pub gone: Files,
+    pub not_verified: Files,
+    /// Only a malware rule matches now. Also listed among the detected files.
+    pub now_detected: Files,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -130,10 +185,13 @@ pub const NOT_VERIFIED_NO_VIEW: &str = "normalized_view_missing";
 /// The report does not hold enough to tell.
 pub const NOT_VERIFIED_UNKNOWN: &str = "not_known";
 /// Values of `reason` of a file that is not verified.
-pub const NOT_VERIFIED_REASONS: &[&str] = &[NOT_VERIFIED_NOT_CHECKED, NOT_VERIFIED_CONTAINER, NOT_VERIFIED_NO_VIEW, NOT_VERIFIED_UNKNOWN];
+/// The rules of a provider that detected the file may not be used any more.
+pub const NOT_VERIFIED_PROVIDER: &str = "provider_not_used";
+pub const NOT_VERIFIED_REASONS: &[&str] =
+    &[NOT_VERIFIED_NOT_CHECKED, NOT_VERIFIED_CONTAINER, NOT_VERIFIED_NO_VIEW, NOT_VERIFIED_UNKNOWN, NOT_VERIFIED_PROVIDER];
 
-/// What this scan knows about the files that the previous comparable scan had detected and this
-/// one did not. Part of the scan report; a file not listed here (with `omitted` 0) was checked
+/// What this scan knows about the files that the previous comparable scan had detected, found
+/// suspicious or listed with other findings, and this one did not. Part of the scan report; a file not listed here (with `omitted` 0) was checked
 /// at least as far as before, or no longer exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviousDetections {
@@ -151,7 +209,7 @@ pub struct NotVerified {
     pub reason: &'static str,
 }
 
-/// A detected file of a persisted report, reduced to what [`previous_detections`] needs. A report
+/// A file with any finding in a persisted report, reduced to what [`previous_detections`] needs. A report
 /// can be large; its other parts are skipped while it is read.
 #[derive(Debug)]
 pub struct Before {
@@ -160,14 +218,23 @@ pub struct Before {
     /// Exact path bytes; `None` for a path that is not UTF-8 in a report before 0.6.
     key: Option<Vec<u8>>,
     in_view: bool,
+    providers: BTreeSet<String>,
 }
 
-/// The detected files of the persisted report in `input`, and its scan id.
+/// Whether rules of one of `providers` are not used now. A generation that does not record a provider
+/// ("") can miss any of them.
+fn withheld<'p>(mut providers: impl Iterator<Item = &'p str>, not_used: &[&str]) -> bool {
+    providers.any(|p| not_used.contains(&p) || not_used.contains(&""))
+}
+
+/// The files with any finding of the persisted report in `input`, and its scan id.
 pub fn read_detections(input: impl std::io::Read) -> serde_json::Result<(String, Vec<Before>)> {
     use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
     #[derive(serde::Deserialize)]
     struct View {
         content_view: Option<IgnoredAny>,
+        #[serde(default)]
+        provider: String,
     }
     #[derive(serde::Deserialize)]
     struct File {
@@ -177,6 +244,10 @@ pub fn read_detections(input: impl std::io::Read) -> serde_json::Result<(String,
         path_hex: Option<String>,
         #[serde(default)]
         findings: Vec<View>,
+        #[serde(default)]
+        other_findings: Vec<View>,
+        #[serde(default)]
+        suspicious: Vec<IgnoredAny>,
     }
     struct Detected(Vec<Before>);
     impl<'de> Deserialize<'de> for Detected {
@@ -189,11 +260,13 @@ pub fn read_detections(input: impl std::io::Read) -> serde_json::Result<(String,
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Detected, A::Error> {
                     let mut v = Vec::new();
-                    while let Some(f) = a.next_element::<File>()? {
-                        if !f.findings.is_empty() {
+                    while let Some(mut f) = a.next_element::<File>()? {
+                        f.findings.append(&mut f.other_findings);
+                        if !f.findings.is_empty() || !f.suspicious.is_empty() {
                             let key = exact(&f.path, f.path_lossy, f.path_hex.as_deref());
                             v.push(Before {
                                 in_view: f.findings.iter().any(|x| x.content_view.is_some()),
+                                providers: f.findings.into_iter().map(|x| x.provider).collect(),
                                 key,
                                 path: f.path,
                                 path_hex: f.path_hex,
@@ -221,8 +294,14 @@ fn with_parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     std::iter::once(path).chain(parents)
 }
 
-/// What became of the files that scan `previous_scan_id` detected, from all results of this scan.
-pub fn previous_detections(previous_scan_id: String, before: &[Before], files: &[FileResult]) -> PreviousDetections {
+/// The paths whose results [`previous_detections`] needs: these files and every directory above them.
+pub fn wanted(before: &[Before]) -> std::collections::HashSet<Vec<u8>> {
+    before.iter().filter_map(|b| b.key.as_deref()).flat_map(with_parents).map(<[u8]>::to_vec).collect()
+}
+
+/// What became of the files that scan `previous_scan_id` detected or found suspicious, from the results of
+/// this scan ([`wanted`] says which are needed), which left out the rules of the providers `not_used`.
+pub fn previous_detections(previous_scan_id: String, before: &[Before], files: &[FileResult], not_used: &[&str]) -> PreviousDetections {
     // Only the results at or above one of these paths matter.
     let mut at: HashMap<&[u8], Option<&FileResult>> =
         before.iter().filter_map(|b| b.key.as_deref()).flat_map(with_parents).map(|p| (p, None)).collect();
@@ -236,10 +315,11 @@ pub fn previous_detections(previous_scan_id: String, before: &[Before], files: &
     for b in before {
         let Some(key) = b.key.as_deref() else { continue };
         let reason = match at[key] {
-            Some(f) if !f.findings.is_empty() => continue,
+            Some(f) if f.needs_review() => continue,
             Some(f) if unchecked(f) => NOT_VERIFIED_NOT_CHECKED,
             Some(f) if f.coverage == Coverage::NotUnpacked => NOT_VERIFIED_CONTAINER,
             Some(f) if b.in_view && f.view_missing => NOT_VERIFIED_NO_VIEW,
+            Some(_) if withheld(b.providers.iter().map(String::as_str), not_used) => NOT_VERIFIED_PROVIDER,
             Some(_) => continue,
             None if with_parents(key).any(|p| at[p].is_some_and(unchecked)) => NOT_VERIFIED_NOT_CHECKED,
             None => continue,
@@ -311,6 +391,7 @@ struct Verdicts<'a> {
     unchecked: Unchecked,
     /// The scan's own record, if it is about the previous report at hand and complete.
     recorded: Option<BTreeMap<Vec<u8>, &'a str>>,
+    not_used: Vec<&'a str>,
 }
 
 impl<'a> Verdicts<'a> {
@@ -321,7 +402,8 @@ impl<'a> Verdicts<'a> {
             let l = p["not_verified"].as_array().into_iter().flatten();
             l.filter_map(|f| Some((exact(f["path"].as_str()?, false, f["path_hex"].as_str())?, f["reason"].as_str()?))).collect()
         });
-        Verdicts { unchecked: Unchecked::of(current), recorded }
+        let not_used = current["signatures"]["not_used"].as_array().into_iter().flatten().filter_map(|n| n["provider"].as_str());
+        Verdicts { unchecked: Unchecked::of(current), recorded, not_used: not_used.collect() }
     }
 
     fn not_verified(&self, path: &[u8], was: &Value) -> Option<&'a str> {
@@ -334,26 +416,94 @@ impl<'a> Verdicts<'a> {
         if self.unchecked.containers.contains(path) {
             return Some(NOT_VERIFIED_CONTAINER);
         }
+        if withheld(matches(was).filter_map(|x| x["provider"].as_str()), &self.not_used) {
+            return Some(NOT_VERIFIED_PROVIDER);
+        }
         // A file that was checked and did not match is not in the report.
         (self.unchecked.truncated || !views(was).is_empty()).then_some(NOT_VERIFIED_UNKNOWN)
     }
 }
 
+/// The matches of all rules in a file entry.
+fn matches(f: &Value) -> impl Iterator<Item = &Value> {
+    ["findings", "other_findings"].into_iter().flat_map(|k| f[k].as_array().into_iter().flatten())
+}
+
+/// Whether a rule that detected the file `was` is among the other findings of `now`. By provider and name: the
+/// id also has the line in the rule file, which changes with every update.
+fn same_rule_other_class(was: &Value, now: &Value) -> bool {
+    let list = |f: &'_ Value, k: &str| -> BTreeSet<(String, String)> {
+        let name = |x: &Value| Some((x["provider"].as_str()?.to_string(), x["rule_name"].as_str()?.to_string()));
+        f[k].as_array().into_iter().flatten().filter_map(name).collect()
+    };
+    !list(was, "findings").is_disjoint(&list(now, "other_findings"))
+}
+
 /// Normalised views in which a rule matched the file.
 fn views(f: &Value) -> BTreeSet<String> {
-    f["findings"].as_array().into_iter().flatten().filter_map(|x| x["content_view"].as_str()).map(str::to_string).collect()
+    matches(f).filter_map(|x| x["content_view"].as_str()).map(str::to_string).collect()
 }
 
 /// Compare the report of a scan with the report of an earlier scan of the same scope.
 pub fn changes(current: &Value, previous: &Value) -> Changes {
-    // By exact path, and what an older report only names with replacement characters.
-    fn index(v: &Value) -> (BTreeMap<Vec<u8>, &Value>, Vec<&Value>) {
-        let (exact, inexact): (Vec<_>, Vec<_>) = detected(v).map(|f| (key(f), f)).partition(|(k, _)| k.is_some());
-        (exact.into_iter().filter_map(|(k, f)| Some((k?, f))).collect(), inexact.into_iter().map(|(_, f)| f).collect())
-    }
-    let ((mut now, now_inexact), (mut before, before_inexact)) = (index(current), index(previous));
     let (verdicts, skipped_before) = (Verdicts::of(current, previous), Unchecked::of(previous));
-    let entry = |f: &Value| ChangedFile {
+    fn list<'a>(files: impl Iterator<Item = &'a Value>) -> Vec<&'a Value> {
+        files.collect()
+    }
+    let (detected_now, mut detected_before) = (list(detected(current)), list(detected(previous)));
+    let (suspicious_now, suspicious_before) = (list(suspicious(current)), list(suspicious(previous)));
+    let (other_now, other_before) = (list(entries(current)), list(entries(previous)));
+    // Taken out before anything else is concluded: such a file is neither gone nor newly found.
+    let by_path: BTreeMap<Vec<u8>, &Value> = other_now.iter().filter_map(|f| Some((key(f)?, *f))).collect();
+    let still_reported: BTreeSet<Vec<u8>> = detected_now.iter().chain(&suspicious_now).filter_map(|f| key(f)).collect();
+    let (mut class_changed, mut changed_before) = (Files::default(), Vec::new());
+    detected_before.retain(|b| {
+        let now = key(b).filter(|k| !still_reported.contains(k)).and_then(|k| by_path.get(&k));
+        let Some(f) = now.filter(|f| same_rule_other_class(b, f)) else { return true };
+        class_changed.push(ChangedFile { content_changed: content_changed(f, b), ..entry(f) });
+        changed_before.push(*b);
+        false
+    });
+    let d = kind(&detected_now, &detected_before, &suspicious_now, &[], &verdicts, &skipped_before);
+    let known = |v: &Value| v["counts"]["files_suspicious"].is_u64();
+    let compared = (known(current) && known(previous))
+        .then(|| kind(&suspicious_now, &suspicious_before, &detected_now, &detected_before, &verdicts, &skipped_before));
+    let tells = |v: &Value| v["counts"]["other_findings"].is_object();
+    let other = (tells(current) && tells(previous))
+        .then(|| kind(&other_now, &other_before, &detected_now, &changed_before, &verdicts, &skipped_before));
+    let differs = |of: fn(&Value) -> &Value| of(current).as_str().zip(of(previous).as_str()).map(|(a, b)| a != b);
+    Changes {
+        signatures_changed: differs(|v| &v["options"]["generation"]),
+        engine_version_changed: differs(|v| &v["build"]["engine_version"]),
+        new: d.new,
+        still_present: d.still_present,
+        gone: d.gone,
+        not_verified: d.not_verified,
+        now_suspicious: d.other_kind,
+        class_changed,
+        other_findings: other.map(|k| OtherChanges {
+            new: k.new,
+            still_present: k.still_present,
+            gone: k.gone,
+            not_verified: k.not_verified,
+            now_detected: k.other_kind,
+        }),
+        other_not_compared: !other_now.is_empty() && !tells(previous),
+        suspicious: compared.map(|k| SuspiciousChanges {
+            new: k.new,
+            still_present: k.still_present,
+            gone: k.gone,
+            not_verified: k.not_verified,
+            now_detected: k.other_kind,
+        }),
+        suspicious_not_compared: known(current) != known(previous),
+        exclusions_truncated: current["scope_coverage"]["policy_excluded_paths_truncated"] == true,
+        test_files: TestFiles { previous: previous["counts"]["files_test"].as_u64(), current: current["counts"]["files_test"].as_u64() },
+    }
+}
+
+fn entry(f: &Value) -> ChangedFile {
+    ChangedFile {
         path: f["path"].as_str().unwrap_or_default().to_string(),
         path_lossy: f["path_lossy"] == true,
         path_hex: f["path_hex"].as_str().map(str::to_string),
@@ -361,11 +511,45 @@ pub fn changes(current: &Value, previous: &Value) -> Changes {
         previously_checked: None,
         content_changed: None,
         content_views: views(f),
-    };
+    }
+}
+
+fn content_changed(now: &Value, before: &Value) -> Option<bool> {
+    now["sha256"].as_str().zip(before["sha256"].as_str()).map(|(x, y)| x != y)
+}
+
+/// The changes of one kind of files (detected, suspicious or with other findings).
+struct Kind {
+    new: Files,
+    still_present: Files,
+    gone: Files,
+    not_verified: Files,
+    /// Of this kind before and of the other kind now.
+    other_kind: Files,
+}
+
+/// Compare the files of one kind. `other_now` are the files of the other kind in this report. Files
+/// in `other_before` were of the other kind before; they are not new here.
+fn kind(
+    now: &[&Value],
+    before: &[&Value],
+    other_now: &[&Value],
+    other_before: &[&Value],
+    verdicts: &Verdicts<'_>,
+    skipped_before: &Unchecked,
+) -> Kind {
+    // By exact path, and what an older report only names with replacement characters.
+    fn index<'a>(files: &[&'a Value]) -> (BTreeMap<Vec<u8>, &'a Value>, Vec<&'a Value>) {
+        let (exact, inexact): (Vec<_>, Vec<_>) = files.iter().map(|f| (key(f), *f)).partition(|(k, _)| k.is_some());
+        (exact.into_iter().filter_map(|(k, f)| Some((k?, f))).collect(), inexact.into_iter().map(|(_, f)| f).collect())
+    }
+    let keys = |files: &[&Value]| -> BTreeSet<Vec<u8>> { files.iter().filter_map(|f| key(f)).collect() };
+    let (other_now, other_before) = (keys(other_now), keys(other_before));
+    let ((mut now, now_inexact), (mut before, before_inexact)) = (index(now), index(before));
     let (mut new, mut still_present, mut gone, mut not_verified) = (Files::default(), Files::default(), Files::default(), Files::default());
+    let mut other_kind = Files::default();
     let mut present = |f: &Value, b: &Value| {
-        let content_changed = f["sha256"].as_str().zip(b["sha256"].as_str()).map(|(x, y)| x != y);
-        still_present.push(ChangedFile { content_changed, ..entry(f) });
+        still_present.push(ChangedFile { content_changed: content_changed(f, b), ..entry(f) });
     };
     // A name that one of the two reports does not have exactly: one file with the same text stands
     // for one file, and nothing is concluded from the rest.
@@ -392,6 +576,7 @@ pub fn changes(current: &Value, previous: &Value) -> Changes {
     for (path, f) in &now {
         match before.get(path) {
             Some(b) => present(f, b),
+            None if other_before.contains(path) => {}
             None => {
                 let previously_checked =
                     if skipped_before.covers(path) { Some(false) } else { (!skipped_before.truncated).then_some(true) };
@@ -400,20 +585,56 @@ pub fn changes(current: &Value, previous: &Value) -> Changes {
         }
     }
     for (path, f) in before.iter().filter(|(p, _)| !now.contains_key(*p)) {
+        if other_now.contains(path) {
+            other_kind.push(entry(f));
+            continue;
+        }
         match verdicts.not_verified(path, f) {
             Some(r) => not_verified.push(ChangedFile { reason: Some(r.to_string()), ..entry(f) }),
             None => gone.push(entry(f)),
         }
     }
-    let differs = |of: fn(&Value) -> &Value| of(current).as_str().zip(of(previous).as_str()).map(|(a, b)| a != b);
-    Changes {
-        signatures_changed: differs(|v| &v["options"]["generation"]),
-        engine_version_changed: differs(|v| &v["build"]["engine_version"]),
-        new,
-        still_present,
-        gone,
-        not_verified,
-        exclusions_truncated: current["scope_coverage"]["policy_excluded_paths_truncated"] == true,
+    Kind { new, still_present, gone, not_verified, other_kind }
+}
+
+impl Changes {
+    /// Every list with its label, detected files first.
+    pub fn lists(&self) -> Vec<(&'static str, &Files)> {
+        let mut v = vec![
+            ("New", &self.new),
+            ("Still present", &self.still_present),
+            ("Gone", &self.gone),
+            ("Not verified", &self.not_verified),
+            ("Now only suspicious", &self.now_suspicious),
+            ("Class changed", &self.class_changed),
+        ];
+        v.extend(self.suspicious.iter().flat_map(SuspiciousChanges::lists));
+        v.extend(self.other_findings.iter().flat_map(OtherChanges::lists));
+        v
+    }
+}
+
+impl SuspiciousChanges {
+    fn lists(&self) -> [(&'static str, &Files); 5] {
+        [
+            ("Suspicious, new", &self.new),
+            ("Suspicious, still present", &self.still_present),
+            ("Suspicious, gone", &self.gone),
+            ("Suspicious, not verified", &self.not_verified),
+            ("Suspicious before, now detected", &self.now_detected),
+        ]
+    }
+}
+
+impl OtherChanges {
+    fn lists(&self) -> [(&'static str, &Files); 5] {
+        [
+            ("Other findings, new", &self.new),
+            ("Other findings, still present", &self.still_present),
+            ("Other findings, gone", &self.gone),
+            ("Other findings, not verified", &self.not_verified),
+            ("Other findings before, now detected", &self.now_detected),
+        ]
     }
 }
 
@@ -432,8 +653,40 @@ impl Comparison {
         if c.not_verified.count > 0 {
             let _ = write!(s, ", {} not verified", c.not_verified.count);
         }
+        if c.now_suspicious.count > 0 {
+            let _ = write!(s, ", {} now only suspicious", c.now_suspicious.count);
+        }
+        if c.class_changed.count > 0 {
+            let _ = write!(s, ", {} class changed", c.class_changed.count);
+        }
+        if let Some(x) = c.suspicious.as_ref().filter(|x| x.lists().iter().any(|(_, f)| f.count > 0)) {
+            let _ = write!(s, "; suspicious: {} new, {} still present, {} gone", x.new.count, x.still_present.count, x.gone.count);
+            if x.not_verified.count > 0 {
+                let _ = write!(s, ", {} not verified", x.not_verified.count);
+            }
+            if x.now_detected.count > 0 {
+                let _ = write!(s, ", {} now detected", x.now_detected.count);
+            }
+        }
+        if let Some(x) = c.other_findings.as_ref().filter(|x| x.lists().iter().any(|(_, f)| f.count > 0)) {
+            let _ = write!(s, "; other findings: {} new, {} still present, {} gone", x.new.count, x.still_present.count, x.gone.count);
+            if x.not_verified.count > 0 {
+                let _ = write!(s, ", {} not verified", x.not_verified.count);
+            }
+            if x.now_detected.count > 0 {
+                let _ = write!(s, ", {} now detected", x.now_detected.count);
+            }
+        }
         let _ = write!(s, " since {} ({id})", self.previous_completed_at.as_deref().unwrap_or("unknown"));
         s
+    }
+
+    /// The EICAR test files of the two scans, if one of them had any.
+    pub fn test_files_line(&self) -> Option<String> {
+        let t = &self.changes.as_ref()?.test_files;
+        let n = |v: Option<u64>| v.map_or("not recorded".to_string(), |n| n.to_string());
+        (t.previous.unwrap_or(0) + t.current.unwrap_or(0) > 0)
+            .then(|| format!("{} now, {} before (EICAR, harmless, not counted as detected)", n(t.current), n(t.previous)))
     }
 
     /// Remarks that belong to the numbers.
@@ -455,6 +708,18 @@ impl Comparison {
                  as before. This is no sign that it is gone.",
             );
         }
+        if c.class_changed.count > 0 {
+            v.push(
+                "Class changed: the same rule still matches, but it no longer counts as a rule for malware. The file is listed under \
+                 other findings; it was not removed or cleaned.",
+            );
+        }
+        if c.other_not_compared {
+            v.push("Other findings were not compared: the report of the previous scan does not tell them from detections.");
+        }
+        if c.suspicious_not_compared {
+            v.push("Suspicious files were not compared: one of the two scans did not look for them.");
+        }
         v
     }
 
@@ -464,8 +729,12 @@ impl Comparison {
         for r in self.remarks() {
             let _ = writeln!(s, "Note       : {r}");
         }
+        if let Some(t) = self.test_files_line() {
+            let _ = writeln!(s, "Test files : {t}");
+        }
         let Some(c) = &self.changes else { return s };
-        for (label, f) in [("NEW", &c.new), ("STILL PRESENT", &c.still_present), ("GONE", &c.gone), ("NOT VERIFIED", &c.not_verified)] {
+        for (label, f) in c.lists() {
+            let label = label.to_uppercase();
             if f.count == 0 {
                 continue;
             }
@@ -490,6 +759,7 @@ impl ChangedFile {
                 NOT_VERIFIED_NOT_CHECKED => "not checked this time",
                 NOT_VERIFIED_CONTAINER => "an archive now; what is inside was not checked",
                 NOT_VERIFIED_NO_VIEW => "not text any more; the rules for text were not applied",
+                NOT_VERIFIED_PROVIDER => "the rules of its provider were not used this time",
                 _ => "the report does not say whether it was checked",
             };
             format!("  ({text})")
@@ -663,6 +933,7 @@ mod tests {
             "engine": "hash", "rule_id": "r", "rule_name": "r", "source": "s", "provider": "p" }))
             .unwrap(),
         );
+        still.verdict = crate::model::Verdict::Detected;
         let mut view = ok(b"/w/view");
         view.view_missing = true;
         let mut clean = ok(b"/w/clean");
@@ -676,7 +947,7 @@ mod tests {
             result(b"/w/link", Disposition::Skipped, vec![Reason::Symlink], false),
             result(b"/w/\xff", Disposition::Error, vec![Reason::PermissionDenied], true),
         ];
-        let r = previous_detections(id, &before, &files);
+        let r = previous_detections(id, &before, &files, &[]);
         let got: Vec<_> = r.not_verified.iter().map(|f| (f.path.as_str(), f.path_hex.as_deref(), f.reason)).collect();
         assert_eq!(
             got,
@@ -689,5 +960,18 @@ mod tests {
             ]
         );
         assert_eq!((r.previous_scan_id.as_str(), r.omitted), ("A", 0));
+
+        // The provider that detected them ("p" of `hit`) is not used now: only "still" is answered.
+        for not_used in [["p"], [""]] {
+            let mut own = before;
+            own.iter_mut().for_each(|b| b.providers = ["p".to_string()].into());
+            let r = previous_detections("A".into(), &own, &files, &not_used);
+            let because: Vec<_> = r.not_verified.iter().filter(|f| f.reason == NOT_VERIFIED_PROVIDER).map(|f| f.path.as_str()).collect();
+            assert_eq!(because, ["/w/clean"]);
+            before = own;
+        }
+        assert!(
+            previous_detections("A".into(), &before, &files, &["other"]).not_verified.iter().all(|f| f.reason != NOT_VERIFIED_PROVIDER)
+        );
     }
 }

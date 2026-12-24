@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-version 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-version 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-version \- Version and build information
 .SH SYNOPSIS
-\fBimvscan version\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBimvscan version\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Version and build information
 .SH OPTIONS
@@ -17,6 +17,9 @@ Portable mode: resolve every application path below this directory (also IMVSCAN
 .TP
 \fB\-\-user\fR
 User mode: XDG directories
+.TP
+\fB\-\-verbose\fR
+Also show what the program was built from; UNKNOWN: the build did not record it
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

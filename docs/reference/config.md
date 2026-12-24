@@ -26,10 +26,15 @@ Unknown keys and out-of-range values are rejected (exit 3). `imvscan config show
 | `scan.incremental` | bool |  | `true` | `--full (disables for one run)` |
 | `scan.sparse_hole_base` | integer (bytes) or "unlimited" (no hole budget) |  | `1073741824` | `--sparse-hole-base` |
 | `scan.sparse_hole_factor` | integer (hole bytes allowed per data byte read) | 0 – 1000000 | `4` | `--sparse-hole-factor` |
+| `scan.max_duration_s` | integer (seconds, 0 = no limit) | 0 – 604800 | `0` | `--max-duration` |
 | `state.enabled` | bool |  | `true` | — |
 | `state.retention_days` | integer (days) | 1 – 3650 | `90` | — |
 | `state.max_reports` | integer | 1 – 1000000 | `1000` | — |
 | `limits.memory_budget_mib` | integer (MiB, 0 = no limit) | 0 – 1048576 | `0` | — |
+| `limits.coordination` | "none" (scans run side by side) or "exclusive" (one scan at a time) |  | `"none"` | — |
+| `limits.disk_warn_percent` | integer (percent of the file system of the state that is free; below it a scan, compile or import warns; 0 = never) | 0 – 90 | `10` | — |
+| `limits.disk_defer_percent` | integer (percent that is free; below it an import of signatures and a new baseline do not start; 0 = never) | 0 – 90 | `5` | — |
+| `update.proxy` | address of an HTTP proxy for imvscan-update, http://HOST:PORT, or "" for none |  | `""` | — |
 | `metrics.enabled` | bool |  | `true` | — |
 | `metrics.prometheus` | bool |  | `true` | — |
 | `metrics.json` | bool |  | `true` | — |

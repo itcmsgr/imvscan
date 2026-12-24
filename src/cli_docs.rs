@@ -347,6 +347,11 @@ fn exit_codes_md() -> String {
          bidirectional format characters (for example U+202E, U+200B, U+FEFF) and U+FFFD as `\\u{NNNN}`, and a backslash \
          in a value as `\\\\`. A path that is not valid UTF-8 is shown lossy (each undecodable byte as `\\u{fffd}`) and \
          marked; the JSON report marks it with `path_lossy`.\n\n\
+         A printed command is made to be copied into a shell, often as root. A value that is not a part of the program (a path, `--root`, \
+         the name of a baseline, a provider or a scan) stands in it only if it has nothing but ASCII letters, digits and \
+         `/ . _ - + , : @ % =` and does not begin with `-`. Nothing is quoted: for any other value a name such as `DIRECTORY` stands in \
+         the command, and the path follows on a line of its own as data. With `--root` \
+         the text ends with the line that says how `imvscan` was started.\n\n\
          JSON output carries the exact values. JSON escapes control characters, but bidirectional and other format \
          characters are valid JSON and appear unescaped: consumers must not render report strings raw on a terminal.\n",
     );

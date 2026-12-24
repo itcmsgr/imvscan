@@ -52,6 +52,18 @@
             "fail"
           ]
         },
+        "state": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "INITIALIZATION_REQUIRED",
+            "WARNING",
+            "FAILURE"
+          ]
+        },
+        "next_step": {
+          "type": "string"
+        },
         "security_status": {
           "type": "string",
           "enum": [
@@ -157,8 +169,12 @@
                       "match_budget",
                       "hash_incomplete",
                       "sparse_hole_budget",
+                      "deadline_reached",
+                      "stalled_timeout",
+                      "adapter_budget",
                       "yara_error",
-                      "content_incomplete"
+                      "content_incomplete",
+                      "php_analysis_incomplete"
                     ]
                   },
                   "previous": {

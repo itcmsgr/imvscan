@@ -25,11 +25,11 @@
 //!
 //! Order (stateful, generation mode):
 //! 1. recover interrupted jobs; insert the `running` scan record;
-//! 2. scan (incremental cache if enabled);
+//! 2. scan (incremental cache if enabled); its new rows are written in batches meanwhile;
 //! 3. build the canonical report once; every output (stdout JSON/human, the
 //!    persisted report, the database record, metrics) derives from it;
 //! 4. stage the persisted report atomically under a hidden name (`reports/.<scan_id>.json.pending`);
-//! 5. one transaction: cache, completion record, counters; then publish the staged report
+//! 5. one transaction: old cache rows retired, completion record, counters; then publish the staged report
 //!    as `reports/<scan_id>.json` (rename);
 //! 6. retention (records + report files; counters untouched); metrics snapshot.
 //!
@@ -42,35 +42,51 @@
 //! never a published report (P3-SC-01: the report is only published after the commit). A crash
 //! between the commit and the rename leaves a `complete` record with a staged report; the next
 //! stateful run publishes it (`settle_staged_reports`).
+//! Providers whose rules may not be used now are decided when the rules are loaded
+//! (`generation::eligibility`): the scan runs with all other rules, names what is missing and is
+//! INCOMPLETE unless something was detected or is suspicious. It is refused only if no rule remains.
 //! Development mode (`--rules DIR`) is stateless: no record, no cache, no persisted report.
+//!
+//! Admission comes before all of this: with exclusive coordination, a scan that may not start
+//! now ends as DEFERRED, before rules are loaded and before any record exists.
 //!
 //! Cooperative cancellation (`Request::cancel`, set by the CLI on SIGINT/SIGTERM): no new
 //! file is discovered or started, files in progress finish, and the job ends with the files
 //! scanned so far: result DETECTED or INCOMPLETE (never COMPLETE_NO_MATCH), `complete:
 //! false`, a persisted partial report `reports/<scan_id>.partial.json` and an `interrupted`
-//! record with the partial counts (one transaction, `scans_interrupted_total`). Partial
-//! results are never cached, never published as `<scan_id>.json` and never counted as a
+//! record with the partial counts (one transaction, `scans_interrupted_total`). The partial
+//! result is never published as `<scan_id>.json` and never counted as a
 //! completed scan. A cancellation requested after the scan phase does not change a job
-//! that is already finishing.
+//! that is already finishing. The time limit of a scan (`scan.max_duration_s`) stops it in
+//! the same way and through the same token; it counts from the start of the job, so loading
+//! the rules is included, waiting for admission is not.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::Config;
-use crate::engine::{ScanOptions, cache, scan_all};
+use crate::engine::{Event, ScanOptions, cache, in_path_order, scan_with};
 use crate::filesystem::walker::{WalkOptions, pseudo_root};
-use crate::platform::paths::Paths;
+use crate::generation::eligibility::Eligibility;
+use crate::governor::{
+    AdmissionRequest, Ceilings, Clock, Counter, DeferReason, GovernorHandle, JobClass, LimitPolicy, NotAdmitted, StopReason, admit,
+};
+use crate::intel::{baseline, context, php};
+use crate::platform::paths::{Mode, Paths};
 use crate::platform::{CancelToken, failure, rfc3339_utc};
+use crate::reporting::compare;
 use crate::reporting::details::resolve_owners;
-use crate::reporting::operator::{Facts, groups, overview};
+use crate::reporting::operator::{BaselineFacts, CmsFacts, Facts, NotUsedFacts, groups, idle_providers, overview};
 use crate::reporting::{
-    EXIT_DETECTED, EXIT_INTERNAL, Interrupted, REPORT_SCHEMA_VERSION, ScanReport, StateUnavailable, Timing, active_rules, build_info,
-    counts, detection_coverage, exit_code, exit_code_unrecorded, metrics, rule_coverage, rule_summary, scope_coverage, select_files,
-    signatures, summary,
+    EXIT_CHANGED, EXIT_COMPLETE_NO_MATCH, EXIT_INTERNAL, EXIT_REVIEW, Interrupted, REPORT_SCHEMA_VERSION, ScanReport, StateUnavailable,
+    Timing, active_rules, build_info, exit_code, exit_code_unrecorded, rule_coverage, rule_summary, select_files, signatures, summary,
+    totals::Totals, write_json,
 };
 use crate::signatures::{RuleSet, load_dir};
-use crate::state::Db;
 use crate::state::jobs::{CacheStats, Completion, Interruption};
+use crate::state::stream::{Stream, Written};
+use crate::state::{Db, Recovered};
 
 pub enum Rules<'a> {
     Dir(&'a Path),
@@ -85,10 +101,22 @@ pub struct Request<'a> {
     /// `--full`: ignore cached results (fresh results are still stored).
     pub full: bool,
     pub all_files: bool,
+    /// Comparison of WordPress, Joomla, Drupal and PrestaShop with their releases (`--cms-integrity`, `--cms-reference`, `--cms-store`).
+    pub cms: crate::intel::cms::Options,
     /// Also report exact duplicate files (`--duplicates`).
     pub duplicates: Option<crate::intel::duplicates::Options>,
+    /// Also report what is unusual about the place and the name of files (`--observations`).
+    pub observations: bool,
+    /// Analyse PHP code (off with `--no-php-analysis`).
+    pub php_analysis: bool,
+    /// Make a local integrity baseline, or compare with one (`baseline create`, `--baseline`). Needs resolved paths and one root.
+    pub baseline: Option<baseline::Wanted>,
     /// Cooperative cancellation (see the module documentation).
     pub cancel: CancelToken,
+    /// How long to wait for another scan to end when only one may run (`--wait-admission`).
+    pub wait_admission: Duration,
+    /// Told now and then how many files are checked and how many of them have findings.
+    pub progress: Option<&'a mut dyn FnMut(u64, u64)>,
 }
 
 pub struct Outcome {
@@ -108,10 +136,12 @@ pub struct Outcome {
 
 /// A scan job that produced no result. `operational` (D2): true = internal or operational
 /// I/O failure (exit 4); false = configuration, argument or prerequisite error (exit 3).
+/// `deferred`: neither; the job may start later (exit 2).
 #[derive(Debug)]
 pub struct JobError {
     pub message: String,
     pub operational: bool,
+    pub deferred: Option<DeferReason>,
 }
 impl std::fmt::Display for JobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,10 +150,10 @@ impl std::fmt::Display for JobError {
 }
 impl JobError {
     fn config(message: impl Into<String>) -> Self {
-        JobError { message: message.into(), operational: false }
+        JobError { message: message.into(), operational: false, deferred: None }
     }
     fn operational(message: impl Into<String>) -> Self {
-        JobError { message: message.into(), operational: true }
+        JobError { message: message.into(), operational: true, deferred: None }
     }
 }
 
@@ -135,7 +165,7 @@ fn err(e: impl std::fmt::Display) -> JobError {
 /// State database: prerequisite (newer schema, migration refused) → 3; anything else (including
 /// a failed, rolled-back migration) → 4.
 fn state_err(e: crate::state::StateError) -> JobError {
-    JobError { operational: !e.prerequisite, message: e.message }
+    JobError { operational: !e.prerequisite, message: e.message, deferred: None }
 }
 
 /// Settings with which every scan is refused (also asked by `doctor`).
@@ -144,6 +174,41 @@ pub fn check_settings(cfg: &crate::config::Config) -> Result<(), JobError> {
         return Err(JobError::config("scan.workers and scan.max_body_size must be > 0"));
     }
     Ok(())
+}
+
+/// Results on their way to the state database: findings and cache rows that wait for a busy database (4 MiB each),
+/// the page cache of SQLite and the walk.
+const COLLECTOR_MEMORY: u64 = 12 << 20;
+/// For each worker: 64 files that wait to be read and 64 results, each with a long path.
+const QUEUE_MEMORY: u64 = 1 << 20;
+
+/// Memory that a scan can need, in bytes (also asked by `doctor`): the loaded rules, the results on their way to the
+/// database and, for each worker, its queue, one whole file, its normalised view (never longer than the file) and the
+/// PHP analysis. Not in it, because the number of files is not known before: the files that the report names, and
+/// the short record of every file that a comparison of duplicates or with a CMS keeps.
+pub fn memory_need(rules: u64, workers: usize, max_body_size: usize, php_analysis: bool) -> u64 {
+    let analysis = if php_analysis { crate::intel::php::MEMORY_PER_WORKER } else { 0 };
+    let worker = (max_body_size as u64).saturating_mul(2).saturating_add(analysis + QUEUE_MEMORY);
+    rules.saturating_add(COLLECTOR_MEMORY).saturating_add((workers as u64).saturating_mul(worker))
+}
+
+/// The given paths where nothing is, also a symbolic link to nothing. A path that cannot be looked at
+/// (no permission, a link loop) is not among them: the walker reports it with its reason.
+pub fn missing_roots(given: &[PathBuf]) -> Vec<&Path> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let gone = |r: &&PathBuf| matches!(std::fs::canonicalize(r), Err(e) if matches!(e.kind(), NotFound | NotADirectory));
+    given.iter().filter(gone).map(PathBuf::as_path).collect()
+}
+
+/// Refuses a scan of which every path is missing: an argument error, there is nothing to scan (also
+/// asked by `doctor`, and by the command before it prepares any rules).
+pub fn refuse_missing_roots(given: &[PathBuf]) -> Result<(), JobError> {
+    let missing = missing_roots(given);
+    if given.is_empty() || missing.len() < given.len() {
+        return Ok(());
+    }
+    let names: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+    Err(JobError::config(crate::reporting::operator::missing_paths_text(&names)))
 }
 
 /// Refuses resolved roots of which one lies on a pseudo filesystem (also asked by `doctor`).
@@ -157,24 +222,74 @@ pub fn refuse_pseudo_roots(roots: &[PathBuf]) -> Result<(), JobError> {
     }
 }
 
+/// What a scan writes below the state directory, estimated high: the last report twice (a new one is written beside
+/// the published ones), the journal of the database, which grows with the database up to 8 MiB, and 1 MiB for the rest.
+fn state_need(p: &Paths) -> u64 {
+    let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
+    let reports = std::fs::read_dir(&p.reports).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok());
+    let last = reports.filter(|m| m.is_file()).max_by_key(|m| m.modified().ok()).map_or(0, |m| m.len());
+    2 * last + size(&p.db_file()).min(8 << 20) + (1 << 20)
+}
+
+/// Said when neither the command line nor the configuration names a directory.
+pub const NO_ROOTS: &str = "Name the directory to scan, for example: imvscan scan /var/www";
+
 pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     let cfg = req.config;
     check_settings(cfg)?;
     if req.roots.is_empty() {
-        return Err(JobError::config("no scan paths given and scan.roots is empty"));
+        return Err(JobError::config(NO_ROOTS));
     }
+    refuse_missing_roots(&req.roots)?;
+    let missing_paths: Vec<String> = missing_roots(&req.roots).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let asked = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let scan_id = format!("SCAN-{}-{}", asked.as_millis(), std::process::id());
+    let (roots, roots_given) = resolve_roots(&req.roots);
+    // Held until this function returns, after the record and the report are final.
+    let admitted = admit(
+        &AdmissionRequest {
+            mode: cfg.limits.coordination,
+            locks: req.paths.map(|p| p.locks.as_path()),
+            required: req.paths.is_some_and(|p| p.mode == Mode::System),
+            scan_id: &scan_id,
+            roots: &roots,
+            wait: req.wait_admission,
+        },
+        &Clock::default(),
+        &req.cancel,
+    )
+    .map_err(|e| match e {
+        NotAdmitted::Deferred(d) => JobError { message: d.to_string(), operational: false, deferred: Some(d.reason) },
+        NotAdmitted::Unusable(why) => JobError::config(why),
+    })?;
     let started = SystemTime::now();
     let started_unix = started.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    let scan_id = format!("SCAN-{}-{}", started_unix.as_millis(), std::process::id());
     let t0 = Instant::now();
-    let mut notices = Vec::new();
+    let mut notices: Vec<String> = admitted.notice.iter().cloned().collect();
+    // Resources come from the governor (manual mode: the configured worker count, no
+    // adaptation) and the job's fixed limit policy; the job's token is its one stop path.
+    // The time limit counts from here.
+    let ceilings = Ceilings::from_config(cfg);
+    let governor = GovernorHandle::manual(cfg.scan.workers, ceilings.clone()).map_err(|e| JobError::config(e.to_string()))?;
+    let budget = governor.job_budget(JobClass::Reader, LimitPolicy::from_config(cfg), req.cancel.clone());
+    let cpu_at_start = crate::platform::cpu_time_ms();
 
+    let mut eligibility = Eligibility::default();
     let (rs, manifest, mode): (RuleSet, Option<crate::generation::GenManifest>, String) = match req.rules {
         Rules::Dir(d) => (load_dir(d).map_err(err)?, None, "rules-dir".into()),
         Rules::Generation(id) => {
             let p = req.paths.ok_or_else(|| JobError::config("generation mode needs resolved paths"))?;
-            let (r, m) = crate::generation::load(p, id).map_err(err)?;
-            (r, Some(m), serde_json::to_value(p.mode).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default())
+            let l = crate::generation::load(p, id).map_err(err)?;
+            if !l.eligibility.not_used.is_empty() {
+                notices.push(format!(
+                    "WARNING: rules that may not be used were left out, the result is incomplete: {}. Next: {}",
+                    l.eligibility.reasons(),
+                    l.eligibility.next_step(p)
+                ));
+            }
+            notices.extend(l.eligibility.warnings.iter().map(|w| format!("WARNING: provider {}: {}", w.provider, w.text)));
+            eligibility = l.eligibility;
+            (l.rules, Some(l.manifest), serde_json::to_value(p.mode).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default())
         }
     };
     let load_ms = t0.elapsed().as_millis() as u64;
@@ -182,10 +297,31 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     // run any detection logic: refuse it before any scan record exists (a prerequisite error).
     if active_rules(&rs) == 0 {
         let rc = rule_coverage(&rs);
+        if let Some(p) = req.paths.filter(|_| !eligibility.not_used.is_empty()) {
+            return Err(JobError::config(format!(
+                "refusing to scan: the scanner is not ready, no rule of the active generation may be used and executed ({}). Next: {}",
+                eligibility.reasons(),
+                eligibility.next_step(p)
+            )));
+        }
         return Err(JobError::config(format!(
             "refusing to scan: the rule set has no executable rule ({} received: {} unsupported, {} invalid, {} suppressed); \
              a scan without detection logic cannot produce a result",
             rc.rules_received, rc.rules_unsupported, rc.rules_invalid, rc.rules_suppressed
+        )));
+    }
+    // Every worker holds a file and works on it, on top of the loaded rules and the results on their way. Activation checked only
+    // the rules, so the sum is checked here, before any scan record exists.
+    let rules = manifest.as_ref().map(|m| m.load_peak_rss_bytes).filter(|n| *n > 0).or_else(crate::platform::peak_rss_bytes).unwrap_or(0);
+    let (workers, body) = (governor.worker_permits(), cfg.scan.max_body_size);
+    let need = memory_need(rules, workers, body, req.php_analysis);
+    if !ceilings.admits_memory(need) {
+        return Err(JobError::config(format!(
+            "refusing to scan: {workers} worker(s) and files of up to {body} bytes (scan.max_body_size) can need {} MiB, \
+             above limits.memory_budget_mib = {}; raise the budget, use fewer workers (--workers) or a smaller file limit (--max-body-size){}",
+            need.div_ceil(1 << 20),
+            cfg.limits.memory_budget_mib,
+            if req.php_analysis { ", or switch the PHP analysis off (--no-php-analysis)" } else { "" }
         )));
     }
     failure::fault_point("after_load");
@@ -193,11 +329,51 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     // State only in generation mode with state enabled.
     let stateful = manifest.is_some() && cfg.state.enabled;
     let p = req.paths;
-    let (roots, roots_given) = resolve_roots(&req.roots);
     let root_strs: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
     // A root on a pseudo filesystem holds no stored files to scan: refused before any scan
     // record exists (an argument error), so it can never look like a scanned scope.
     refuse_pseudo_roots(&roots)?;
+    // The same for a reference that cannot be used. What this reads has a budget of its own, so that the
+    // resources in the report are those of the scan; the time limit of the job includes it.
+    if req.cms.wanted() {
+        let own = governor.job_budget(JobClass::Reader, budget.policy().clone(), req.cancel.clone());
+        crate::intel::cms::verify(&req.cms, &roots, started, &own).map_err(JobError::config)?;
+    }
+
+    if let Some(p) = p.filter(|_| stateful)
+        && let Some(why) = crate::platform::disk::too_small(&p.reports, state_need(p))
+    {
+        return Err(JobError {
+            message: format!(
+                "scan DEFERRED ({}): {why} for the report and the record of the scan. Nothing was scanned and no scan was recorded. \
+                 Free some space and scan again, or set state.enabled = false to scan without a record",
+                DeferReason::Disk.as_str()
+            ),
+            operational: false,
+            deferred: Some(DeferReason::Disk),
+        });
+    }
+
+    if matches!(req.baseline, Some(baseline::Wanted::Create { .. }))
+        && let Some(why) = p.and_then(|p| crate::platform::disk::low(&p.baselines, cfg.limits.disk_defer_percent))
+    {
+        return Err(JobError {
+            message: format!(
+                "baseline DEFERRED ({}): {why} (limits.disk_defer_percent). No baseline was made and nothing was scanned; \
+                 a normal scan does not wait for this level",
+                DeferReason::Disk.as_str()
+            ),
+            operational: false,
+            deferred: Some(DeferReason::Disk),
+        });
+    }
+    // Before any scan record too: a name that is in use, a directory that is another one now.
+    let fail_on_change = req.baseline.as_ref().is_some_and(baseline::Wanted::fail_on_change);
+    let mut watch = match (req.baseline, p, roots.as_slice()) {
+        (None, ..) => None,
+        (Some(w), Some(p), [root]) => Some(baseline::Watch::new(w, &p.baselines, root).map_err(state_err)?),
+        (Some(_), ..) => return Err(JobError::config("a baseline needs one directory and an installation or --root")),
+    };
 
     let mut db = None;
     // A damaged state database (empty, not SQLite, corrupt, foreign) never prevents detection:
@@ -216,14 +392,16 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
             let rec = d.recover_interrupted()?;
             // G-02: a recovered scan never completed, so any report file it published is not backed
             // by a completion record; remove it (only ever inside this mode's reports directory).
-            for id in &rec {
+            for Recovered { id, saved } in &rec {
                 let _ = std::fs::remove_file(p.reports.join(format!("{id}.json")));
                 // A partial report written just before the process died, never linked to a record.
                 let _ = std::fs::remove_file(partial_report(&p.reports, id));
+                notices.extend(alert(id, *saved));
             }
             settle_staged_reports(&p.reports, &d, notices);
             if !rec.is_empty() {
-                notices.push(format!("recovered {} interrupted scan record(s): {}", rec.len(), rec.join(", ")));
+                let ids: Vec<&str> = rec.iter().map(|r| r.id.as_str()).collect();
+                notices.push(format!("recovered {} interrupted scan record(s): {}", rec.len(), ids.join(", ")));
             }
             d.begin_scan(
                 &scan_id,
@@ -241,14 +419,11 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
             Err(e) => return Err(state_err(e)),
         }
     }
+    let beside: Vec<String> =
+        db.as_ref().and_then(|d| d.running_scans().ok()).unwrap_or_default().into_iter().map(|r| r.id).filter(|i| *i != scan_id).collect();
     // From here on the job has a `running` record: any way out other than the completion
     // transaction must record it as `failed`.
     let mut guard = FailGuard { paths: p.filter(|_| db.is_some()), metrics: &cfg.metrics, id: scan_id.clone() };
-    // Resources come from the governor (manual mode: the configured worker count, no
-    // adaptation) and the job's fixed limit policy; the job's token is its one stop path.
-    let governor = crate::governor::GovernorHandle::manual(cfg.scan.workers, crate::governor::Ceilings::from_config(cfg))
-        .map_err(|e| JobError::config(e.to_string()))?;
-    let budget = governor.job_budget(crate::governor::JobClass::Reader, crate::governor::LimitPolicy::from_config(cfg), req.cancel.clone());
     let policy = budget.policy();
     let fps = manifest.as_ref().map(|m| crate::generation::fingerprints(m, policy.coverage.max_body_size));
     let cache_ctx = match (&db, p, &fps) {
@@ -256,31 +431,129 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
         _ => None,
     };
     let opts = ScanOptions {
-        walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts },
+        walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts, describe: watch.is_some() },
         cache: cache_ctx,
         duplicates: req.duplicates,
+        observations: req.observations,
+        php_analysis: req.php_analysis,
         ..ScanOptions::governed(&budget)
     };
+    let comparable = policy_key(&cfg.scan, req.php_analysis);
+    let baseline = Baseline { policy: &comparable, roots: &root_strs, started: started_unix.as_secs() as i64, id: &scan_id };
+    let previous = db.as_ref().zip(p).and_then(|(d, p)| Previous::load(p, d, &baseline));
+    // Only what the report can name stays in memory.
+    let mut files = Vec::new();
+    let mut totals = Totals::default();
+    let (mut not_observed, mut nothing_found) = (context::Numbers::default(), php::Numbers::default());
+    let stopped = || req.cancel.requested().is_some();
+    let mut stream = db.as_mut().map(|d| Stream::new(d, &scan_id, fps.as_ref().filter(|_| opts.cache.is_some()), &stopped));
+    let (mut progress, mut done, mut found) = (req.progress, 0u64, 0u64);
     let t1 = Instant::now();
-    let (files, duplicates) = scan_all(&roots, &rs, &opts);
+    let (entries, duplicates) = scan_with(&roots, &rs, &opts, req.cms.wanted(), &mut |e| {
+        if let Some(w) = &mut watch {
+            w.add(&e);
+        }
+        let mut r = match e {
+            Event::File(r, _) => r,
+            Event::Object(_) | Event::NotListed(..) => return,
+            Event::Idle => {
+                if let Some(s) = &mut stream {
+                    s.tick();
+                }
+                if let Some(tell) = &mut progress {
+                    tell(done, found);
+                }
+                return;
+            }
+        };
+        totals.add(&r);
+        if let Some(tell) = &mut progress {
+            done += 1;
+            found += u64::from(r.needs_review());
+            // Rarely enough that it costs nothing.
+            if done.is_multiple_of(64) {
+                tell(done, found);
+            }
+        }
+        if let Some(s) = &mut stream {
+            s.add(&mut r);
+        }
+        if req.all_files || r.is_named() || previous.as_ref().is_some_and(|b| b.wanted.contains(&r.path_bytes)) {
+            files.push(r);
+            return;
+        }
+        not_observed.count(&r);
+        nothing_found.count(&r);
+    });
+    let written = stream.map(Stream::finish);
+    in_path_order(&mut files);
     let scan_ms = t1.elapsed().as_millis() as u64;
     // Decided once, here: a request that arrives later does not stop a finishing job.
     let interrupted = req.cancel.requested();
+    let cpu_ms = crate::platform::cpu_time_ms().zip(cpu_at_start).map(|(now, then)| now.saturating_sub(then));
+    budget.record(Counter::CpuMs, cpu_ms.unwrap_or(0));
+    let resources = budget.report(&admitted, cpu_ms);
     failure::fault_point("after_scan");
-    let previous_detections = match (&db, p) {
-        (Some(d), Some(p)) if interrupted.is_none() => {
-            previous_detections(p, d, &policy_key(&cfg.scan), &root_strs, started_unix.as_secs() as i64, &scan_id, &files)
-        }
+    let previous_detections = match (&db, previous) {
+        (Some(d), Some(b)) if interrupted.is_none() => b.became(d, &baseline, &eligibility, &files),
         _ => None,
     };
 
-    let c = counts(&files);
-    let (code, result) = exit_code(&c, interrupted.is_some(), duplicates.as_ref().is_some_and(|d| !d.complete));
-    let m = metrics(&files, c.files_scanned, Timing { load_ms, scan_ms, wall_ms: t0.elapsed().as_millis() as u64 });
-    let (sc, dc, rc) = (scope_coverage(&files, interrupted.is_some()), detection_coverage(&files), rule_coverage(&rs));
+    let m = totals.metrics(Timing { load_ms, scan_ms, wall_ms: t0.elapsed().as_millis() as u64 });
+    let (c, sc, dc) = totals.finish(req.php_analysis, interrupted.is_some());
+    // Before the exit code: a comparison that is not complete is a missing part of the analysis.
+    let (mut baseline_integrity, mut new_baseline) = (None, None);
+    match watch.map(|w| w.finish(interrupted.is_some())) {
+        Some(baseline::Finished::Compared(r)) => baseline_integrity = Some(*r),
+        Some(baseline::Finished::New(n)) => new_baseline = Some(n),
+        None => {}
+    }
+    // A part of the analysis is missing although every file was read.
+    let missing = duplicates.as_ref().is_some_and(|d| !d.complete)
+        || !eligibility.not_used.is_empty()
+        || baseline_integrity.as_ref().is_some_and(|b| !b.complete);
+    let (mut code, result) = exit_code(&c, interrupted.is_some(), missing);
+    if fail_on_change && code == EXIT_COMPLETE_NO_MATCH && baseline_integrity.as_ref().is_some_and(|b| b.differences() > 0) {
+        code = EXIT_CHANGED;
+    }
+    let mut operational = Vec::new();
+    if let Some(n) = new_baseline {
+        let generation = manifest.as_ref().map(|m| m.id.as_str());
+        let about = baseline::About { scan_id: &scan_id, generation, result, created_at: rfc3339_utc(started) };
+        let (report, failure) = n.publish(&about);
+        if let Some(f) = failure {
+            operational.push(f);
+            code = exit_code_unrecorded(code);
+        }
+        if let (Some(d), Some(seal)) = (&db, &report.seal) {
+            let detail = serde_json::json!({ "action": "create", "name": report.name, "seal": seal, "directory": report.directory, "entries": report.entries });
+            if let Err(e) = d.audit("baseline", &detail) {
+                notices.push(format!("the new baseline is not in the audit records: {e}"));
+            }
+        }
+        baseline_integrity = Some(report);
+    }
+    let (dc, rc) = (dc.without_providers(&eligibility.not_used), rule_coverage(&rs));
+    // The result, the coverage and the resources of the scan are decided: this cannot change them.
+    let cms_integrity =
+        req.cms.wanted().then(|| crate::intel::cms::check(&entries, &roots, &req.cms, started, &budget, interrupted.is_some()));
     let detected = files.iter().filter(|f| !f.findings.is_empty());
     let mut facts = Facts::of(&c, result, &sc, &dc, &rc, state_unavailable.is_some(), duplicates.as_ref());
+    facts.time_limit = interrupted.map(StopReason::from_code) == Some(StopReason::Deadline);
     facts.findings_in_views = files.iter().flat_map(|f| &f.findings).filter(|x| x.content_view.is_some()).count() as u64;
+    let observations = req.observations.then(|| context::report(&files, not_observed, interrupted.is_some()));
+    let php_analysis = req.php_analysis.then(|| php::report(&files, nothing_found, interrupted.is_some()));
+    facts.missing_paths = missing_paths.clone();
+    let too_large = files.iter().filter(|f| f.reasons.contains(&crate::model::Reason::SizeLimit));
+    facts.too_large = too_large.take(crate::reporting::operator::SHOWN).map(|f| f.path.clone()).collect();
+    let unreadable = files.iter().filter(|f| f.reasons.contains(&crate::model::Reason::PermissionDenied));
+    facts.unreadable = unreadable.take(crate::reporting::operator::SHOWN).map(|f| f.path.clone()).collect();
+    facts.not_used = eligibility.not_used.iter().map(NotUsedFacts::of).collect();
+    facts.provider_warnings = eligibility.warnings.iter().map(|w| (w.provider.clone(), w.text.clone())).collect();
+    facts.idle = Some(idle_providers(&eligibility.states));
+    facts.cms = cms_integrity.as_ref().map(CmsFacts::of);
+    facts.baseline = baseline_integrity.as_ref().map(BaselineFacts::of);
+    facts.files_observed = observations.as_ref().map_or(0, |o| o.files_observed);
     let report = ScanReport {
         schema_version: REPORT_SCHEMA_VERSION,
         scan_id: scan_id.clone(),
@@ -291,15 +564,16 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
         completed_at: rfc3339_utc(SystemTime::now()),
         roots: root_strs.clone(),
         roots_given,
+        missing_paths,
         options: serde_json::json!({
             "workers": budget.grants().workers, "max_body_size": policy.coverage.max_body_size, "yara_timeout_s": policy.object.yara_timeout_s,
             "cross_mounts": cfg.scan.cross_mounts, "profile": "default", "mode": mode,
             "sparse_hole_base": cfg.scan.sparse_hole_base, "sparse_hole_factor": cfg.scan.sparse_hole_factor,
             "generation": manifest.as_ref().map(|m| m.id.clone()),
-            "incremental": opts.cache.is_some(), "full": req.full,
+            "incremental": opts.cache.is_some(), "full": req.full, "php_analysis": req.php_analysis,
         }),
         rules: rule_summary(&rs),
-        signatures: signatures(&rs, manifest.as_ref()),
+        signatures: signatures(&rs, manifest.as_ref(), eligibility),
         metrics: m,
         counts: c,
         complete: interrupted.is_none(),
@@ -308,61 +582,65 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
         detection_groups: groups(detected.map(|f| (f.path.as_str(), f.findings.len() as u64))),
         files: Vec::new(),
         state_unavailable: state_unavailable.map(|reason| StateUnavailable { reason }),
-        interrupted: interrupted.map(|code| Interrupted { code }),
+        interrupted: interrupted.map(|code| Interrupted { code, reason: StopReason::from_code(code).as_str() }),
+        resources,
+        baseline_integrity,
+        cms_integrity,
         duplicates,
         previous_detections,
+        observations,
+        php_analysis,
         scope_coverage: sc,
         detection_coverage: dc,
         rule_coverage: rc,
     };
-    // Cache records are taken from all results before file selection drops NO_MATCH entries.
     let Some(mut db) = db else {
         let mut report = report;
         report.files = select_files(files, req.all_files);
         resolve_owners(&mut report.files);
         // A damaged state database: the result stays, but nothing was recorded, so the exit code
-        // is that of an operational failure unless something was detected.
+        // is that of an operational failure unless there are files to review.
         if report.state_unavailable.is_some() {
             report.exit_code = exit_code_unrecorded(code);
         }
         let exit_code = report.exit_code;
-        return Ok(Outcome { report, exit_code, report_path: None, cache: None, notices, operational_failures: Vec::new() });
+        return Ok(Outcome { report, exit_code, report_path: None, cache: None, notices, operational_failures: operational });
     };
     let p = p.expect("stateful implies paths");
+    let Written { stored, cache_error, finding_error } = written.unwrap_or_default();
+    if let Some(e) = finding_error {
+        notices.push(format!("WARNING: findings could not be saved while the scan ran, they are only in its report: {e}"));
+    }
+    if let Some(e) = &cache_error {
+        notices.push(format!("the cache was not written completely, the next scan reads these files again: {e}"));
+    }
     let mut report = report;
-    let (cache_info, files) = split_cache(files);
     report.files = select_files(files, req.all_files);
     resolve_owners(&mut report.files);
     if let Some(cancel_code) = interrupted {
-        drop(cache_info); // partial results are never cached
         guard.disarm();
-        return Ok(record_interruption(p, &cfg.metrics, &mut db, report, cancel_code, notices));
+        let mut out = record_interruption(p, &cfg.metrics, &mut db, report, cancel_code, notices);
+        out.operational_failures.extend(operational);
+        return Ok(out);
     }
 
     // (4) persisted canonical report, staged under a hidden name until the record is committed.
     let rp = p.reports.join(format!("{scan_id}.json"));
     let staged = staged_report(&p.reports, &scan_id);
-    let text = serde_json::to_string_pretty(&report).expect("serialize report") + "\n";
     failure::fault_point("before_report");
-    if let Err(e) = ensure_reports_dir(p).and_then(|_| crate::platform::write_atomic(&staged, text.as_bytes())) {
+    if let Err(e) = ensure_reports_dir(p).and_then(|_| crate::platform::write_atomic_with(&staged, |w| write_json(&report, w))) {
         let msg = format!("cannot persist report {}: {e}", rp.display());
         guard.disarm();
         let recorded = record_failure(p, &cfg.metrics, &mut db, &scan_id, &format!("internal: {msg}"), EXIT_INTERNAL, &mut notices);
-        // D2: detection precedence. The security result is still delivered (stdout / --output)
+        // D2: precedence of files to review. The security result is still delivered (stdout / --output)
         // with exit 1; the persistence failure is reported separately as an operational failure.
-        if code == EXIT_DETECTED {
-            return Ok(Outcome {
-                report,
-                exit_code: code,
-                report_path: None,
-                cache: None,
-                notices,
-                operational_failures: vec![if recorded {
-                    format!("{msg}; the scan job is recorded as failed and its result was not persisted")
-                } else {
-                    format!("{msg}; the result was not persisted and the failure could not be recorded in the state database")
-                }],
+        if code == EXIT_REVIEW {
+            operational.push(if recorded {
+                format!("{msg}; the scan job is recorded as failed and its result was not persisted")
+            } else {
+                format!("{msg}; the result was not persisted and the failure could not be recorded in the state database")
             });
+            return Ok(Outcome { report, exit_code: code, report_path: None, cache: None, notices, operational_failures: operational });
         }
         return Err(JobError::operational(if notices.is_empty() { msg } else { format!("{msg} ({})", notices.join("; ")) }));
     }
@@ -377,22 +655,22 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
         metrics: &report.metrics,
         report_path: Some(&rp.to_string_lossy()),
         roots: &root_strs,
-        fps: if opts.cache.is_some() { fps.as_ref() } else { None },
-        policy: &policy_key(&cfg.scan),
+        retire: opts.cache.is_some() && cache_error.is_none(),
+        beside: &beside,
+        policy: &comparable,
         not_unpacked_by_format: &report.detection_coverage.containers_by_format,
     };
     let mut exit = code;
-    let mut operational = Vec::new();
-    let committed = db.complete_scan(&completion, &cache_info);
+    let committed = db.complete_scan(&completion);
     guard.disarm();
     let cache_stats = match committed {
-        Ok(s) => {
+        Ok(retired) => {
             failure::fault_point("after_commit");
             if let Err(e) = publish_staged(&staged, &rp) {
                 // The record is committed; the next stateful run publishes the staged report.
                 notices.push(format!("report {} not yet published (staged): {e}", rp.display()));
             }
-            Some(s)
+            Some(CacheStats { stored, retired })
         }
         Err(e) => {
             // G-02: no completion record → the persisted report must not survive as if complete.
@@ -400,8 +678,8 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
             operational.push(format!("scan record not committed (persisted report withdrawn): {e}"));
             exit = exit_code_unrecorded(exit);
             report.exit_code = exit;
-            // Operational failure of the job (the record could not be committed). A detection
-            // in this run keeps exit 1 so it is not hidden, but the job itself failed.
+            // Operational failure of the job (the record could not be committed). Files
+            // to review in this run keep exit 1 so it is not hidden, but the job itself failed.
             if let Err(f) = db.fail_scan(&scan_id, &format!("internal: completion not committed: {e}"), EXIT_INTERNAL) {
                 operational.push(format!("failure not recorded: {f}"));
             }
@@ -427,27 +705,50 @@ pub fn run(req: Request<'_>) -> Result<Outcome, JobError> {
     Ok(Outcome { report, exit_code: exit, report_path, cache: cache_stats, notices, operational_failures: operational })
 }
 
-/// What became of the files the previous comparable scan detected (`None` when there was no such
-/// scan, it detected nothing, or its report cannot be read: `report compare` then says so).
-fn previous_detections(
-    p: &Paths,
-    db: &Db,
-    policy: &str,
-    roots: &[String],
-    started: i64,
-    id: &str,
-    files: &[crate::model::FileResult],
-) -> Option<crate::reporting::compare::PreviousDetections> {
-    use crate::reporting::compare::{previous_detections, read_detections};
-    let row = db.comparable_scan_before(policy, roots, started, id).ok()??;
-    let path = PathBuf::from(row.report_path.filter(|_| row.files_detected != Some(0))?);
-    // Persisted reports are only ever read from this mode's reports directory.
-    if path.parent() != Some(p.reports.as_path()) {
-        return None;
+/// The detected and suspicious files of the previous comparable scan, read before this one starts: their
+/// results stay in memory. There is none when there was no such scan, it had no such file, or its report
+/// cannot be read: `report compare` then says so.
+struct Previous {
+    row: String,
+    scan_id: String,
+    before: Vec<compare::Before>,
+    wanted: HashSet<Vec<u8>>,
+}
+
+impl Previous {
+    fn load(p: &Paths, db: &Db, now: &Baseline<'_>) -> Option<Self> {
+        let row = db.comparable_scan_before(now.policy, now.roots, now.started, now.id).ok()??;
+        let path = PathBuf::from(row.report_path.filter(|_| row.files_detected != Some(0) || row.files_suspicious.is_some_and(|n| n > 0))?);
+        // Persisted reports are only ever read from this mode's reports directory.
+        if path.parent() != Some(p.reports.as_path()) {
+            return None;
+        }
+        let file = crate::platform::open_regular(&path, true).ok()?;
+        let (scan_id, before) = compare::read_detections(std::io::BufReader::new(file)).ok()?;
+        (scan_id == row.id).then(|| Previous { row: row.id, scan_id, wanted: compare::wanted(&before), before })
     }
-    let file = crate::platform::open_regular(&path, true).ok()?;
-    let (scan_id, before) = read_detections(std::io::BufReader::new(file)).ok()?;
-    (scan_id == row.id).then(|| previous_detections(scan_id, &before, files))
+
+    /// What became of them. Nothing is said if another scan has become the previous one meanwhile: the
+    /// results that it would need were not kept.
+    fn became(
+        self,
+        db: &Db,
+        now: &Baseline<'_>,
+        eligibility: &Eligibility,
+        files: &[crate::model::FileResult],
+    ) -> Option<compare::PreviousDetections> {
+        let row = db.comparable_scan_before(now.policy, now.roots, now.started, now.id).ok()??;
+        let not_used: Vec<&str> = eligibility.not_used.iter().map(|n| n.provider.as_str()).collect();
+        (row.id == self.row).then(|| compare::previous_detections(self.scan_id, &self.before, files, &not_used))
+    }
+}
+
+/// This scan, to find the one that it can be compared with.
+struct Baseline<'a> {
+    policy: &'a str,
+    roots: &'a [String],
+    started: i64,
+    id: &'a str,
 }
 
 /// The coverage-relevant scan policy, recorded with each completed scan. Two completed scans
@@ -456,12 +757,17 @@ fn previous_detections(
 /// examined: body-size limit, YARA timeout, mount crossing, sparse-hole budget and the
 /// analysis profile. Worker count, cache use and the signature generation are not part of it:
 /// they do not decide what is incomplete, and a daily signature update must not reset the
-/// comparison baseline.
-pub fn policy_key(scan: &crate::config::ScanCfg) -> String {
+/// comparison baseline. The PHP analysis is on in a normal scan and named only when it was off:
+/// the keys of earlier versions, which had none, stay comparable.
+pub fn policy_key(scan: &crate::config::ScanCfg, php_analysis: bool) -> String {
     let hole_base = scan.sparse_hole_base.bytes().map(|b| b.to_string()).unwrap_or_else(|| "unlimited".into());
     format!(
-        "v1;profile=default;max_body_size={};yara_timeout_s={};cross_mounts={};sparse_hole_base={hole_base};sparse_hole_factor={}",
-        scan.max_body_size, scan.yara_timeout_s, scan.cross_mounts, scan.sparse_hole_factor
+        "v1;profile=default;max_body_size={};yara_timeout_s={};cross_mounts={};sparse_hole_base={hole_base};sparse_hole_factor={}{}",
+        scan.max_body_size,
+        scan.yara_timeout_s,
+        scan.cross_mounts,
+        scan.sparse_hole_factor,
+        if php_analysis { "" } else { ";php_analysis=off" }
     )
 }
 
@@ -470,7 +776,8 @@ pub fn policy_key(scan: &crate::config::ScanCfg) -> String {
 /// component, are followed to an absolute, symlink-free path. Nothing below a root is ever
 /// followed (the walker opens everything `O_NOFOLLOW`). Cache keys and retirement also
 /// need these resolved roots. A root that cannot be resolved (missing, dangling, a symlink
-/// loop) is kept as given, and the walker reports it as an error for that root.
+/// loop) is kept as given, and the walker reports it as an error for that root; a scan of which every
+/// path is missing does not start ([`refuse_missing_roots`]).
 ///
 /// Returns the roots to walk and, when any of them differs from what was given, the
 /// given paths in the same order (for the report).
@@ -494,6 +801,17 @@ fn publish_metrics(p: &Paths, mcfg: &crate::config::MetricsCfg, db: &Db, notices
         Ok(_) => {}
         Err(e) => notices.push(format!("metrics snapshot not published: {e}")),
     }
+}
+
+/// Names the findings of a scan that ended without a report.
+fn alert(id: &str, saved: u64) -> Option<String> {
+    (saved > 0).then(|| {
+        format!(
+            "ALERT: scan {id} ended without a report, and not every file was checked. It had saved findings in {saved} file(s): \
+             `{}`",
+            crate::reporting::command("imvscan report detections", id, "SCAN")
+        )
+    })
 }
 
 /// Name of the persisted partial report of an interrupted scan (never `<scan_id>.json`,
@@ -522,9 +840,8 @@ fn record_interruption(
 ) -> Outcome {
     let pp = partial_report(&p.reports, &report.scan_id);
     let mut operational = Vec::new();
-    let persisted = serde_json::to_string_pretty(&report).map_err(|e| e.to_string()).and_then(|t| {
-        ensure_reports_dir(p).and_then(|_| crate::platform::write_atomic(&pp, (t + "\n").as_bytes())).map_err(|e| e.to_string())
-    });
+    let persisted =
+        ensure_reports_dir(p).and_then(|_| crate::platform::write_atomic_with(&pp, |w| write_json(&report, w))).map_err(|e| e.to_string());
     if let Err(e) = &persisted {
         operational.push(format!("cannot persist partial report {}: {e}", pp.display()));
     }
@@ -657,18 +974,4 @@ fn settle_staged_reports(reports: &Path, db: &Db, notices: &mut Vec<String>) {
             Err(_) => {}
         }
     }
-}
-
-/// Move the cache payloads (record, path key) out of the results (no copies); the
-/// report keeps everything it serializes.
-fn split_cache(mut files: Vec<crate::model::FileResult>) -> (Vec<crate::model::FileResult>, Vec<crate::model::FileResult>) {
-    let mut cache = Vec::new();
-    for f in files.iter_mut().filter(|f| f.cache_put.is_some() || f.cache == crate::model::CacheUse::Hit) {
-        let mut x = crate::model::FileResult::new(String::new(), false, 0, f.disposition, vec![], vec![], false, 0);
-        x.cache = f.cache;
-        x.cache_put = f.cache_put.take();
-        x.path_bytes = std::mem::take(&mut f.path_bytes);
-        cache.push(x);
-    }
-    (cache, files)
 }

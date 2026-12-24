@@ -23,17 +23,19 @@
 //! [`GovernorHandle`] per process is passed to every component that does governed work
 //! (no global state). Each job gets one [`JobBudget`].
 //!
-//! Status: core types and `manual` mode. In `manual` mode the administrator's values are
-//! used as given and nothing adapts; that reproduces the behaviour of earlier releases.
-//! Kernel telemetry probes exist ([`kernel::KernelTelemetry`]) but nothing samples them yet.
-//! The adaptive presets and controller, admission and the engine hooks are later
-//! changes; resource management is not complete until the adaptive mode
+//! Status: core types, `manual` mode, the budget the scan engine runs under (worker permits,
+//! job deadline, accounting) and exclusive admission ([`admit`]). In `manual` mode the administrator's values are used as given and
+//! nothing adapts; that reproduces the behaviour of earlier releases. Kernel telemetry probes
+//! exist ([`kernel::KernelTelemetry`]) but nothing samples them yet. The adaptive presets and
+//! controller are later changes; resource management is not complete until the adaptive mode
 //! has passed its acceptance.
 
 pub mod admission;
 pub mod budget;
 pub mod class;
+pub mod clock;
 pub mod kernel;
+mod permits;
 pub mod policy;
 pub mod preset;
 pub mod reasons;
@@ -41,12 +43,16 @@ pub mod storage;
 pub mod telemetry;
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
-pub use admission::{Admission, Coordination, DeferReason, FallbackCause, InsufficientReason};
-pub use budget::{Counter, Exhausted, Grants, JobBudget, ObjectBudget, Refusal, Scope, Usage};
+pub use admission::{
+    Admission, AdmissionRequest, Admitted, Coordination, CoordinationMode, DeferReason, Deferral, FallbackCause, InsufficientReason,
+    NotAdmitted, admit,
+};
+pub use budget::{Counter, Exhausted, Grants, JobBudget, ObjectBudget, Refusal, ResourceReport, Scope, Stop, Usage};
 pub use class::{JobClass, JobKind};
+pub use clock::{Clock, FakeClock};
 pub use kernel::KernelTelemetry;
+pub use permits::WorkerPermit;
 pub use policy::{AnalysisProfile, CoveragePolicy, JobLimits, LIMIT_POLICY_VERSION, LimitPolicy, ObjectLimits};
 pub use preset::{CONSERVATIVE_FALLBACK, Ceilings, Fallback, Preset};
 pub use reasons::{Control, Decision, DecisionRing, Domain, ReasonCode};
@@ -83,7 +89,7 @@ struct Inner {
     manual_workers: usize,
     telemetry: Box<dyn TelemetrySource>,
     ring: Mutex<DecisionRing>,
-    started: Instant,
+    clock: Clock,
 }
 
 /// The process-wide governor. Cheap to clone; clones share state.
@@ -100,6 +106,17 @@ impl GovernorHandle {
     /// A governor for `preset`. Only `manual` exists in this build; the adaptive presets
     /// are refused explicitly (never silently run as something else).
     pub fn new(preset: Preset, workers: usize, ceilings: Ceilings, telemetry: Box<dyn TelemetrySource>) -> Result<Self, GovernorError> {
+        Self::with_clock(preset, workers, ceilings, telemetry, Clock::default())
+    }
+
+    /// [`GovernorHandle::new`] with the given time source, which its jobs share.
+    pub fn with_clock(
+        preset: Preset,
+        workers: usize,
+        ceilings: Ceilings,
+        telemetry: Box<dyn TelemetrySource>,
+        clock: Clock,
+    ) -> Result<Self, GovernorError> {
         if !preset.is_implemented() {
             return Err(GovernorError::PresetNotImplemented(preset));
         }
@@ -115,7 +132,7 @@ impl GovernorHandle {
             manual_workers: workers,
             telemetry,
             ring: Mutex::new(DecisionRing::new()),
-            started: Instant::now(),
+            clock,
         })))
     }
 
@@ -140,7 +157,7 @@ impl GovernorHandle {
 
     /// The one budget of a new job. Its stop path is `cancel`, the job's existing token.
     pub fn job_budget(&self, class: JobClass, policy: LimitPolicy, cancel: CancelToken) -> JobBudget {
-        JobBudget::new(class, policy, self.grants(), cancel)
+        JobBudget::new(class, policy, self.grants(), cancel, self.0.clock.clone())
     }
 
     /// One telemetry sample (always unavailable in `manual`).
@@ -150,7 +167,7 @@ impl GovernorHandle {
 
     /// Record a material decision; returns its sequence number.
     pub fn record(&self, code: ReasonCode, domain: Domain, control: Control, from: u64, to: u64) -> u64 {
-        let at_ms = self.0.started.elapsed().as_millis() as u64;
+        let at_ms = self.0.clock.now().as_millis() as u64;
         let d = Decision { seq: 0, at_ms, code, domain, control, from, to };
         self.0.ring.lock().unwrap_or_else(PoisonError::into_inner).push(d)
     }

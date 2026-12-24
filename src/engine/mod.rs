@@ -29,97 +29,66 @@
 
 pub mod cache;
 pub mod container;
+pub mod mail;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::filesystem::Identity;
-use crate::filesystem::reader::{Digests, HoleBudget, ReadControl, may_share_extents, read_candidate_with};
-use crate::filesystem::walker::{Candidate, WalkEvent, WalkOptions, walk_until};
+use crate::filesystem::reader::{Digests, HashWant, ReadControl, may_share_extents, read_candidate_with};
+use crate::filesystem::walker::{Candidate, Object, WalkEvent, WalkOptions, walk_until};
+use crate::filesystem::{Identity, Meta};
+use crate::governor::{Counter, JobBudget, ObjectBudget, Stop, StopReason};
 use crate::intel::duplicates::{self, Cause, Done, DuplicateReport, Evidence, Plan, Seen, Stage, Task};
 use crate::model::{
-    CacheRecord, CacheUse, ContentView, Coverage, Disposition, Engine, FileDetails, FileResult, Finding, Inspected, Owner, Reason,
+    CacheRecord, CacheUse, ContentView, Coverage, Disposition, Engine, FileDetails, FileEntry, FileResult, Finding, Inspected, Owner,
+    Reason,
 };
-use crate::platform::Stop;
 use crate::signatures::body::{BodySet, MatchScratch, Unfinished};
 use crate::signatures::{RuleSet, normalize};
 use sha2::Digest as _;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
-    pub workers: usize,
-    pub max_body: usize,
-    pub yara_timeout: Duration,
+    /// Resources and limits of the scan: worker pool and permits, the fixed limit policy
+    /// (body size, rule-engine timeout, hole budget, deadline) and the one stop path. Once a
+    /// stop is requested or the deadline has passed, no further file is discovered or
+    /// started; files already being scanned stop at the next block: a whole-file hash in
+    /// progress (that file is PARTIAL with `hash_incomplete`) and the content rules
+    /// (`content_incomplete`). Only a YARA scan that has started runs on, for at most the
+    /// rule-engine timeout. The results so far are returned.
+    pub job: JobBudget,
+    /// With [`WalkOptions::describe`] every file also gets a [`Content`], and no result of an earlier scan is
+    /// reused: every byte is read.
     pub walk: WalkOptions,
     /// Incremental cache (None = stateless scan).
     pub cache: Option<cache::CacheCtx>,
-    /// Cooperative cancellation: once requested, no further file is discovered or started;
-    /// files already being scanned stop at the next block: a whole-file hash in progress (that
-    /// file is PARTIAL with `hash_incomplete`) and the content rules (`content_incomplete`). Only
-    /// a YARA scan that has started runs on, for at most `yara_timeout`. The results so far are
-    /// returned.
-    pub cancel: Option<crate::platform::CancelToken>,
-    /// Job deadline (same effect on hashing and content rules as `cancel` once passed).
-    pub deadline: Option<Instant>,
-    /// Per-file wall-time budget for whole-file hashing (None = unbounded).
-    pub hash_budget: Option<Duration>,
-    /// Bound on the hole zeros hashed per sparse file, from the data actually read
-    /// (None = unlimited). A file over it is PARTIAL with `hash_incomplete`.
-    pub hole_budget: Option<HoleBudget>,
     /// Also find exact duplicate files ([`scan_all`] returns the report). None: no
     /// per-file state is kept and nothing is hashed or read for it.
     pub duplicates: Option<duplicates::Options>,
+    /// Also record what is unusual about the place and the name of a file
+    /// ([`crate::intel::context`]), from the bytes read for the scan.
+    pub observations: bool,
+    /// Analyse PHP code ([`crate::intel::php`]), in the bytes read for the scan. A strong finding
+    /// makes the file SUSPICIOUS.
+    pub php_analysis: bool,
 }
 
 impl Default for ScanOptions {
+    /// The built-in configuration in `manual` mode, with a token that nobody else holds.
     fn default() -> Self {
-        ScanOptions {
-            workers: 2,
-            max_body: 8 * 1024 * 1024,
-            yara_timeout: Duration::from_secs(30),
-            walk: WalkOptions::default(),
-            cache: None,
-            cancel: None,
-            deadline: None,
-            hash_budget: None,
-            hole_budget: Some(HoleBudget::default()),
-            duplicates: None,
-        }
+        Self::governed(&JobBudget::manual(&crate::config::Config::default(), crate::platform::CancelToken::new()))
     }
 }
 
 impl ScanOptions {
-    /// Options of a governed job: workers from the job's grants, body limit, YARA timeout
-    /// and hole budget from its fixed limit policy, and the job's token as the one stop
-    /// path. Walk options, the cache and the duplicate analysis are the caller's. The job deadline is not wired
-    /// yet (no deadline, as before).
-    pub fn governed(budget: &crate::governor::JobBudget) -> Self {
-        let p = budget.policy();
-        ScanOptions {
-            workers: budget.grants().workers,
-            max_body: p.coverage.max_body_size,
-            yara_timeout: p.yara_timeout(),
-            walk: WalkOptions::default(),
-            cache: None,
-            cancel: Some(budget.cancel().clone()),
-            deadline: None,
-            hash_budget: None,
-            hole_budget: p.hole_budget(),
-            duplicates: None,
-        }
-    }
-
-    /// Hashing deadline for a file whose read starts now: the earlier of the job
-    /// deadline and the per-file budget.
-    fn file_deadline(&self) -> Option<Instant> {
-        let budget = self.hash_budget.and_then(|b| Instant::now().checked_add(b));
-        match (self.deadline, budget) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+    /// Options of a scan under `job`. Walk options, the cache, the duplicate analysis, the
+    /// observations and the PHP analysis are the caller's.
+    pub fn governed(job: &JobBudget) -> Self {
+        let (walk, cache) = (WalkOptions::default(), None);
+        ScanOptions { job: job.clone(), walk, cache, duplicates: None, observations: false, php_analysis: true }
     }
 }
 
@@ -156,6 +125,7 @@ fn finding(rules: &RuleSet, engine: Engine, idx: u32) -> Finding {
 fn finding_or_unresolved(rules: &RuleSet, engine: Engine, idx: u32) -> Finding {
     match rules.meta.get(idx) {
         Some(m) => Finding {
+            class: rules.class_of(&m.provider, &m.source, &m.name),
             engine,
             rule_id: m.rule_id,
             rule_name: m.name,
@@ -174,6 +144,7 @@ fn finding_or_unresolved(rules: &RuleSet, engine: Engine, idx: u32) -> Finding {
             author: None,
             rule_metadata: Default::default(),
             content_view: None,
+            class: Default::default(),
         },
     }
 }
@@ -207,10 +178,10 @@ fn rule_metadata(r: &yara_x::Rule<'_, '_>) -> std::collections::BTreeMap<String,
     m
 }
 
-/// Details of a detected file (nothing for any other file): owner and modification time from
+/// Details of a file that the report lists for a finding (nothing for any other file): owner and modification time from
 /// the walker's record of the file that was read, and its SHA-256 if known.
 fn describe(r: &mut FileResult, c: &Candidate, sha256: Option<[u8; 32]>) {
-    let Some((uid, gid)) = c.owner.filter(|_| !r.findings.is_empty()) else { return };
+    let Some((uid, gid)) = c.owner.filter(|_| r.is_reported()) else { return };
     let (s, ns) = c.ident.mtime;
     let modified = u64::try_from(s).ok().and_then(|s| std::time::UNIX_EPOCH.checked_add(Duration::new(s, ns)));
     r.details = Some(Box::new(FileDetails {
@@ -240,6 +211,7 @@ fn scan_cached(
     let mut known = None;
     if let (Some(ctx), Some(conn)) = (opts.cache.as_ref(), conn)
         && ctx.reuse
+        && !opts.walk.describe
         && let Some(e) = cache::lookup(conn, key)
     {
         if e.ident == c.ident {
@@ -247,28 +219,33 @@ fn scan_cached(
         }
         let w = rules.hashes.want(c.ident.size);
         let (path, lossy) = path_string(&c.path);
-        let reuse = match cache::decide(e, &c.ident, &ctx.fps, (w.md5, w.sha1, w.sha256)) {
+        let reuse = match cache::decide(e, &c.ident, &ctx.fps, (w.md5, w.sha1, w.sha256), opts.php_analysis) {
             cache::Decision::Miss => None,
-            cache::Decision::Hit(f, nu) => Some((f, nu, CacheUse::Hit, None)),
-            cache::Decision::HashReeval(mut f, d, nu) => {
+            cache::Decision::Hit(r) => Some((r, CacheUse::Hit, None)),
+            cache::Decision::HashReeval(mut r, d) => {
                 let mut ids = Vec::new();
                 rules.hashes.lookup(c.ident.size, &d, &mut ids);
-                f.extend(ids.drain(..).map(|i| finding(rules, Engine::Hash, i)));
-                Some((f, nu, CacheUse::HashReevaluated, Some(d)))
+                let found: Vec<Finding> = ids.drain(..).map(|i| finding(rules, Engine::Hash, i)).collect();
+                // Whether the content is mail is not stored: read the file.
+                let read = found.iter().any(|f| rules.mail_only(f));
+                r.findings.extend(found);
+                (!read).then_some((r, CacheUse::HashReevaluated, Some(d)))
             }
         };
-        if let Some((findings, not_unpacked, how, digests)) = reuse {
+        if let Some((cache::Reused { findings, not_unpacked, php, stored_php }, how, digests)) = reuse {
             // A cached container keeps its category: NOT_UNPACKED, never COMPLETE.
             let reasons = not_unpacked.iter().map(|f| Reason::ContainerNotUnpacked(f.clone())).collect();
             let mut r = FileResult::new(path, lossy, c.ident.size, Disposition::Scanned, reasons, findings, false, 0);
             r.cache = how;
+            r.set_php(php);
             r.set_path(key);
             // The record does not say whether the content had a view when it was scanned.
             r.view_missing = r.findings.is_empty() && c.ident.size > 0 && views_wanted(rules);
             describe(&mut r, c, known.as_ref().and_then(|(_, d)| d.sha256));
             // Hash re-evaluation produced new findings under the current hash rules: refresh the record.
             if let Some(d) = digests {
-                r.cache_put = Some(Box::new(CacheRecord { ident: c.ident, digests: d, findings: r.findings.clone(), not_unpacked }));
+                let findings = r.all_findings();
+                r.cache_put = Some(Box::new(CacheRecord { ident: c.ident, digests: d, findings, not_unpacked, php: stored_php }));
             }
             return (r, Evidence::default());
         }
@@ -282,17 +259,27 @@ fn scan_cached(
         && r.disposition == Disposition::Scanned
         && matches!(r.coverage, Coverage::Complete | Coverage::NotUnpacked)
         && !r.path_lossy
+        // At most 128 bytes: read again every time, so the record needs no place for it.
+        && r.test_file.is_none()
     {
         let not_unpacked = r.container_format().map(str::to_string);
-        r.cache_put = Some(Box::new(CacheRecord { ident: c.ident, digests, findings: r.findings.clone(), not_unpacked }));
+        let (findings, php) = (r.all_findings(), r.php.stored());
+        r.cache_put = Some(Box::new(CacheRecord { ident: c.ident, digests, findings, not_unpacked, php }));
     }
     (r, evidence)
 }
 
-fn unfinished(e: Unfinished) -> Reason {
+/// Say that the content rules did not finish on this file. For a stop by the
+/// time limit of the scan, that too, as for an unfinished hash.
+fn unfinished(e: Unfinished, job: &JobBudget, reasons: &mut Vec<Reason>) {
     match e {
-        Unfinished::Budget => Reason::MatchBudget,
-        Unfinished::Stopped => Reason::ContentIncomplete,
+        Unfinished::Budget => reasons.push(Reason::MatchBudget),
+        Unfinished::Stopped => {
+            reasons.push(Reason::ContentIncomplete);
+            if job.stop_reason() == Some(StopReason::Deadline) {
+                reasons.push(Reason::DeadlineReached);
+            }
+        }
     }
 }
 
@@ -352,19 +339,26 @@ fn scan_one(
     let Buffers { body, view, scratch } = buf;
     let (path, lossy) = path_string(&c.path);
     crate::platform::failure::fault_point("worker");
-    let ctl = ReadControl {
-        cancel: opts.cancel.as_ref(),
-        deadline: opts.file_deadline(),
-        known: known.map(|(i, d)| (i, d)),
-        hole_budget: opts.hole_budget,
+    let policy = opts.job.policy();
+    let object = match opts.job.open_object() {
+        Ok(o) => o,
+        // The scan has used up a limit: the file is reported as not examined, never left out.
+        Err(e) => {
+            let r = FileResult::new(path, lossy, c.ident.size, Disposition::Scanned, vec![e.reason()], vec![], true, 0);
+            return (r, Digests::default(), Evidence::default());
+        }
     };
-    let out = match read_candidate_with(c, opts.max_body, |s| rules.hashes.want(s), body, &ctl) {
+    let ctl = ReadControl { object: Some(&object), known: known.map(|(i, d)| (i, d)), hole_budget: policy.hole_budget() };
+    let out = match read_candidate_with(c, policy.coverage.max_body_size, |s| rules.hashes.want(s), body, &ctl) {
         Ok(o) => o,
         Err((reason, bytes)) => {
+            object.record(Counter::BytesRead, bytes);
             let r = FileResult::new(path, lossy, c.ident.size, Disposition::Error, vec![reason], vec![], true, bytes);
             return (r, Digests::default(), Evidence::default());
         }
     };
+    object.record(Counter::BytesRead, out.bytes_read);
+    object.record(Counter::HoleBytes, out.hole_bytes);
     let mut reasons = out.reasons;
     // Computed from the bytes just read, beside the scan: it changes neither what is read nor
     // when a read stops. Only a digest hashed now counts, not one stored by an earlier scan.
@@ -372,6 +366,9 @@ fn scan_one(
     if opts.duplicates.is_some_and(|d| d.wants(out.size)) {
         let full = out.digests.sha256.filter(|_| out.hashed.sha256 == out.size);
         evidence = if out.body_complete { Evidence::of_content(body, full) } else { Evidence { full, partial: None } };
+    } else if opts.walk.describe {
+        let full = out.digests.sha256.filter(|_| out.hashed.sha256 == out.size);
+        evidence.full = full.or_else(|| out.body_complete.then(|| sha2::Sha256::digest(&*body).into()));
     }
     let mut inspected = Inspected::default();
     let h = out.hashed;
@@ -384,8 +381,8 @@ fn scan_one(
     findings.extend(ids.drain(..).map(|i| finding(rules, Engine::Hash, i)));
     let mut view_missing = false;
     let container = if out.body_complete { container::detect(body) } else { None };
-    if out.body_complete {
-        let stop = Stop { cancel: opts.cancel.clone(), deadline: opts.deadline };
+    if out.body_complete && in_time(&object, &mut reasons) {
+        let stop = Stop::of(&opts.job);
         if rules.patterns.sig_count() > 0 {
             inspected.pattern = body.len() as u64;
         }
@@ -393,16 +390,22 @@ fn scan_one(
         // Never a silent NO_MATCH: partial findings are kept, coverage becomes PARTIAL.
         let raw = rules.patterns.matches_more(body, &mut ids, scratch);
         findings.extend(ids.drain(..).map(|i| finding(rules, Engine::Pattern, i)));
-        reasons.extend(raw.err().map(unfinished));
-        match match_views(rules, body, view, scratch, &stop, &mut findings, &mut inspected.pattern) {
-            // An empty file has nothing that a view could show.
-            Ok(built) => view_missing = !built && !body.is_empty(),
-            Err(e) => reasons.push(unfinished(e)),
+        if let Err(e) = raw {
+            unfinished(e, &opts.job, &mut reasons);
+        }
+        if in_time(&object, &mut reasons) {
+            match match_views(rules, body, view, scratch, &stop, &mut findings, &mut inspected.pattern) {
+                // An empty file has nothing that a view could show.
+                Ok(built) => view_missing = !built && !body.is_empty(),
+                Err(e) => unfinished(e, &opts.job, &mut reasons),
+            }
         }
         #[cfg(feature = "yara-engine")]
         if rules.yara.is_some() && stop.requested() {
-            reasons.push(Reason::ContentIncomplete);
-        } else if let (Some(scanner), Some(y)) = (_yara, rules.yara.as_ref()) {
+            unfinished(Unfinished::Stopped, &opts.job, &mut reasons);
+        } else if let (Some(scanner), Some(y)) = (_yara, rules.yara.as_ref())
+            && in_time(&object, &mut reasons)
+        {
             inspected.yara = body.len() as u64;
             match scanner.scan(body) {
                 Ok(res) => {
@@ -412,6 +415,7 @@ fn scan_one(
                         }
                         let (provider, src) = y.sources.get(r.namespace()).cloned().unwrap_or_default();
                         findings.push(Finding {
+                            class: rules.class_of(&provider, &src, r.identifier()),
                             engine: Engine::Yara,
                             rule_id: format!("{}:{}", src, r.identifier()),
                             rule_name: r.identifier().to_string(),
@@ -428,18 +432,43 @@ fn scan_one(
             }
         }
     }
-    // A detected file is reported with its SHA-256 (and the digest is cached with the result).
+    // After the rules, so that it can take nothing from them. What stops it is said as a reason of
+    // the file: what comes after that place is not known, and the file is not "nothing found".
+    let php = if opts.php_analysis && out.body_complete && !reasons.contains(&Reason::ChangedDuringScan) {
+        crate::intel::php::examine(body, &|| match opts.job.stop_reason() {
+            Some(_) => Some(crate::intel::php::Limit::Stopped),
+            None => object.check_stall().err().map(|_| crate::intel::php::Limit::Time),
+        })
+    } else {
+        Default::default()
+    };
+    if let Some(limit) = php.incomplete(c.path.as_os_str().as_bytes()) {
+        reasons.push(Reason::PhpAnalysisIncomplete(limit.to_string()));
+        if limit == "stopped" && opts.job.stop_reason() == Some(StopReason::Deadline) {
+            reasons.push(Reason::DeadlineReached);
+        }
+    }
+    // Rules for mail say nothing about other content. The match of another rule for the same pattern stays.
+    if findings.iter().any(|f| rules.mail_only(f)) && !(out.body_complete && mail::is_mail(body)) {
+        findings.retain(|f| !rules.mail_only(f));
+    }
+    let review = !findings.is_empty() || !php.suspicions().is_empty();
+    // A file to review is reported with its SHA-256 (and the digest is cached with the result).
     let mut digests = out.digests;
-    if !findings.is_empty() && out.body_complete && digests.sha256.is_none() {
+    if review && out.body_complete && digests.sha256.is_none() {
         digests.sha256 = Some(sha2::Sha256::digest(&*body).into());
     }
     // Rule files of this installation contain the text their rules look for. Only the exact
     // content counts, never the path, so nothing can hide next to them.
-    if !findings.is_empty() && out.body_complete && !rules.own_files.is_empty() && rules.own_files.contains(&crate::feeds::sha256_hex(body))
-    {
+    if review && out.body_complete && !rules.own_files.is_empty() && rules.own_files.contains(&crate::feeds::sha256_hex(body)) {
         let r = FileResult::new(path, lossy, out.size, Disposition::Skipped, vec![Reason::OwnRuleFile], vec![], false, out.bytes_read);
         return (r, digests, evidence);
     }
+    let context = if opts.observations && out.body_complete && !reasons.contains(&Reason::ChangedDuringScan) {
+        crate::intel::context::examine(&path, body, digests.sha256)
+    } else {
+        Default::default()
+    };
     // A container whose members are not unpacked is never presented as fully inspected (its
     // outer bytes were): NOT_UNPACKED, or PARTIAL if something else was also incomplete.
     if let Some(format) = container {
@@ -448,12 +477,27 @@ fn scan_one(
     let incomplete = !reasons.is_empty();
     let mut r = FileResult::new(path, lossy, out.size, Disposition::Scanned, reasons, findings, incomplete, out.bytes_read);
     r.inspected = inspected;
+    // After every engine: it adds a fact and takes nothing away from what they found.
+    if out.body_complete && crate::model::is_eicar(body) {
+        r.set_eicar();
+    }
     r.view_missing = view_missing;
+    r.context = context;
+    r.set_php(php);
     (r, digests, evidence)
 }
 
+/// Whether the next engine may start on this file. Once the file has used up its processing
+/// time the rest is left out and the file says so (never a silent NO_MATCH). A stop of the job
+/// is asked for separately ([`Stop`]).
+fn in_time(object: &ObjectBudget<'_>, reasons: &mut Vec<Reason>) -> bool {
+    let Err(e) = object.check_stall() else { return true };
+    reasons.push(e.reason());
+    false
+}
+
 /// Buffers of one worker, reused for every file. `body` and `view` hold at most
-/// `ScanOptions::max_body` bytes each: a view is never longer than the body it is made from.
+/// the policy's `max_body_size` bytes each: a view is never longer than the body it is made from.
 #[derive(Default)]
 struct Buffers {
     body: Vec<u8>,
@@ -462,15 +506,73 @@ struct Buffers {
     scratch: MatchScratch,
 }
 
-/// A file's result and, when duplicates are wanted, what their comparison keeps of it.
-type Scanned = (FileResult, Option<Box<Seen>>);
+/// What an integrity baseline needs of a file.
+#[derive(Debug)]
+pub struct Content {
+    pub meta: Meta,
+    /// SHA-256 of every byte, read in this scan, or why there is none.
+    pub sha256: Result<[u8; 32], Cause>,
+}
+
+impl Content {
+    /// The checksum that the scan of the file left behind; otherwise, for a file larger than the size limit, one more read.
+    /// It changes nothing in the result.
+    fn of(c: &Candidate, r: &FileResult, scanned: Option<[u8; 32]>, opts: &ScanOptions, buf: &mut Vec<u8>) -> Option<Box<Self>> {
+        let meta = c.meta()?;
+        let failed = Cause::of(&r.reasons, Cause::Interrupted)
+            .filter(|c| matches!(c, Cause::ChangedDuringScan | Cause::PermissionDenied | Cause::IoError));
+        let sha256 = match (failed, scanned) {
+            (Some(cause), _) => Err(cause),
+            (None, Some(d)) => Ok(d),
+            (None, None) => Self::read(c, opts, buf),
+        };
+        Some(Box::new(Content { meta, sha256 }))
+    }
+
+    fn read(c: &Candidate, opts: &ScanOptions, buf: &mut Vec<u8>) -> Result<[u8; 32], Cause> {
+        if let Some(r) = opts.job.stop_reason() {
+            return Err(stop_cause(r));
+        }
+        let object = opts.job.open_object().map_err(|_| Cause::Deadline)?;
+        let ctl = ReadControl { object: Some(&object), known: None, hole_budget: opts.job.policy().hole_budget() };
+        let want = |_| HashWant { sha256: true, ..HashWant::default() };
+        let cause = |r: &[Reason]| Cause::of(r, opts.job.stop_reason().map_or(Cause::Deadline, stop_cause));
+        let out = read_candidate_with(c, 0, want, buf, &ctl).map_err(|(r, bytes)| {
+            object.record(Counter::BytesReread, bytes);
+            cause(&[r]).unwrap_or(Cause::IoError)
+        })?;
+        object.record(Counter::BytesReread, out.bytes_read);
+        match cause(&out.reasons) {
+            Some(c) => Err(c),
+            None => out.digests.sha256.ok_or(Cause::IoError),
+        }
+    }
+}
+
+/// What the collector gets from the walker and the workers.
+enum Scanned {
+    /// A file's result and, when they are wanted, what the comparison of duplicates and a baseline keep of it.
+    File(FileResult, Option<Box<Seen>>, Option<Box<Content>>),
+    Object(Object),
+    NotListed(PathBuf, Reason),
+}
+
+/// What [`scan_with`] hands to its caller. The content, the objects and the directories that were not listed come only with
+/// [`WalkOptions::describe`]; a directory comes before everything in it.
+pub enum Event {
+    File(FileResult, Option<Box<Content>>),
+    Object(Object),
+    NotListed(PathBuf, Reason),
+    /// Nothing has arrived for a moment.
+    Idle,
+}
 
 fn worker(rx: &Mutex<Receiver<Candidate>>, tx: SyncSender<Scanned>, rules: &RuleSet, opts: &ScanOptions) {
-    let mut buf = Buffers { body: Vec::with_capacity(opts.max_body.min(1 << 20)), ..Buffers::default() };
+    let mut buf = Buffers { body: Vec::with_capacity(opts.job.policy().coverage.max_body_size.min(1 << 20)), ..Buffers::default() };
     #[cfg(feature = "yara-engine")]
     let mut scanner = rules.yara.as_ref().map(|y| {
         let mut s = yara_x::Scanner::new(&y.rules);
-        s.set_timeout(opts.yara_timeout);
+        s.set_timeout(opts.job.policy().yara_timeout());
         s
     });
     #[cfg(not(feature = "yara-engine"))]
@@ -482,10 +584,9 @@ fn worker(rx: &Mutex<Receiver<Candidate>>, tx: SyncSender<Scanned>, rules: &Rule
     loop {
         let next = rx.lock().expect("queue lock").recv();
         let Ok(c) = next else { break };
-        if cancelled(opts) {
-            // Dropping the queue receiver (on return) makes the walker's sends fail.
-            break;
-        }
+        // No permit: the scan stops. Dropping the queue receiver (on return) makes the
+        // walker's sends fail.
+        let Ok(permit) = opts.job.worker_permit() else { break };
         let (r, evidence) = scan_cached(&c, rules, opts, scanner.as_mut(), &mut buf, conn.as_ref());
         let seen = opts.duplicates.map(|_| {
             let dev = (c.ident.dev_major, c.ident.dev_minor);
@@ -496,7 +597,9 @@ fn worker(rx: &Mutex<Receiver<Candidate>>, tx: SyncSender<Scanned>, rules: &Rule
             });
             Box::new(Seen::new(c.ident, c.storage, evidence, &r, share))
         });
-        if tx.send((r, seen)).is_err() {
+        let content = if opts.walk.describe { Content::of(&c, &r, evidence.full, opts, &mut buf.body) } else { None };
+        drop(permit); // Not held while the collector is behind.
+        if tx.send(Scanned::File(r, seen, content)).is_err() {
             break;
         }
     }
@@ -524,9 +627,15 @@ fn duplicate_reads(rx: &Mutex<Receiver<Task>>, tx: &SyncSender<Done>, opts: &Sca
         let Ok(t) = next else { break };
         answer(&t, tx, || {
             crate::platform::failure::fault_point("duplicate_read");
-            let ctl =
-                ReadControl { cancel: opts.cancel.as_ref(), deadline: opts.file_deadline(), known: None, hole_budget: opts.hole_budget };
-            t.perform(&ctl, &mut body)
+            let _permit = match opts.job.worker_permit() {
+                Ok(p) => p,
+                Err(r) => return t.failed(stop_cause(r)),
+            };
+            let Ok(object) = opts.job.open_object() else { return t.failed(Cause::Deadline) };
+            let ctl = ReadControl { object: Some(&object), known: None, hole_budget: opts.job.policy().hole_budget() };
+            let done = t.perform(&ctl, &mut body);
+            object.record(Counter::BytesReread, done.bytes_read());
+            done
         });
     }
 }
@@ -537,15 +646,30 @@ fn answer(t: &Task, tx: &SyncSender<Done>, read: impl FnOnce() -> Done) {
     a.done = Some(read());
 }
 
+/// How long the collector waits before it looks whether something else is due.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The next item; None: there will be no more. Calls `tick` while it waits.
+fn wait_for<T>(rx: &Receiver<T>, tick: &mut dyn FnMut()) -> Option<T> {
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(x) => return Some(x),
+            Err(RecvTimeoutError::Timeout) => tick(),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 /// Run the stages of the comparison on the workers behind `tx` and `rx`. At most `window`
 /// tasks are under way, which both queues can hold, so neither side ever blocks the other.
 fn compare_duplicates(
     plan: &mut Plan,
-    files: &[FileResult],
+    files: &[FileEntry],
     tx: &SyncSender<Task>,
     rx: &Receiver<Done>,
     window: usize,
     opts: &ScanOptions,
+    tick: &mut dyn FnMut(),
 ) {
     for stage in [Stage::Partial, Stage::Full, Stage::Recheck] {
         let mut slots = plan.slots(stage).into_iter();
@@ -555,10 +679,8 @@ fn compare_duplicates(
                 && let Some(slot) = slots.next()
             {
                 let t = plan.task(slot, stage, files);
-                if cancelled(opts) {
-                    plan.apply(t.failed(Cause::Interrupted));
-                } else if opts.deadline.is_some_and(|d| Instant::now() >= d) {
-                    plan.apply(t.failed(Cause::Deadline));
+                if let Some(r) = opts.job.stop_reason() {
+                    plan.apply(t.failed(stop_cause(r)));
                 } else if tx.send(t).is_ok() {
                     under_way += 1;
                 } else {
@@ -568,15 +690,20 @@ fn compare_duplicates(
             if under_way == 0 {
                 break;
             }
-            let Ok(d) = rx.recv() else { return };
+            let Some(d) = wait_for(rx, tick) else { return };
             plan.apply(d);
             under_way -= 1;
         }
     }
 }
 
+/// Why a duplicate candidate was not read when the scan stopped.
+fn stop_cause(r: StopReason) -> Cause {
+    if r == StopReason::Deadline { Cause::Deadline } else { Cause::Interrupted }
+}
+
 fn cancelled(opts: &ScanOptions) -> bool {
-    opts.cancel.as_ref().is_some_and(|c| c.requested().is_some())
+    opts.job.stop_reason().is_some()
 }
 
 /// Scan `roots` and return every per-file result (sorted by path for determinism, SEC-013).
@@ -586,7 +713,35 @@ pub fn scan(roots: &[PathBuf], rules: &RuleSet, opts: &ScanOptions) -> Vec<FileR
 
 /// [`scan`], plus the duplicate report when [`ScanOptions::duplicates`] asks for one.
 pub fn scan_all(roots: &[PathBuf], rules: &RuleSet, opts: &ScanOptions) -> (Vec<FileResult>, Option<DuplicateReport>) {
-    let workers = opts.workers.max(1);
+    let mut results = Vec::new();
+    let (_, duplicates) = scan_with(roots, rules, opts, false, &mut |e| {
+        if let Event::File(r, _) = e {
+            results.push(r);
+        }
+    });
+    in_path_order(&mut results);
+    (results, duplicates)
+}
+
+/// The order of the results in a report.
+pub fn in_path_order(results: &mut [FileResult]) {
+    results.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.path_bytes.cmp(&b.path_bytes)));
+}
+
+/// Scan `roots` without keeping the results: `receive` gets each one as soon as it is there, in no
+/// particular order and on the calling thread. The workers wait while it is busy (their queue is bounded).
+/// While nothing arrives it is called with [`Event::Idle`] about every [`TICK`], also during the duplicate comparison.
+/// Returns the duplicate report and, if `entries` or the duplicates need every path, a short record of
+/// every result.
+pub fn scan_with(
+    roots: &[PathBuf],
+    rules: &RuleSet,
+    opts: &ScanOptions,
+    entries: bool,
+    receive: &mut dyn FnMut(Event),
+) -> (Vec<FileEntry>, Option<DuplicateReport>) {
+    let entries = entries || opts.duplicates.is_some();
+    let workers = opts.job.grants().workers.max(1);
     let (ctx, crx) = sync_channel::<Candidate>(workers * 64);
     let (rtx, rrx) = sync_channel::<Scanned>(workers * 64);
     let crx = Arc::new(Mutex::new(crx));
@@ -625,10 +780,16 @@ pub fn scan_all(roots: &[PathBuf], rules: &RuleSet, opts: &ScanOptions) -> (Vec<
                     let _ = ctx.send(c);
                 }
                 WalkEvent::Skipped { path, size, reason } => {
-                    let _ = wtx.send((not_scanned(&path, size, Disposition::Skipped, reason), None));
+                    let _ = wtx.send(Scanned::File(not_scanned(&path, size, Disposition::Skipped, reason), None, None));
                 }
                 WalkEvent::Error { path, reason } => {
-                    let _ = wtx.send((not_scanned(&path, 0, Disposition::Error, reason), None));
+                    let _ = wtx.send(Scanned::File(not_scanned(&path, 0, Disposition::Error, reason), None, None));
+                }
+                WalkEvent::Object(o) => {
+                    let _ = wtx.send(Scanned::Object(o));
+                }
+                WalkEvent::NotListed { path, reason } => {
+                    let _ = wtx.send(Scanned::NotListed(path, reason));
                 }
             });
             // Dropping ctx closes the work queue; workers exit when it drains.
@@ -636,21 +797,34 @@ pub fn scan_all(roots: &[PathBuf], rules: &RuleSet, opts: &ScanOptions) -> (Vec<
         drop(rtx);
         let mut seen = Vec::new();
         let mut undiscovered = 0;
-        for (r, d) in rrx.iter() {
+        while let Some(s) = wait_for(&rrx, &mut || receive(Event::Idle)) {
+            let (r, d, content) = match s {
+                Scanned::File(r, d, content) => (r, d, content),
+                Scanned::Object(o) => {
+                    receive(Event::Object(o));
+                    continue;
+                }
+                Scanned::NotListed(path, reason) => {
+                    receive(Event::NotListed(path, reason));
+                    continue;
+                }
+            };
             undiscovered += u64::from(d.is_none() && r.disposition == Disposition::Error);
-            seen.extend(d.map(|d| d.at(results.len())));
-            results.push(r);
+            if entries {
+                seen.extend(d.map(|d| d.at(results.len())));
+                results.push(FileEntry::of(&r));
+            }
+            receive(Event::File(r, content));
         }
         // Every file has been scanned (or the scan was cancelled); the workers now wait here.
         if let (Some(o), Some(ttx), Some(drx)) = (opts.duplicates, ttx, drx) {
             crate::platform::failure::fault_point("before_duplicates");
             let mut plan = Plan::new(seen, o);
             plan.undiscovered(undiscovered);
-            compare_duplicates(&mut plan, &results, &ttx, &drx, workers * 2, opts);
-            duplicates = Some(plan.finish(&results, cancelled(opts)));
+            compare_duplicates(&mut plan, &results, &ttx, &drx, workers * 2, opts, &mut || receive(Event::Idle));
+            duplicates = Some(plan.finish(&results, roots, cancelled(opts)));
         }
     });
-    results.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.path_bytes.cmp(&b.path_bytes)));
     (results, duplicates)
 }
 
@@ -692,8 +866,23 @@ mod tests {
                 author: None,
                 rule_metadata: Default::default(),
                 content_view: None,
+                class: Default::default(),
             }
         );
+    }
+
+    #[test]
+    fn the_collector_looks_after_other_work_while_no_result_arrives() {
+        let (tx, rx) = sync_channel(1);
+        let mut ticks = 0;
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(TICK * 5);
+            tx.send(7).unwrap();
+        });
+        assert_eq!(wait_for(&rx, &mut || ticks += 1), Some(7));
+        assert!(ticks > 0);
+        sender.join().unwrap();
+        assert_eq!(wait_for(&rx, &mut || ()), None);
     }
 
     /// One worker dies, others live on: without an answer for its task the coordinator would
@@ -707,7 +896,7 @@ mod tests {
             r.path_bytes = format!("/{i}").into_bytes();
             let ident = Identity { dev_major: 0, dev_minor: 0, ino: i, size: 1, mtime: (0, 0), ctime: (0, 0) };
             seen.push(Seen::new(ident, Default::default(), Evidence::default(), &r, false).at(files.len()));
-            files.push(r);
+            files.push(FileEntry::of(&r));
         }
         let plan = Plan::new(seen, duplicates::Options { min_size: 1 });
         let t = plan.task(plan.slots(Stage::Full)[0], Stage::Full, &files);

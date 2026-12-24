@@ -1,0 +1,3 @@
+S.Text;Target:7,Container:CL_TYPE_ANY;((0|1)&2)|3;6162;6364;6566;6162??64
+S.Pcre;Engine:81-255,Target:0;1;6162;0/ab/
+ab ef cd

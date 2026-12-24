@@ -31,10 +31,13 @@ pub mod metrics;
 pub mod model;
 pub mod platform;
 pub mod reporting;
+pub mod ruleset;
 pub mod scanjob;
+pub mod selftest;
 pub mod signatures;
 pub mod state;
 
-#[cfg(test)]
+// One helper for the tests and for `selftest`, which uses a part of it.
+#[allow(dead_code)]
 #[path = "../tests/support/private_dir.rs"]
 mod private_dir;

@@ -1,0 +1,6 @@
+<p><?= $a[1]->b(name: 'c') ?></p>
+<?php #[A] final class B extends C { public ?int $x = null; function &f(D|E $a = [1, 'b' => 2]): static { return new class(1) {}; } }
+$x = match(true) { $a, $b => fn($y) => $y ^ 'z', default => <<<X
+  {$a["b"]} text
+  X . chr(0x41) };
+$y = static function () use (&$x) { do { `ls $x`; } while (!$x--); }; /* end */ __halt_compiler(); '

@@ -18,7 +18,7 @@
 // Assisted-by: Claude Code (Anthropic) — application path trust rules and their validation
 // Assisted-by: Claude Code (Anthropic) — unmanaged-entry violation
 // =============================================================================
-//! PathResolver — the single authority for application paths (HLD-AMD §2.3).
+//! PathResolver — the single authority for application paths.
 //!
 //! P1 implements resolution only (no configuration schema yet, P2).
 //! * **System**: FHS (§2.1).
@@ -59,6 +59,10 @@ pub struct Paths {
     pub share_feeds: PathBuf,
     /// Package-owned signature snapshots (`/usr/share/imvscan/signatures/<provider>`).
     pub share_signatures: PathBuf,
+    /// Version of the package-owned signature snapshots (`/usr/share/imvscan/rule-set.json`).
+    pub baseline_set: PathBuf,
+    /// Signed rule set of the package imvscan-rules (`/usr/share/imvscan-rules`).
+    pub share_rules: PathBuf,
     /// Administrator feed settings (`/etc/imvscan/feeds.d`).
     pub etc_feeds: PathBuf,
     /// Credential files, referenced by name only (`/etc/imvscan/secrets.d`).
@@ -67,6 +71,8 @@ pub struct Paths {
     pub rules_d: PathBuf,
     /// Accepted raw feed snapshots (`/var/lib/imvscan/feeds`).
     pub feeds_state: PathBuf,
+    /// Downloaded signed rule sets (`/var/lib/imvscan/rule-sets/<version>`).
+    pub rule_sets: PathBuf,
     /// Signature generations (`/var/lib/imvscan/signatures`).
     pub signatures: PathBuf,
     /// Lock files (`/run/imvscan/locks`).
@@ -83,6 +89,8 @@ pub struct Paths {
     pub reports: PathBuf,
     /// Metrics snapshots (`/var/lib/imvscan/metrics`).
     pub metrics: PathBuf,
+    /// Local integrity baselines (`/var/lib/imvscan/baselines`).
+    pub baselines: PathBuf,
 }
 
 #[derive(Debug)]
@@ -254,10 +262,13 @@ impl Paths {
             mode,
             share_feeds: under(root, "/usr/share/imvscan/feeds"),
             share_signatures: under(root, "/usr/share/imvscan/signatures"),
+            baseline_set: under(root, "/usr/share/imvscan/rule-set.json"),
+            share_rules: under(root, "/usr/share/imvscan-rules"),
             etc_feeds: under(root, "/etc/imvscan/feeds.d"),
             secrets: under(root, "/etc/imvscan/secrets.d"),
             rules_d: under(root, "/etc/imvscan/rules.d"),
             feeds_state: under(root, "/var/lib/imvscan/feeds"),
+            rule_sets: under(root, "/var/lib/imvscan/rule-sets"),
             signatures: under(root, "/var/lib/imvscan/signatures"),
             locks: under(root, "/run/imvscan/locks"),
             defaults_file: under(root, "/usr/share/imvscan/defaults/imvscan.toml"),
@@ -266,6 +277,7 @@ impl Paths {
             db_dir: under(root, "/var/lib/imvscan/db"),
             reports: under(root, "/var/lib/imvscan/reports"),
             metrics: under(root, "/var/lib/imvscan/metrics"),
+            baselines: under(root, "/var/lib/imvscan/baselines"),
         }
     }
 
@@ -304,10 +316,13 @@ impl Paths {
                 // Package-owned definitions are always read from the read-only package location.
                 share_feeds: PathBuf::from("/usr/share/imvscan/feeds"),
                 share_signatures: PathBuf::from("/usr/share/imvscan/signatures"),
+                baseline_set: PathBuf::from("/usr/share/imvscan/rule-set.json"),
+                share_rules: PathBuf::from("/usr/share/imvscan-rules"),
                 etc_feeds: config.join("feeds.d"),
                 secrets: config.join("secrets.d"),
                 rules_d: config.join("rules.d"),
                 feeds_state: state.join("feeds"),
+                rule_sets: state.join("rule-sets"),
                 signatures: state.join("signatures"),
                 locks: runtime.join("locks"),
                 defaults_file: PathBuf::from("/usr/share/imvscan/defaults/imvscan.toml"),
@@ -316,6 +331,7 @@ impl Paths {
                 db_dir: state.join("db"),
                 reports: state.join("reports"),
                 metrics: state.join("metrics"),
+                baselines: state.join("baselines"),
             });
         }
         Ok(Paths::fhs(Path::new("/"), Mode::System))
@@ -327,18 +343,21 @@ impl Paths {
         let mut v: Vec<&Path> = vec![
             &self.share_feeds,
             &self.share_signatures,
+            &self.share_rules,
             &self.etc_feeds,
             &self.secrets,
             &self.rules_d,
             &self.feeds_state,
+            &self.rule_sets,
             &self.signatures,
             &self.locks,
             &self.conf_d,
             &self.db_dir,
             &self.reports,
             &self.metrics,
+            &self.baselines,
         ];
-        v.extend([&self.defaults_file, &self.config_file].into_iter().filter_map(|f| f.parent()));
+        v.extend([&self.baseline_set, &self.defaults_file, &self.config_file].into_iter().filter_map(|f| f.parent()));
         v
     }
 

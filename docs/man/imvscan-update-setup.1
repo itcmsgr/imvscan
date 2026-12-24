@@ -1,0 +1,37 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-update-setup 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-update\-setup \- Set up a provider: files, key and first update. Nothing changes before the last question
+.SH SYNOPSIS
+\fBimvscan\-update setup\fR [\fB\-\-from\fR] [\fB\-\-root\fR] [\fB\-\-databases\fR] [\fB\-\-key\-file\fR] [\fB\-\-key\-stdin\fR] [\fB\-\-yes\fR] [\fB\-\-no\-update\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPROVIDER\fR> 
+.SH DESCRIPTION
+Set up a provider: files, key and first update. Nothing changes before the last question
+.SH OPTIONS
+.TP
+\fB\-\-from\fR \fI<DIR>\fR
+Read the files from this directory, for example that of FreshClam. It is only read
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Use DIR instead of the system directories
+.TP
+\fB\-\-databases\fR \fI<FILES>\fR
+Files to use, separated by commas. Default: those that the definition suggests
+.TP
+\fB\-\-key\-file\fR \fI<FILE>\fR
+Read the key from a file; the file is not changed
+.TP
+\fB\-\-key\-stdin\fR
+Read the key from standard input
+.TP
+\fB\-\-yes\fR
+Ask nothing. You confirm that your terms with the provider permit the use on this server
+.TP
+\fB\-\-no\-update\fR
+Only store the settings
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPROVIDER\fR>
+Provider id

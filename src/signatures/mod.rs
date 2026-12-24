@@ -23,10 +23,10 @@
 //! `duplicate_aliases` is a subset of supported (identity preserved, data shared).
 //!
 //! Formats are recognised by file name:
-//! * ClamAV `.hdb` `.hsb` `.ndb`; LMD `md5v2.dat` `sha256v2.dat` `hex.dat` and
+//! * ClamAV `.hdb` `.hsb` `.ndb` `.ldb`; LMD `md5v2.dat` `sha256v2.dat` `hex.dat` and
 //!   `custom.{md5,sha256,hex}.dat`; YARA `.yar` `.yara`.
 //! * Deferred (records counted, nothing loaded): `.ign` `.ign2` `.fp` `.sfp`
-//!   `.ldb` `.ldu` `.mdb` `.msb` `.imp` `.pdb` `.gdb` `.wdb` `.cdb` `.idb`
+//!   `.ldu` `.mdb` `.msb` `.imp` `.pdb` `.gdb` `.wdb` `.cdb` `.idb`
 //!   `.ftm` `.cbc` `.hdu` `.hsu` `.ndu`, LMD `csig.dat` `custom.csig.dat`.
 //! * Containers (`.cvd` `.cld` `.cud`, LMD `compiled.yarc`): counted per file,
 //!   not opened (extraction needs authorization, ADR-038).
@@ -38,10 +38,13 @@
 pub mod body;
 pub mod exclusions;
 pub mod hashdb;
+pub mod logical;
 pub mod ndb;
 pub mod normalize;
 #[cfg(feature = "yara-engine")]
 pub mod yara;
+#[cfg(feature = "yara-engine")]
+mod yara_identity;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
@@ -50,6 +53,8 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::model::{Finding, FindingClass};
 
 /// Metadata for one compiled detection rule (provenance, SEC-017), as resolved from a
 /// [`RuleTable`] for a hit. `rule_id` is `source:line:name`.
@@ -177,6 +182,7 @@ pub enum Format {
     Hdb,
     Hsb,
     Ndb,
+    Ldb,
     LmdMd5,
     LmdSha256,
     LmdHex,
@@ -193,6 +199,7 @@ impl Format {
             Format::Hdb => "hdb",
             Format::Hsb => "hsb",
             Format::Ndb => "ndb",
+            Format::Ldb => "ldb",
             Format::LmdMd5 => "lmd_md5",
             Format::LmdSha256 => "lmd_sha256",
             Format::LmdHex => "lmd_hex",
@@ -220,12 +227,12 @@ impl Format {
                 "hdb" => Format::Hdb,
                 "hsb" => Format::Hsb,
                 "ndb" => Format::Ndb,
+                "ldb" => Format::Ldb,
                 "yar" | "yara" => Format::Yara,
                 "ign" => Format::Exclusion("ign"),
                 "ign2" => Format::Exclusion("ign2"),
                 "fp" => Format::Deferred("fp"),
                 "sfp" => Format::Deferred("sfp"),
-                "ldb" => Format::Deferred("ldb"),
                 "ldu" => Format::Deferred("ldu"),
                 "mdb" => Format::Deferred("mdb"),
                 "msb" => Format::Deferred("msb"),
@@ -405,6 +412,47 @@ pub struct RuleSet {
     pub timings: LoadTimings,
     /// SHA-256 (hex) of the rule files of this installation (see `Reason::OwnRuleFile`).
     pub own_files: std::collections::BTreeSet<String>,
+    /// The sources whose rules are not for malware. Every other source is.
+    pub other_sources: Vec<OtherSource>,
+    /// The words of a provider in the names of its rules that say the same about one rule of a malware source.
+    pub other_names: Vec<OtherName>,
+}
+
+/// Rules of a provider that are not for malware by their name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherName {
+    pub provider: String,
+    pub name: crate::feeds::databases::RuleName,
+}
+
+/// A source whose matches are no detections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherSource {
+    pub provider: String,
+    pub source: String,
+    pub class: FindingClass,
+    /// A match counts only in mail.
+    pub mail_only: bool,
+}
+
+impl RuleSet {
+    fn other_source(&self, provider: &str, source: &str) -> Option<&OtherSource> {
+        self.other_sources.iter().find(|o| o.provider == provider && o.source == source)
+    }
+
+    /// The class of the source decides; in a source for malware also a word in the name of the rule.
+    pub fn class_of(&self, provider: &str, source: &str, rule: &str) -> FindingClass {
+        if let Some(o) = self.other_source(provider, source) {
+            return o.class;
+        }
+        let own = self.other_names.iter().find(|n| n.provider == provider && n.name.matches(rule));
+        own.map_or(FindingClass::Malware, |n| FindingClass::of_category(Some(&n.name.category)))
+    }
+
+    /// The match counts only if the content is mail.
+    pub fn mail_only(&self, f: &Finding) -> bool {
+        self.other_source(&f.provider, &f.source).is_some_and(|o| o.mail_only)
+    }
 }
 
 pub fn display_name(p: &Path) -> String {
@@ -717,6 +765,7 @@ pub fn load_sources_verified(
             Format::LmdMd5 => hashdb::parse_line(lineno, content(line), hashdb::Family::Md5, cov_ref, h, &mut meta, keep),
             Format::LmdSha256 => hashdb::parse_line(lineno, content(line), hashdb::Family::Sha256, cov_ref, h, &mut meta, keep),
             Format::Ndb => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| ndb::parse_ndb(l, cov_ref, p, m, k)),
+            Format::Ldb => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| logical::parse_ldb(l, cov_ref, p, m, k)),
             Format::LmdHex => parse_one_line(lineno, line, &mut meta, keep, |l, m, k| ndb::parse_lmd_hex(l, cov_ref, &mut p.raw, m, k)),
             Format::Deferred(_) => count_record(line, cov_ref, &deferred_reason),
             // Handled above; never streamed.
@@ -786,6 +835,8 @@ pub fn load_sources_verified(
         coverage,
         timings: LoadTimings { parse_ms, ac_build_ms, yara_compile_ms },
         own_files: Default::default(),
+        other_sources: Vec::new(),
+        other_names: Vec::new(),
     })
 }
 
@@ -799,7 +850,7 @@ impl CoverageReport {
         for s in &self.sources {
             match s.format.as_str() {
                 "hdb" | "hsb" | "lmd_md5" | "lmd_sha256" => totals.hash_rules += s.native_supported,
-                "ndb" | "lmd_hex" => totals.pattern_rules += s.native_supported,
+                "ndb" | "ldb" | "lmd_hex" => totals.pattern_rules += s.native_supported,
                 "yara" => totals.yara_rules += s.native_supported,
                 _ => {}
             }
@@ -904,6 +955,7 @@ mod stream_tests {
                 Format::LmdMd5 => hashdb::parse(&bytes, hashdb::Family::Md5, &mut cov, &mut hashes, &mut meta, keep_all),
                 Format::LmdSha256 => hashdb::parse(&bytes, hashdb::Family::Sha256, &mut cov, &mut hashes, &mut meta, keep_all),
                 Format::Ndb => ndb::parse_ndb(&bytes, &mut cov, &mut patterns, &mut meta, keep_all),
+                Format::Ldb => logical::parse_ldb(&bytes, &mut cov, &mut patterns, &mut meta, keep_all),
                 Format::LmdHex => ndb::parse_lmd_hex(&bytes, &mut cov, &mut patterns.raw, &mut meta, keep_all),
                 Format::Deferred(n) => {
                     for (_, line) in lines(&bytes) {
@@ -1079,9 +1131,9 @@ mod stream_tests {
     fn stream_lines_equal_whole_file_lines() {
         let d = Dir::new("lines");
         for (n, case) in [&b""[..], b"\n", b"\n\n", b"a", b"a\n", b"a\r\nb", b"a\n\nb\n", b"\r\n\r", b"x\ry\n z \n"].iter().enumerate() {
-            let name = format!("c{n}.ldb");
+            let name = format!("c{n}.mdb");
             d.w(&name, case);
-            let src = Source { provider: "local".into(), path: d.0.join(&name), format: Format::Deferred("ldb") };
+            let src = Source { provider: "local".into(), path: d.0.join(&name), format: Format::Deferred("mdb") };
             let mut o = Opened::open(&src, false).unwrap();
             let mut got = Vec::new();
             o.for_each_line(&mut |i, l| got.push((i, content(l).to_vec()))).unwrap();

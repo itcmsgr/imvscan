@@ -24,15 +24,175 @@
       "items": {
         "type": "string"
       }
+    },
+    "not_used": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/not_used"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider_warning"
+      }
+    },
+    "included_rules": {
+      "$ref": "#/$defs/included_rules"
     }
   },
   "required": [
     "mode",
     "current",
-    "generations"
+    "generations",
+    "not_used",
+    "warnings",
+    "included_rules"
   ],
   "additionalProperties": false,
   "$defs": {
+    "included_rules": {
+      "type": "object",
+      "properties": {
+        "in_use": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "age_days": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "program",
+                    "package",
+                    "download"
+                  ]
+                },
+                "signature": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "program_package",
+                    "revoked",
+                    "not_checked"
+                  ]
+                },
+                "signed_by": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "date",
+                "age_days",
+                "origin",
+                "signature",
+                "signed_by",
+                "detail"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program_package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "not_used": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "origin": {
+                "type": "string",
+                "enum": [
+                  "package",
+                  "download"
+                ]
+              },
+              "version": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "origin",
+              "version",
+              "state",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "in_use",
+        "program_package",
+        "not_used",
+        "warnings"
+      ],
+      "additionalProperties": false
+    },
     "mode": {
       "type": "string",
       "enum": [
@@ -40,6 +200,85 @@
         "user",
         "portable"
       ]
+    },
+    "not_used": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "settings_invalid",
+            "not_recorded"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules_not_used": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_generation": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "reasons",
+        "rules_not_used",
+        "in_generation"
+      ],
+      "additionalProperties": false
+    },
+    "provider_warning": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "expired_permitted",
+            "renewal_due",
+            "stale",
+            "no_data",
+            "not_compiled",
+            "no_active_rules",
+            "not_supported",
+            "left_out"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "text"
+      ],
+      "additionalProperties": false
     }
   }
 }

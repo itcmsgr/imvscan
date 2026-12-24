@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-list:0.6",
+  "$id": "urn:imvscan:schema:report-list:0.7",
   "title": "imvscan report list --json output",
   "description": "JSON written to stdout by `imvscan report list --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "type": "object",
   "properties": {
     "scans": {
@@ -83,6 +83,8 @@
               "enum": [
                 "COMPLETE_NO_MATCH",
                 "DETECTED",
+                "SUSPICIOUS",
+                "TEST_FILE",
                 "INCOMPLETE"
               ]
             },
@@ -162,6 +164,36 @@
           ]
         },
         "files_detected": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_suspicious": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_other_findings": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_test": {
           "anyOf": [
             {
               "type": "integer"
@@ -280,6 +312,9 @@
         "files_hash_reevaluated",
         "files_incomplete",
         "files_detected",
+        "files_suspicious",
+        "files_other_findings",
+        "files_test",
         "findings",
         "corpus_bytes",
         "bytes_read",

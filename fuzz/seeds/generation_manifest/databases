@@ -1,0 +1,116 @@
+{
+ "schema": "imvscan-generation-1",
+ "id": "000001",
+ "created_at": "2026-12-24T00:00:00.000Z",
+ "engine_version": "0.3.0",
+ "yara_mode": "pulley",
+ "sources": [
+  {
+   "provider": "local",
+   "path": "sources/local/a.ndb",
+   "format": "ndb",
+   "size": 38,
+   "sha256": "c60d215ea23ce51e6583b4f483c852a63dfe357f3d89d93269c242a697d55a12"
+  },
+  {
+   "provider": "local",
+   "path": "sources/local/c.hdb",
+   "format": "hdb",
+   "size": 44,
+   "sha256": "046cb9fb99ba1753b52678633e90a6f3e4b38874d0e77fd65de640d5d7abf5b0"
+  },
+  {
+   "provider": "local",
+   "path": "sources/local/d.cdb",
+   "format": "cdb",
+   "size": 37,
+   "sha256": "261a79f31743238d3e7619615c469c085ead3a7177b05a5a21f7d9cc9f206990"
+  }
+ ],
+ "excluded_providers": [
+  {
+   "provider": "other",
+   "reasons": [
+    "disabled"
+   ]
+  }
+ ],
+ "global_exclusion_providers": [
+  "local"
+ ],
+ "coverage": {
+  "by_provider": {
+   "local": {
+    "rules_active": 2,
+    "rules_suppressed": 0
+   }
+  },
+  "sources": [
+   {
+    "provider": "local",
+    "source": "a.ndb",
+    "format": "ndb",
+    "physical_lines": 1,
+    "non_rule_lines": 0,
+    "native_supported": 1,
+    "duplicate_aliases": 0,
+    "suppressed": 0,
+    "exclusion_entries": 0,
+    "unsupported": {},
+    "invalid": {},
+    "original_bytes": 38,
+    "parse_ms": 0
+   },
+   {
+    "provider": "local",
+    "source": "c.hdb",
+    "format": "hdb",
+    "physical_lines": 1,
+    "non_rule_lines": 0,
+    "native_supported": 1,
+    "duplicate_aliases": 0,
+    "suppressed": 0,
+    "exclusion_entries": 0,
+    "unsupported": {},
+    "invalid": {},
+    "original_bytes": 44,
+    "parse_ms": 0
+   },
+   {
+    "provider": "local",
+    "source": "d.cdb",
+    "format": "cdb",
+    "physical_lines": 1,
+    "non_rule_lines": 0,
+    "native_supported": 0,
+    "duplicate_aliases": 0,
+    "suppressed": 0,
+    "exclusion_entries": 0,
+    "unsupported": {
+     "format_deferred_cdb": 1
+    },
+    "invalid": {},
+    "original_bytes": 37,
+    "parse_ms": 0
+   }
+  ]
+ },
+ "compile_duration_ms": 1,
+ "load_timings": {},
+ "compiled_size_bytes": 1,
+ "load_peak_rss_bytes": 1048576,
+ "databases": [
+  {
+   "provider": "local",
+   "file": "a.ndb",
+   "selected": true,
+   "category": "pua",
+   "applies_to": "mail"
+  },
+  {
+   "provider": "local",
+   "file": "x.ndb",
+   "selected": false
+  }
+ ]
+}

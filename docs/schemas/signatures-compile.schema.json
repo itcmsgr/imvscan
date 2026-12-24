@@ -12,6 +12,12 @@
     "activated": {
       "type": "boolean"
     },
+    "withheld": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider_without_rules"
+      }
+    },
     "compile_duration_ms": {
       "type": "integer",
       "minimum": 0
@@ -66,6 +72,7 @@
   "required": [
     "generation",
     "activated",
+    "withheld",
     "compile_duration_ms",
     "compiled_size_bytes",
     "load_peak_rss_bytes",
@@ -220,6 +227,39 @@
         "parse_ms",
         "ac_build_ms",
         "yara_compile_ms"
+      ],
+      "additionalProperties": false
+    },
+    "provider_without_rules": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "rules_before": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules_after": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "rules_before",
+        "rules_after",
+        "snapshot"
       ],
       "additionalProperties": false
     }

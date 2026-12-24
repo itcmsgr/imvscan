@@ -19,4 +19,9 @@
 //! They only report. Nothing here opens files by itself, starts threads or changes the
 //! malware verdict of a file.
 
+pub mod baseline;
+pub mod cms;
+pub mod context;
 pub mod duplicates;
+pub mod php;
+pub mod sites;

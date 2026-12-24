@@ -81,8 +81,10 @@ impl Root {
 }
 
 /// The EICAR anti-virus test string, assembled at runtime (never stored contiguously here).
+/// One byte stands before it, so the file is not the official test file (tests/eicar_test_file.rs) and
+/// a rule that matches it is an ordinary detection.
 fn eicar() -> Vec<u8> {
-    [r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
+    ["#", r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -92,7 +94,7 @@ fn hex(b: &[u8]) -> String {
 /// One local body rule for EICAR; the tree holds the EICAR file and a clean file.
 fn setup(r: &Root) {
     let e = eicar();
-    assert_eq!(e.len(), 68);
+    assert_eq!(e.len(), 69);
     r.w("etc/imvscan/rules.d/local.ndb", format!("Test.EICAR:0:*:{}\n", hex(&e)).as_bytes());
     r.w("tree/eicar.com", &e);
     r.w("tree/clean.txt", b"nothing to see here");

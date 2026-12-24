@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-selftest 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-selftest \- Test the scanner itself with harmless test files (exit 0: passed)
+.SH SYNOPSIS
+\fBimvscan selftest\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Test the scanner itself with harmless test files (exit 0: passed).
+.PP
+Runs a real scan with a few test rules on test files in a private temporary directory: hash, literal and YARA match, the EICAR test file, files that must not match, the report and the exit codes. Then it loads the installed rules and says whether they are active. It reads none of your files, needs no network and writes nothing to the scan history, cache, reports or metrics. A passed test proves that the scanner works; it says nothing about malware on this server. Exit 0: passed (also when the first scan still has to prepare the installed rules); 2: interrupted; 3: no temporary directory, or the installed rules cannot be used; 4: a step of the scanner failed.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Output JSON instead of human\-readable text
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.3.0)

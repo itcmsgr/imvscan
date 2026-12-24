@@ -26,11 +26,15 @@
 //!   other rules fail. Received = declared rules; supported = compiled rules;
 //!   dropped rules are classified from the compiler errors (unknown module →
 //!   unsupported, other → invalid).
+//! * Exact duplicates ([`super::yara_identity`]) are counted for the active rules, also between files.
+//!   YARA-X refuses a second rule of the same name in one file. If it is a copy of the first, nothing
+//!   is lost: it is counted as active and as a duplicate. With other content it is invalid.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exclusions::Exclusions;
+use super::yara_identity::{Declared, Identity, declared};
 use super::{MAX_RULE_FILE, Source, SourceCoverage};
 
 pub struct YaraRules {
@@ -91,6 +95,55 @@ pub fn declared_rules(text: &str) -> u64 {
         }
     }
     n
+}
+
+/// The declarations of one file, and which of them YARA-X did not take because the name was in use.
+#[derive(Default)]
+struct Names {
+    /// Name → identity of the first declaration, number of later ones, number of copies among them.
+    /// Empty if the text was not understood; nothing is called a duplicate then.
+    declared: HashMap<String, (Identity, u64, u64)>,
+    refused: HashMap<String, u64>,
+}
+
+impl Names {
+    fn of(declared: Vec<Declared>) -> Self {
+        let mut n = Names::default();
+        for d in declared {
+            n.declared
+                .entry(d.name)
+                .and_modify(|(first, later, copies)| {
+                    *later += 1;
+                    *copies += u64::from(d.identity == *first);
+                })
+                .or_insert((d.identity, 0, 0));
+        }
+        n
+    }
+
+    fn refused(&self, name: &str) -> u64 {
+        self.refused.get(name).copied().unwrap_or(0)
+    }
+
+    /// The first declaration of `name` is the one that was compiled: every later one was refused for
+    /// its name. Returns its identity and the number of later copies of it.
+    fn compiled(&self, name: &str) -> Option<(Identity, u64)> {
+        let (first, later, copies) = *self.declared.get(name)?;
+        (later == self.refused(name)).then_some((first, copies))
+    }
+
+    /// Every declaration refused for `name` is a copy.
+    fn only_copies(&self, name: &str) -> bool {
+        self.compiled(name).is_some_and(|(_, copies)| copies == self.refused(name))
+    }
+}
+
+/// The name in "duplicate rule `NAME`".
+fn refused_name(e: &yara_x::errors::CompileError) -> Option<String> {
+    if !matches!(e, yara_x::errors::CompileError::DuplicateRule(_)) {
+        return None;
+    }
+    e.to_string().split('`').nth(1).map(str::to_string)
 }
 
 /// Build the compiled rules. One *environmental* failure is classified, not hidden:
@@ -167,6 +220,7 @@ pub fn compile_with<E: From<String>>(
     compiler.enable_includes(false);
     let mut sources = HashMap::new();
     let mut covs: Vec<(String, SourceCoverage, u64, bool)> = Vec::new(); // (ns, cov, module errors, readable)
+    let mut names: HashMap<String, Names> = HashMap::new();
     for (i, src) in files.iter().enumerate() {
         let path: &Path = &src.path;
         let mut cov = SourceCoverage::new(&src.provider, path, super::Format::Yara);
@@ -183,20 +237,27 @@ pub fn compile_with<E: From<String>>(
                 cov.error = Some(reason);
             }
             Ok(text) => {
-                cov.physical_lines = declared_rules(&text);
+                let found = declared(&text).unwrap_or_default();
+                cov.physical_lines = declared_rules(&text).max(found.len() as u64);
+                let mut found = Names::of(found);
                 compiler.new_namespace(&ns);
                 let before = compiler.errors().len();
                 let origin = path.to_string_lossy().into_owned();
                 let _ = compiler.add_source(yara_x::SourceCode::from(text.as_str()).with_origin(origin.as_str()));
-                for e in &compiler.errors()[before..] {
+                let errors = &compiler.errors()[before..];
+                for name in errors.iter().filter_map(refused_name) {
+                    *found.refused.entry(name).or_default() += 1;
+                }
+                for e in errors {
                     let m = e.to_string();
                     if m.contains("unknown module") {
                         module_err += 1;
                     }
-                    if cov.error.is_none() {
+                    if cov.error.is_none() && !refused_name(e).is_some_and(|n| found.only_copies(&n)) {
                         cov.error = Some(m.lines().next().unwrap_or("compile error").to_string());
                     }
                 }
+                names.insert(ns.clone(), found);
                 sources.insert(ns.clone(), (src.provider.clone(), cov.source.clone()));
             }
         }
@@ -207,15 +268,21 @@ pub fn compile_with<E: From<String>>(
     let mut compiled: HashMap<String, u64> = HashMap::new();
     let mut suppressed: HashSet<(String, String)> = HashSet::new();
     let mut suppressed_n: HashMap<String, u64> = HashMap::new();
+    let mut duplicates: HashMap<String, u64> = HashMap::new();
+    let mut seen: HashSet<Identity> = HashSet::new();
     for r in rules.iter() {
         let ns = r.namespace().to_string();
-        *compiled.entry(ns.clone()).or_default() += 1;
         let (provider, src) = sources.get(&ns).cloned().unwrap_or_default();
         let ident = r.identifier();
+        let known = names.get(&ns).and_then(|n| n.compiled(ident));
+        let copies = known.map_or(0, |(_, n)| n);
+        *compiled.entry(ns.clone()).or_default() += 1 + copies;
         // ClamAV: the MD5 form of an exclusion is computed over the rule identifier.
         if !excl.keep(&provider, &format!("{src}:{ident}"), ident, ident.as_bytes()) {
-            *suppressed_n.entry(ns.clone()).or_default() += 1;
+            *suppressed_n.entry(ns.clone()).or_default() += 1 + copies;
             suppressed.insert((ns, ident.to_string()));
+        } else if let Some((identity, _)) = known {
+            *duplicates.entry(ns).or_default() += copies + u64::from(!seen.insert(identity));
         }
     }
     for (ns, mut cov, module_err, readable) in covs {
@@ -225,6 +292,7 @@ pub fn compile_with<E: From<String>>(
             let sup = suppressed_n.get(&ns).copied().unwrap_or(0);
             cov.native_supported = ok - sup;
             cov.suppressed = sup;
+            cov.duplicate_aliases = duplicates.get(&ns).copied().unwrap_or(0);
             let dropped = cov.physical_lines - ok;
             let unsup = module_err.min(dropped);
             cov.unsupported_n("yara_unknown_module", unsup);

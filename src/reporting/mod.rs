@@ -24,18 +24,28 @@
 //! The canonical scan report. Every count, the result and the exit code are
 //! derived from the per-file results — no independent counters (ADR-021).
 
+pub mod baseline;
+pub mod cms_integrity;
 pub mod compare;
 pub mod details;
 pub mod escape;
 pub mod html;
+pub mod observations;
 pub mod operator;
+pub mod other;
+pub mod php_analysis;
+pub mod totals;
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::model::{Coverage, Disposition, FileResult, INCOMPLETE_REASONS, Verdict};
+use crate::generation::eligibility::{Eligibility, NotUsed, ProviderState, Warning};
+use crate::model::{FileResult, INCOMPLETE_REASONS};
 use crate::signatures::{CoverageTotals, LoadTimings, RuleSet};
+use other::OtherFindings;
+
+use totals::Totals;
 
 /// Canonical report schema version. 0.2-p2 adds the P2 incremental-cache fields to 0.1-p0
 /// (`counts.files_cache_hit`, `counts.files_hash_reevaluated`, `options.incremental`,
@@ -47,17 +57,26 @@ use crate::signatures::{CoverageTotals, LoadTimings, RuleSet};
 /// `overview`, `detection_groups` and, only with `scan --duplicates`, `duplicates`; for detected files only,
 /// `owner`, `modified_at` and `sha256`; `rule_metadata` and `content_view` of a finding; `version` and `version_date` of a
 /// provider; `path_hex` of a path that is not UTF-8; `previous_detections`; the `pseudo_filesystem` and
-/// `content_incomplete` reasons; and `exit_code` can be 4 (every other 0.5 field is unchanged).
+/// `content_incomplete` reasons; and `exit_code` can be 4 (every other 0.5 field is unchanged). 0.7 adds `resources`,
+/// `signatures.not_used`, `signatures.warnings`, `signatures.provider_states`, `signatures.excluded_providers`, `overview.statements`, `detection_coverage.providers_not_used`, `interrupted.reason`, the reasons `deadline_reached`, `stalled_timeout` and `adapter_budget` and, only with
+/// `scan --observations`, the block `observations`. The PHP analysis adds the block `php_analysis`, `options.php_analysis`,
+/// the verdict and the result `SUSPICIOUS`, `suspicious` of a file, `files_suspicious` and `files_to_review` (null: the
+/// analysis was off, so the number is not known), `counts.detection_status` and the reason `php_analysis_incomplete`. The EICAR
+/// test file adds the verdict and the result `TEST_FILE`, `files_test` and `test_file` of a file. Findings that are
+/// not malware: `other_findings` of a file, `class` of a finding, `counts.other_findings`, `summary.files_other_findings` (every 0.6 field is unchanged).
 /// Shape: docs/schemas/scan-report.schema.json.
-pub const REPORT_SCHEMA_VERSION: &str = "0.6";
+pub const REPORT_SCHEMA_VERSION: &str = "0.7";
 
-/// Exit codes (D-01 / ADR-011): detection takes precedence over incompleteness.
+/// Exit codes (D-01 / ADR-011): a finding takes precedence over incompleteness.
 pub const EXIT_COMPLETE_NO_MATCH: i32 = 0;
-pub const EXIT_DETECTED: i32 = 1;
+/// A rule matched, or the PHP analysis has a strong finding: files to review.
+pub const EXIT_REVIEW: i32 = 1;
 pub const EXIT_INCOMPLETE: i32 = 2;
 pub const EXIT_CONFIG: i32 = 3;
 /// Unexpected internal failure (defect). Never a configuration error, never a result (ADR-036).
 pub const EXIT_INTERNAL: i32 = 4;
+/// Only with `scan --baseline --fail-on-change`, and only instead of 0.
+pub const EXIT_CHANGED: i32 = 5;
 
 /// Exit-code table `(code, name, meaning)`: the single source of the exit-code documentation
 /// (docs/reference/exit-codes.md and the man page EXIT STATUS section are generated from it).
@@ -65,38 +84,59 @@ pub const EXIT_CODES: &[(i32, &str, &str)] = &[
     (
         EXIT_COMPLETE_NO_MATCH,
         "COMPLETE_NO_MATCH",
-        "Scan: no rule matched and no file of the scanned scope was left incomplete. Policy exclusions (other mounts, pseudo \
+        "Scan: no malware rule matched, the PHP analysis has no strong finding and no file of the scanned scope was left incomplete. \
+         Other findings (rules for possibly unwanted programs, vulnerable versions or spam) do not change any exit code: read \
+         `counts.other_findings` and look at these files. Policy exclusions (other mounts, pseudo \
          filesystems, symlinks below a root, non-regular files), containers whose members were not unpacked and received rules that were not \
          executed (unsupported or invalid) do not change this code; they are counted in the report (`scope_coverage`, \
          `detection_coverage`, `rule_coverage`) and named on its result line. Any other command: success.",
     ),
     (
-        EXIT_DETECTED,
-        "DETECTED",
-        "Scan: at least one rule matched. Takes precedence over 2 and 4: detections are reported even when coverage is incomplete \
+        EXIT_REVIEW,
+        "DETECTED, SUSPICIOUS or TEST_FILE",
+        "Scan: there are files to review. `DETECTED`: at least one malware rule matched. `SUSPICIOUS`: no malware rule matched, but the PHP analysis \
+         has a strong finding: request data, decoded data or remote content is run as code, or the code that runs is hidden in a ZIP \
+         archive or behind an encoded path. `TEST_FILE`: only the EICAR test file was found. It is harmless and ends with 1 so that \
+         it tests the whole alarm chain, for example cron, mail and monitoring. The field `result` of the report says which. \
+         Takes precedence over 2 and 4: these files are reported even when coverage is incomplete, when the scan was interrupted \
          or when the result could not be persisted (the persistence failure is then reported separately on stderr as \
-         `OPERATIONAL FAILURE`).",
+         `OPERATIONAL FAILURE`). Changed in 0.3.0: before, 1 meant only that a rule matched. A script that acts on detections alone \
+         must read `counts.files_detected`; `--no-php-analysis` switches the analysis off.",
     ),
     (
         EXIT_INCOMPLETE,
         "INCOMPLETE",
-        "Scan: no rule matched but at least one file was not fully scanned (unreadable, vanished or changed, size limit, \
-         work budget; a container that was not unpacked does not count), or the scan was interrupted (SIGINT/SIGTERM) \
-         before it reached every file; this is NOT a clean result. The reasons are counted per reason in \
+        "Scan: no malware rule matched and nothing is suspicious, but at least one file was not fully scanned (unreadable, vanished or changed, \
+         one of several given paths does not exist, size limit, work budget, PHP code that was not analysed to its end; a container that was not unpacked does not count), or the scan was interrupted (SIGINT/SIGTERM) \
+         or reached its time limit (`--max-duration`) before it reached every file; this is NOT a clean result. The reasons are counted per reason in \
          `counts.incomplete_by_reason`; for routine, stable reasons monitor the per-reason change (`report health`, \
          `imvscan_last_scan_incomplete_increase`) rather than this code alone. \
          With `--duplicates` also when the duplicate analysis is incomplete (`duplicates.complete` is false). Duplicates \
          themselves never change the exit code. \
+         With `--baseline` also when an object could not be compared (`baseline_integrity.complete` is false), for example because \
+         a mount is missing. Differences do not change the exit code without `--fail-on-change`. \
+         Also when a provider may not be used now (expired, revoked, or not authorized) \
+         and its rules are in the active generation, or it is a commercial provider that is switched on: the \
+         scan runs with all other rules and names the provider (`signatures.not_used`). Results are regular again when its record is \
+         valid, or when it is switched off (`enabled = false`) and `imvscan signatures compile` has run. A licence \
+         that ends soon and old rules are warnings and do not change the exit code. \
+         Also a scan that did not start because another scan is running (`limits.coordination` is `exclusive`): stderr says \
+         `DEFERRED` with the reason, there is no report and no scan record. The same when the disk has no room for the report \
+         and the record of the scan (reason `disk`), and for `feeds import` and `baseline create` below `limits.disk_defer_percent`. \
+         Also `selftest` when a signal interrupted it. \
          Also `rules coverage` when the rule accounting does not reconcile.",
     ),
     (
         EXIT_CONFIG,
         "CONFIG",
         "Configuration, argument or prerequisite error (e.g. the state database has a newer schema than this build, a schema \
-         migration was refused because a scan job is still running, there is no active signature generation, the rule set \
-         has no executable rule, or a scan root is on a pseudo filesystem such as proc or sysfs); no scan result \
+         migration was refused because a scan job is still running, there is no active signature generation, a compile or an import does not fit on the disk, another process \
+         was still preparing the rules after two minutes, the rule set \
+         has no executable rule, no rule of the active generation may be used now, a generation to activate or to roll back to \
+         contains rules of a provider that may not be used now, none of the given scan paths exists, a baseline does not exist or its seal does not match, the name of a new baseline is in use, or a scan root is on a pseudo filesystem such as proc or sysfs); no scan result \
          was produced and nothing was changed. \
-         Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed), `metrics validate` (errors).",
+         Also `config validate` (invalid), `db check` (problems), `doctor` and `report health` (a check failed; before the first scan, `report health` also when the rules are not prepared yet), `metrics validate` (errors), \
+         `selftest` (no temporary directory, or the installed rules cannot be used).",
     ),
     (
         EXIT_INTERNAL,
@@ -105,7 +145,13 @@ pub const EXIT_CODES: &[(i32, &str, &str)] = &[
          migration failed and was rolled back: not enough free space, backup or validation failure; the message names the kept \
          backup). \
          Nothing is recorded as complete; the failure is reported on stderr as `OPERATIONAL FAILURE` or `INTERNAL FAILURE`. \
-         Also `help --json` when a command has no status declaration.",
+         Also `selftest` when a step of the scanner failed, and `help --json` when a command has no status declaration.",
+    ),
+    (
+        EXIT_CHANGED,
+        "CHANGED",
+        "Only `scan --baseline NAME --fail-on-change`: the scan would end with 0, but an object is new, missing or different from the \
+         baseline. It is no detection; `result` in the report stays `COMPLETE_NO_MATCH`. The codes 1, 2, 3 and 4 have precedence.",
     ),
 ];
 
@@ -132,6 +178,190 @@ pub fn build_info() -> BuildInfo {
     }
 }
 
+/// A value that the build did not record.
+pub const UNKNOWN: &str = "UNKNOWN";
+
+/// What this program was built from. `packaging/build.sh` sets the values for the compiler and writes the same
+/// ones into BUILD-PROVENANCE. A build without them says UNKNOWN; nothing is asked or guessed while the program runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BuildIdentity {
+    pub commit: &'static str,
+    pub tree_identity: &'static str,
+    /// CLEAN: built from exactly this commit. DIRTY: from changed files.
+    pub build_state: &'static str,
+    pub target: &'static str,
+    pub compiler: &'static str,
+    pub profile: &'static str,
+}
+
+pub fn build_identity() -> BuildIdentity {
+    BuildIdentity::of(
+        option_env!("IMVSCAN_BUILD_COMMIT"),
+        option_env!("IMVSCAN_BUILD_TREE"),
+        option_env!("IMVSCAN_BUILD_STATE"),
+        [option_env!("IMVSCAN_BUILD_TARGET"), option_env!("IMVSCAN_BUILD_COMPILER"), option_env!("IMVSCAN_BUILD_PROFILE")],
+    )
+}
+
+type Recorded = Option<&'static str>;
+
+impl BuildIdentity {
+    /// A value of another form than expected is UNKNOWN too.
+    fn of(commit: Recorded, tree: Recorded, state: Recorded, [target, compiler, profile]: [Recorded; 3]) -> Self {
+        let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let line = |v: Recorded| v.filter(|s| !s.trim().is_empty() && !s.contains(char::is_control)).unwrap_or(UNKNOWN);
+        let commit = commit.filter(|s| hex(s, 40)).unwrap_or(UNKNOWN);
+        BuildIdentity {
+            commit,
+            tree_identity: tree.filter(|s| s.strip_prefix("t2-").is_some_and(|h| hex(h, 16))).unwrap_or(UNKNOWN),
+            // Without a commit there is nothing that the files could be equal to.
+            build_state: state.filter(|s| commit != UNKNOWN && ["CLEAN", "DIRTY"].contains(s)).unwrap_or(UNKNOWN),
+            target: line(target),
+            compiler: line(compiler),
+            profile: line(profile),
+        }
+    }
+
+    /// For the short version line: the start of the commit, and the state if it is not CLEAN.
+    pub fn short(&self) -> String {
+        match (self.commit, self.build_state) {
+            (UNKNOWN, _) => format!("commit {UNKNOWN}"),
+            (c, "CLEAN") => format!("commit {}", &c[..12]),
+            (c, state) => format!("commit {} {state}", &c[..12]),
+        }
+    }
+
+    /// The lines of `version --verbose`. BUILD-PROVENANCE starts with exactly these lines.
+    pub fn text(&self) -> String {
+        format!(
+            "Product: {PRODUCT}\nVersion: {}\nCommit: {}\nTree identity: {}\nBuild state: {}\nTarget: {}\nCompiler: {}\nProfile: {}",
+            build_info().engine_version,
+            self.commit,
+            self.tree_identity,
+            self.build_state,
+            self.target,
+            self.compiler,
+            self.profile
+        )
+    }
+}
+
+pub const PRODUCT: &str = "iMVScan (imvscan)";
+
+/// `v` may stand in a printed command. A reader copies such a command into a shell, often as root, and a path can be chosen by the
+/// owner of a website. So nothing is quoted: only plain characters, and no value that a program takes for an option.
+fn plain_value(v: &str) -> bool {
+    !v.is_empty() && !v.starts_with('-') && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&b))
+}
+
+/// The command `words` with `value` at its end: the only way to print a command with a value that is not a part of the program
+/// (tests/status_views.rs). For a value that is not plain its `name` stands there, such as DIRECTORY.
+pub fn command(words: &str, value: &str, name: &str) -> String {
+    format!("{words} {}", if plain_value(value) { value } else { name })
+}
+
+/// The command that scans `paths`, and the paths that DIRECTORY stands for in it: to be shown on lines of their own, as data.
+pub fn scan_command(paths: &[String]) -> (String, &[String]) {
+    if !paths.is_empty() && paths.iter().all(|p| plain_value(p)) {
+        (paths.iter().fold("imvscan scan".to_string(), |c, p| command(&c, p, "")), &[])
+    } else {
+        (command("imvscan scan", "", "DIRECTORY"), paths)
+    }
+}
+
+/// How the program was started, for the end of a text: the commands in the texts are always written with `imvscan`. A value that is not
+/// plain gets a line of its own, as data.
+pub fn started_text(program: &str, root: &str) -> String {
+    let mut s = String::from("\nIn these commands imvscan stands for: ");
+    s += &command(&format!("{} --root", if plain_value(program) { program } else { "PROGRAM" }), root, "ROOT");
+    s.push('\n');
+    for (name, v) in [("PROGRAM", program), ("ROOT", root)] {
+        if !plain_value(v) {
+            s += &format!("{name}: {}\n", escape::field(v));
+        }
+    }
+    s
+}
+
+/// An error text in plain words: a path without the quotation marks and escapes of the program language,
+/// "Permission denied: PATH", and no number of the system error.
+pub fn plain(s: &str) -> String {
+    const NUMBER: &str = " (os error ";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("\"/") {
+        out += &rest[..i];
+        rest = &rest[i + 1..];
+        let mut path = String::new();
+        let mut escaped = false;
+        let Some(end) = rest.find(|c: char| {
+            let ends = c == '"' && !escaped;
+            if !ends && (escaped || c != '\\') {
+                // Any other escape stays as it is: a control character never gets to the terminal.
+                if escaped && !matches!(c, '"' | '\'' | '\\') {
+                    path.push('\\');
+                }
+                path.push(c);
+            }
+            escaped = c == '\\' && !escaped;
+            ends
+        }) else {
+            out.push('"');
+            break;
+        };
+        rest = &rest[end + 1..];
+        match rest.strip_prefix(": Permission denied") {
+            Some(r) => {
+                out += &format!("Permission denied: {path}");
+                rest = r;
+            }
+            None => out += &path,
+        }
+    }
+    out += rest;
+    while let Some(i) = out.find(NUMBER) {
+        let tail = out[i + NUMBER.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+        let Some(tail) = tail.strip_prefix(')').map(String::from) else { break };
+        out.truncate(i);
+        out += &tail;
+    }
+    out
+}
+
+/// The result of a scan in words for people. The JSON value stays.
+pub fn result_word(result: &str) -> &str {
+    match result {
+        "COMPLETE_NO_MATCH" => "NO MATCH",
+        "TEST_FILE" => "TEST FILE",
+        other => other,
+    }
+}
+
+/// The first line of every output for people: `imvscan` and `imvscan-update`, text and page. Programs never get it: not in JSON,
+/// metrics, completions, man pages or `--version`.
+pub fn product_line() -> String {
+    format!("iMVScan {} Preview - Linux malware scanner, read-only", build_info().engine_version)
+}
+
+/// Version, platform and commit, as `version` and `imvscan-update --version` show them.
+pub fn version_text() -> String {
+    let b = build_info();
+    format!("{} ({}, {}, yara={}, {})", b.engine_version, b.arch, b.libc, b.yara_mode, build_identity().short())
+}
+
+/// Files per detection status ([`crate::model::DetectionStatus`]): every file is in exactly one of them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusCounts {
+    pub detected: u64,
+    /// None: the PHP analysis was off, so the number is not known.
+    pub suspicious: Option<u64>,
+    /// Only the EICAR test file.
+    pub test_file: u64,
+    pub no_detection: u64,
+    pub not_scanned: u64,
+    pub error: u64,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Counts {
     pub files_discovered: u64,
@@ -140,13 +370,23 @@ pub struct Counts {
     pub files_incomplete: u64,
     pub files_error: u64,
     pub files_detected: u64,
+    /// Files with a strong finding of the PHP analysis and no rule match; never part of
+    /// `files_detected`. None: the analysis was off, so the number is not known (never 0).
+    pub files_suspicious: Option<u64>,
+    /// EICAR test files. Never counted as detected, as a finding or for a provider; a file that another
+    /// rule matched too is in both numbers.
+    pub files_test: u64,
     /// Results reused from the incremental cache (file not read).
     pub files_cache_hit: u64,
     /// Cached results with hash rules re-evaluated from stored digests (file not read).
     pub files_hash_reevaluated: u64,
+    /// Matches of malware rules.
     pub findings: u64,
+    /// Matches of all other rules; never part of the numbers above.
+    pub other_findings: OtherFindings,
     /// Detection attribution: findings per provider (not detection effectiveness).
     pub detections_by_provider: BTreeMap<String, u64>,
+    pub detection_status: StatusCounts,
     pub by_verdict: BTreeMap<String, u64>,
     pub by_coverage: BTreeMap<String, u64>,
     pub by_reason: BTreeMap<String, u64>,
@@ -155,6 +395,13 @@ pub struct Counts {
     /// (`detection_coverage.containers_not_unpacked`); policy exclusions neither
     /// (`scope_coverage`).
     pub incomplete_by_reason: BTreeMap<String, u64>,
+}
+
+impl Counts {
+    /// Detected and suspicious files. The only place where the two are added.
+    pub fn files_to_review(&self) -> u64 {
+        self.files_detected + self.files_suspicious.unwrap_or(0)
+    }
 }
 
 /// Every key of [`INCOMPLETE_REASONS`] with count 0.
@@ -207,6 +454,14 @@ pub struct Summary {
     /// COMPLETE or PARTIAL (see [`file_coverage`]), whatever the result is.
     pub file_coverage: &'static str,
     pub files_detected: u64,
+    /// None: not known, the PHP analysis was off.
+    pub files_suspicious: Option<u64>,
+    /// Detected and suspicious files together, at least this many when `files_suspicious` is None.
+    pub files_to_review: u64,
+    /// Files with other findings. Never part of the numbers above; the result does not depend on them.
+    pub files_other_findings: u64,
+    /// EICAR test files (harmless).
+    pub files_test: u64,
     pub findings: u64,
     pub files_scanned: u64,
     pub files_incomplete: u64,
@@ -224,6 +479,10 @@ pub fn summary(c: &Counts, result: &'static str, interrupted: bool, dc: &Detecti
         result,
         file_coverage: file_coverage(c.files_incomplete, interrupted),
         files_detected: c.files_detected,
+        files_suspicious: c.files_suspicious,
+        files_to_review: c.files_to_review(),
+        files_other_findings: c.other_findings.files,
+        files_test: c.files_test,
         findings: c.findings,
         files_scanned: c.files_scanned,
         files_incomplete: c.files_incomplete,
@@ -243,6 +502,16 @@ pub struct Signatures {
     pub generation: Option<String>,
     pub created_at: Option<String>,
     pub providers: Vec<ProviderRules>,
+    /// Providers whose rules this scan did not use because they may not be used now: those in the
+    /// generation, and commercial ones that are switched on. Not empty: the result is at best INCOMPLETE.
+    pub not_used: Vec<NotUsed>,
+    /// What else there is to say about a provider (a licence that ends soon, old data, no data yet).
+    pub warnings: Vec<Warning>,
+    /// Known end of the licence, age of the data and availability of each provider: separate
+    /// states, for the providers of the generation and those that are switched on.
+    pub provider_states: Vec<ProviderState>,
+    /// Providers with settings or data that were left out when the generation was compiled.
+    pub excluded_providers: Vec<crate::generation::Excluded>,
 }
 
 #[derive(Debug, Serialize)]
@@ -267,7 +536,7 @@ pub struct ProviderRules {
 
 /// Upstream revision and its date recorded in the id of a snapshot that is part of the package
 /// (`bundled-YYYYMMDD-REVISION-DIGEST`), or `None` for an id of any other form: read, never guessed.
-fn bundled_version(id: &str) -> Option<(String, String)> {
+pub fn bundled_version(id: &str) -> Option<(String, String)> {
     let mut parts = id.strip_prefix("bundled-")?.split('-');
     let (date, revision, digest) = (parts.next()?, parts.next()?, parts.next()?);
     let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
@@ -277,7 +546,7 @@ fn bundled_version(id: &str) -> Option<(String, String)> {
     Some((revision.to_string(), format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..])))
 }
 
-pub fn signatures(rules: &RuleSet, manifest: Option<&crate::generation::GenManifest>) -> Signatures {
+pub fn signatures(rules: &RuleSet, manifest: Option<&crate::generation::GenManifest>, eligibility: Eligibility) -> Signatures {
     let snapshot_of = |provider: &str| -> Option<String> {
         let mut ids = manifest?.sources.iter().filter(|s| s.provider == provider).map(|s| s.snapshot.as_deref());
         let first = ids.next()??;
@@ -304,6 +573,10 @@ pub fn signatures(rules: &RuleSet, manifest: Option<&crate::generation::GenManif
         generation: manifest.map(|m| m.id.clone()),
         created_at: manifest.map(|m| m.created_at.clone()),
         providers: rules.coverage.by_provider.iter().map(provider).collect(),
+        not_used: eligibility.not_used,
+        warnings: eligibility.warnings,
+        provider_states: eligibility.states,
+        excluded_providers: manifest.map(|m| m.excluded_providers.clone()).unwrap_or_default(),
     }
 }
 
@@ -359,40 +632,8 @@ pub struct Timing {
     pub wall_ms: u64,
 }
 
-pub fn metrics(files: &[FileResult], files_scanned: u64, t: Timing) -> Metrics {
-    let mut m = Metrics {
-        corpus_bytes: 0,
-        bytes_read: 0,
-        bytes_not_read: 0,
-        bytes_inspected_hash: 0,
-        bytes_inspected_pattern: 0,
-        bytes_inspected_yara: 0,
-        bytes_hole_zeros: 0,
-        load_ms: t.load_ms,
-        scan_ms: t.scan_ms,
-        wall_ms: t.wall_ms,
-        cpu_time_ms: crate::platform::cpu_time_ms(),
-        peak_rss_bytes: crate::platform::peak_rss_bytes(),
-        files_scanned_per_sec: 0.0,
-        effective_mib_per_sec: 0.0,
-        read_mib_per_sec: 0.0,
-    };
-    for f in files {
-        if f.disposition != Disposition::Skipped {
-            m.corpus_bytes += f.size;
-        }
-        m.bytes_read += f.bytes_read;
-        m.bytes_inspected_hash += f.inspected.hash;
-        m.bytes_inspected_pattern += f.inspected.pattern;
-        m.bytes_inspected_yara += f.inspected.yara;
-        m.bytes_hole_zeros += f.inspected.hole_zeros;
-    }
-    m.bytes_not_read = m.corpus_bytes.saturating_sub(m.bytes_read);
-    let secs = (t.scan_ms as f64 / 1000.0).max(1e-3);
-    m.files_scanned_per_sec = files_scanned as f64 / secs;
-    m.effective_mib_per_sec = m.corpus_bytes as f64 / 1_048_576.0 / secs;
-    m.read_mib_per_sec = m.bytes_read as f64 / 1_048_576.0 / secs;
-    m
+pub fn metrics(files: &[FileResult], t: Timing) -> Metrics {
+    Totals::of(files).metrics(t)
 }
 
 #[derive(Debug, Serialize)]
@@ -410,6 +651,9 @@ pub struct ScanReport {
     /// The roots as given, in the same order as `roots`; present only when one differs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roots_given: Option<Vec<String>>,
+    /// Given paths that do not exist. Each is also an error in `files`, so the scan is incomplete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_paths: Vec<String>,
     pub options: serde_json::Value,
     pub rules: RuleSummary,
     pub signatures: Signatures,
@@ -432,6 +676,14 @@ pub struct ScanReport {
     /// Present only when the scan was cancelled before it finished (partial coverage).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<Interrupted>,
+    /// Resources of the job: workers, time limit, coordination and the separate times.
+    pub resources: crate::governor::ResourceReport,
+    /// A local baseline that was made or compared; present only when requested. Never a detection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_integrity: Option<crate::intel::baseline::Report>,
+    /// WordPress, Joomla, Drupal and PrestaShop compared with a reference; present only when requested. Never a detection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_integrity: Option<crate::intel::cms::Report>,
     /// Exact duplicate files; present only when they were requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duplicates: Option<crate::intel::duplicates::DuplicateReport>,
@@ -439,6 +691,12 @@ pub struct ScanReport {
     /// those files this scan did not find, and could not check as far as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_detections: Option<compare::PreviousDetections>,
+    /// Unusual places and names of files; present only when requested. Never a detection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observations: Option<crate::intel::context::Report>,
+    /// Structures in PHP code; absent when the analysis was off. Never a detection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php_analysis: Option<crate::intel::php::Report>,
     /// Were all objects of the declared scope examined? Policy exclusions are counted here.
     pub scope_coverage: ScopeCoverage,
     /// Did every analyzer run on each scanned file?
@@ -490,7 +748,7 @@ pub const DETECTION_PARTIAL: &str = "PARTIAL";
 
 /// Detection coverage of the scanned files: PARTIAL when any scanned file was not fully
 /// inspected (size limit, budget, timeout, ...; each of these already makes the result
-/// INCOMPLETE); otherwise NOT_UNPACKED when some containers were scanned as their outer
+/// INCOMPLETE) or the rules of an expected provider were not used; otherwise NOT_UNPACKED when some containers were scanned as their outer
 /// bytes only; otherwise COMPLETE. Not-unpacked containers are a separate, counted category:
 /// they do not change the result or the exit code.
 #[derive(Debug, Clone, Serialize)]
@@ -508,6 +766,19 @@ pub struct DetectionCoverage {
     /// only with `--all`).
     pub container_paths: Vec<String>,
     pub container_paths_truncated: bool,
+    /// Providers whose rules were not applied to any file, because they may not be used now.
+    pub providers_not_used: Vec<String>,
+}
+
+impl DetectionCoverage {
+    /// The coverage is not complete without the rules of these providers.
+    pub fn without_providers(mut self, not_used: &[NotUsed]) -> Self {
+        self.providers_not_used = not_used.iter().map(|n| n.provider.clone()).collect();
+        if !not_used.is_empty() {
+            self.coverage = DETECTION_PARTIAL;
+        }
+        self
+    }
 }
 
 /// Rule coverage of the loaded rule set: rules received versus rules executed, and the
@@ -544,8 +815,11 @@ impl RuleCoverage {
 /// so the result is never COMPLETE_NO_MATCH.
 #[derive(Debug, Clone, Serialize)]
 pub struct Interrupted {
-    /// The caller's cancellation code (the CLI uses the signal number: 2 SIGINT, 15 SIGTERM).
+    /// The stop code: the signal number (2 SIGINT, 15 SIGTERM), or a number above 65535 for a
+    /// limit of the scan, which `reason` names.
     pub code: usize,
+    /// `cancelled` (a signal) or the limit that stopped the scan (`deadline`).
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -565,51 +839,23 @@ fn reason_key(r: &crate::model::Reason) -> String {
     }
 }
 
-pub fn counts(files: &[FileResult]) -> Counts {
-    let mut c = Counts { files_discovered: files.len() as u64, incomplete_by_reason: zero_incomplete_by_reason(), ..Default::default() };
-    for f in files {
-        match f.disposition {
-            Disposition::Scanned => c.files_scanned += 1,
-            Disposition::Skipped => c.files_skipped += 1,
-            Disposition::Error => c.files_error += 1,
-        }
-        if f.is_incomplete() {
-            c.files_incomplete += 1;
-            let mut keys: Vec<&'static str> = f.reasons.iter().filter_map(|r| r.incomplete_key()).collect();
-            keys.sort_unstable();
-            keys.dedup();
-            for k in keys {
-                *c.incomplete_by_reason.entry(k.to_string()).or_default() += 1;
-            }
-        }
-        if f.verdict == Verdict::Detected {
-            c.files_detected += 1;
-        }
-        match f.cache {
-            crate::model::CacheUse::Hit => c.files_cache_hit += 1,
-            crate::model::CacheUse::HashReevaluated => c.files_hash_reevaluated += 1,
-            crate::model::CacheUse::None => {}
-        }
-        c.findings += f.findings.len() as u64;
-        for x in &f.findings {
-            *c.detections_by_provider.entry(x.provider.clone()).or_default() += 1;
-        }
-        *c.by_verdict.entry(label(&f.verdict)).or_default() += 1;
-        *c.by_coverage.entry(label(&f.coverage)).or_default() += 1;
-        for r in &f.reasons {
-            *c.by_reason.entry(reason_key(r)).or_default() += 1;
-        }
-    }
-    c
+/// `analysed`: the PHP analysis was on. Otherwise the number of suspicious files is not known.
+pub fn counts(files: &[FileResult], analysed: bool) -> Counts {
+    Totals::of(files).finish(analysed, false).0
 }
 
-/// D-01: 1 if anything detected; else 2 if anything incomplete, the scan was interrupted
-/// (files not reached were not scanned) or a requested duplicate analysis is incomplete; else
-/// 0. Duplicates that were found do not count.
-pub fn exit_code(c: &Counts, interrupted: bool, duplicates_incomplete: bool) -> (i32, &'static str) {
+/// D-01: 1 if anything is detected or, each with a result of its own, suspicious or a test file; else 2 if anything incomplete,
+/// the scan was interrupted (files not reached were not scanned) or a part of the analysis is missing (a requested duplicate
+/// analysis is incomplete, rules of a provider may not be used); else 0. Duplicates that were found do
+/// not count.
+pub fn exit_code(c: &Counts, interrupted: bool, analysis_incomplete: bool) -> (i32, &'static str) {
     if c.files_detected > 0 {
-        (EXIT_DETECTED, "DETECTED")
-    } else if c.files_incomplete > 0 || interrupted || duplicates_incomplete {
+        (EXIT_REVIEW, "DETECTED")
+    } else if c.files_suspicious.is_some_and(|n| n > 0) {
+        (EXIT_REVIEW, "SUSPICIOUS")
+    } else if c.files_test > 0 {
+        (EXIT_REVIEW, "TEST_FILE")
+    } else if c.files_incomplete > 0 || interrupted || analysis_incomplete {
         (EXIT_INCOMPLETE, "INCOMPLETE")
     } else {
         (EXIT_COMPLETE_NO_MATCH, "COMPLETE_NO_MATCH")
@@ -617,10 +863,10 @@ pub fn exit_code(c: &Counts, interrupted: bool, duplicates_incomplete: bool) -> 
 }
 
 /// The exit code when the result `code` stands but could not be recorded (state database
-/// unusable, record not committed): a detection keeps its code, anything else is an operational
+/// unusable, record not committed): files to review keep their code, anything else is an operational
 /// failure. The report and the process both use this value.
 pub fn exit_code_unrecorded(code: i32) -> i32 {
-    if code == EXIT_DETECTED { code } else { EXIT_INTERNAL }
+    if code == EXIT_REVIEW { code } else { EXIT_INTERNAL }
 }
 
 pub fn rule_summary(rules: &RuleSet) -> RuleSummary {
@@ -636,93 +882,24 @@ pub fn rule_summary(rules: &RuleSet) -> RuleSummary {
 }
 
 /// Files emitted in the report: everything with `all`, otherwise only
-/// detected / incomplete / error results (scanned NO_MATCH, policy skips and not-unpacked
+/// detected / suspicious / test-file / incomplete / error results and files with other findings (scanned NO_MATCH, policy skips and not-unpacked
 /// containers are counted, with bounded path lists, in the coverage blocks).
 pub fn select_files(files: Vec<FileResult>, all: bool) -> Vec<FileResult> {
     if all {
         return files;
     }
-    files.into_iter().filter(|f| f.verdict == Verdict::Detected || f.is_incomplete()).collect()
+    files.into_iter().filter(|f| f.is_reported() || f.test_file.is_some() || f.is_incomplete()).collect()
 }
 
 /// Scope coverage of a scan (see [`ScopeCoverage`]).
 pub fn scope_coverage(files: &[FileResult], interrupted: bool) -> ScopeCoverage {
-    let mut s = ScopeCoverage {
-        coverage: SCOPE_COMPLETE,
-        policy_excluded: 0,
-        policy_excluded_by_reason: BTreeMap::new(),
-        policy_excluded_paths: Vec::new(),
-        policy_excluded_paths_truncated: false,
-        failed: 0,
-        interrupted,
-    };
-    for f in files {
-        match f.disposition {
-            Disposition::Error => s.failed += 1,
-            Disposition::Skipped => {
-                // A skip is a policy exclusion by construction; its reason names the policy.
-                let reason = f.reasons.iter().find(|r| r.is_policy_exclusion()).map(reason_key).unwrap_or_else(|| "policy".into());
-                s.policy_excluded += 1;
-                if s.policy_excluded_paths.len() < COVERAGE_PATHS_MAX {
-                    s.policy_excluded_paths.push(ExcludedPath {
-                        path: f.path.clone(),
-                        path_hex: f.path_hex.clone(),
-                        reason: reason.clone(),
-                    });
-                } else {
-                    s.policy_excluded_paths_truncated = true;
-                }
-                *s.policy_excluded_by_reason.entry(reason).or_default() += 1;
-            }
-            Disposition::Scanned => {}
-        }
-    }
-    s.coverage = if s.failed > 0 || interrupted {
-        SCOPE_INCOMPLETE
-    } else if s.policy_excluded > 0 {
-        SCOPE_COMPLETE_WITHIN_POLICY
-    } else {
-        SCOPE_COMPLETE
-    };
-    s
+    Totals::of(files).finish(false, interrupted).1
 }
 
-/// Detection coverage of the scanned files (see [`DetectionCoverage`]).
-pub fn detection_coverage(files: &[FileResult]) -> DetectionCoverage {
-    let mut d = DetectionCoverage {
-        coverage: DETECTION_COMPLETE,
-        files_partial: 0,
-        by_reason: BTreeMap::new(),
-        containers_not_unpacked: 0,
-        containers_by_format: BTreeMap::new(),
-        container_paths: Vec::new(),
-        container_paths_truncated: false,
-    };
-    for f in files.iter().filter(|f| f.disposition == Disposition::Scanned) {
-        if f.coverage == Coverage::Partial {
-            d.files_partial += 1;
-            for r in f.reasons.iter().filter(|r| r.counts_as_incomplete()) {
-                *d.by_reason.entry(reason_key(r)).or_default() += 1;
-            }
-        }
-        if let Some(format) = f.container_format() {
-            d.containers_not_unpacked += 1;
-            *d.containers_by_format.entry(format.to_string()).or_default() += 1;
-            if d.container_paths.len() < COVERAGE_PATHS_MAX {
-                d.container_paths.push(f.path.clone());
-            } else {
-                d.container_paths_truncated = true;
-            }
-        }
-    }
-    d.coverage = if d.files_partial > 0 {
-        DETECTION_PARTIAL
-    } else if d.containers_not_unpacked > 0 {
-        DETECTION_NOT_UNPACKED
-    } else {
-        DETECTION_COMPLETE
-    };
-    d
+/// The report as JSON with a newline at its end, written piece by piece.
+pub fn write_json(r: &ScanReport, mut w: &mut dyn std::io::Write) -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut w, r)?;
+    w.write_all(b"\n")
 }
 
 /// Rule coverage of a loaded rule set (see [`RuleCoverage`]). Exclusion lists are not rule
@@ -768,7 +945,130 @@ pub fn active_rules(rules: &RuleSet) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Reason;
+
+    #[test]
+    fn an_error_becomes_plain_words() {
+        for (from, to) in [
+            (r#"it stopped: "/v/a b/db": Permission denied (os error 13)"#, "it stopped: Permission denied: /v/a b/db"),
+            (r#"untrusted application path: "/v/x" is a symlink"#, "untrusted application path: /v/x is a symlink"),
+            (r#""/v/\"q\\r\u{1b}": No such file or directory (os error 2); more"#, r#"/v/"q\r\u{1b}: No such file or directory; more"#),
+            (r#"a "word" and "/open"#, r#"a "word" and "/open"#),
+            ("text (os error x)", "text (os error x)"),
+        ] {
+            assert_eq!(plain(from), to);
+        }
+    }
+
+    #[test]
+    fn only_plain_values_stand_in_a_command() {
+        for v in ["/srv/www/a-b_c.d", "a", "/x,y+z@1:2%3=4"] {
+            assert_eq!(command("imvscan scan", v, "DIRECTORY"), format!("imvscan scan {v}"));
+        }
+        for v in [
+            "",
+            "-rf",
+            "--root",
+            "/a b",
+            "/it's",
+            "/a;b",
+            "/a`b",
+            "/$(b)",
+            "/a\nb",
+            "/a\\b",
+            "/a*",
+            "~",
+            "/a&b",
+            "/a|b",
+            "/a>b",
+            "/ά",
+            "/\u{202e}a",
+            "/a\"b",
+            "/!1",
+            "/#a",
+        ] {
+            assert_eq!(command("imvscan scan", v, "DIRECTORY"), "imvscan scan DIRECTORY", "{v:?}");
+            let (paths, shown) = (["/srv".to_string(), v.to_string()], ["/srv".to_string(), v.to_string()]);
+            assert_eq!(scan_command(&paths), ("imvscan scan DIRECTORY".into(), &shown[..]));
+        }
+        assert_eq!(scan_command(&["/a".into(), "/b".into()]), ("imvscan scan /a /b".into(), &[][..]));
+    }
+
+    #[test]
+    fn the_start_of_the_program_is_named_with_plain_values_only() {
+        assert_eq!(
+            started_text("./usr/bin/imvscan", "/opt/a"),
+            "\nIn these commands imvscan stands for: ./usr/bin/imvscan --root /opt/a\n"
+        );
+        assert_eq!(
+            started_text("./b in/imvscan", "/x';y\nz"),
+            "\nIn these commands imvscan stands for: PROGRAM --root ROOT\nPROGRAM: ./b in/imvscan\nROOT: /x';y\\x0az\n"
+        );
+    }
+    use crate::model::{Disposition, Reason};
+
+    #[test]
+    fn the_build_identity_is_recorded_or_unknown() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        const TREE: &str = "t2-0123456789abcdef";
+        let rest = [Some("x86_64-unknown-linux-musl (static)"), Some("rustc 1"), Some("release")];
+        let id = BuildIdentity::of(Some(COMMIT), Some(TREE), Some("CLEAN"), rest);
+        assert_eq!((id.commit, id.tree_identity, id.build_state), (COMMIT, TREE, "CLEAN"));
+        assert_eq!(id.short(), "commit 0123456789ab");
+        assert!(id.text().contains(&format!("\nCommit: {COMMIT}\nTree identity: {TREE}\nBuild state: CLEAN\nTarget: x86_64")));
+        assert_eq!(BuildIdentity::of(Some(COMMIT), Some(TREE), Some("DIRTY"), rest).short(), "commit 0123456789ab DIRTY");
+        // The state is not known: that is said, never left out.
+        assert_eq!(BuildIdentity::of(Some(COMMIT), None, None, rest).short(), "commit 0123456789ab UNKNOWN");
+        let none = BuildIdentity::of(None, None, None, [None; 3]);
+        let all = [none.commit, none.tree_identity, none.build_state, none.target, none.compiler, none.profile];
+        assert_eq!(all, [UNKNOWN; 6]);
+        assert_eq!(none.short(), "commit UNKNOWN");
+        // Neither a clean state without a commit, nor a value of another form.
+        assert_eq!(BuildIdentity::of(None, Some(TREE), Some("CLEAN"), rest).build_state, UNKNOWN);
+        for bad in ["", "main", "0123456789AB", "0123456789abcdef0123456789abcdef0123456g"] {
+            let id = BuildIdentity::of(Some(bad), Some(bad), Some("clean"), [Some(" "), Some("a\nb"), Some("")]);
+            assert_eq!(id, none, "{bad:?}");
+        }
+    }
+
+    /// The last argument is a part of the analysis that is missing although every file was read: a
+    /// duplicate analysis, or a provider whose rules were not used.
+    #[test]
+    fn a_missing_part_of_the_analysis_never_hides_a_finding() {
+        let c = |detected, suspicious| Counts { files_detected: detected, files_suspicious: suspicious, ..Counts::default() };
+        assert_eq!(exit_code(&c(0, Some(0)), false, true), (2, "INCOMPLETE"));
+        assert_eq!(exit_code(&c(0, None), false, true), (2, "INCOMPLETE"));
+        assert_eq!(exit_code(&c(1, Some(0)), false, true), (1, "DETECTED"));
+        assert_eq!(exit_code(&c(0, Some(1)), false, true), (1, "SUSPICIOUS"));
+        assert_eq!(exit_code(&c(0, Some(1)), true, true), (1, "SUSPICIOUS"));
+        assert_eq!(exit_code(&c(0, Some(0)), false, false), (0, "COMPLETE_NO_MATCH"));
+        // A test file never hides a real result, and alone it is neither detected nor suspicious.
+        let t = |detected, suspicious| Counts { files_test: 1, ..c(detected, suspicious) };
+        assert_eq!(exit_code(&t(1, Some(1)), false, false), (1, "DETECTED"));
+        assert_eq!(exit_code(&t(0, Some(1)), false, false), (1, "SUSPICIOUS"));
+        assert_eq!(exit_code(&t(0, Some(0)), false, true), (1, "TEST_FILE"));
+        assert_eq!(exit_code(&t(0, None), true, false), (1, "TEST_FILE"));
+    }
+
+    #[test]
+    fn every_file_has_one_detection_status() {
+        let file = |d, reasons: Vec<Reason>, read| {
+            let incomplete = reasons.iter().any(Reason::counts_as_incomplete);
+            FileResult::new("/a".into(), false, 1, d, reasons, vec![], incomplete, read)
+        };
+        let mut test = file(Disposition::Scanned, vec![], 1);
+        test.set_eicar();
+        let files = [
+            file(Disposition::Scanned, vec![], 1),
+            file(Disposition::Scanned, vec![Reason::SizeLimit], 0),
+            file(Disposition::Scanned, vec![Reason::ContainerNotUnpacked("gzip".into())], 1),
+            file(Disposition::Skipped, vec![Reason::Symlink], 0),
+            file(Disposition::Error, vec![Reason::PermissionDenied], 0),
+            test,
+        ];
+        let want = StatusCounts { detected: 0, suspicious: Some(0), test_file: 1, no_detection: 1, not_scanned: 3, error: 1 };
+        assert_eq!(counts(&files, true).detection_status, want);
+        assert_eq!(counts(&files, false).detection_status, StatusCounts { suspicious: None, ..want }, "off: not known, never 0");
+    }
 
     #[test]
     fn incomplete_keys_are_the_report_reason_names_and_match_counts_as_incomplete() {
@@ -781,8 +1081,12 @@ mod tests {
             Reason::MatchBudget,
             Reason::HashIncomplete,
             Reason::SparseHoleBudget,
+            Reason::DeadlineReached,
+            Reason::StalledTimeout,
+            Reason::AdapterBudget("cpu_ms".into()),
             Reason::YaraError("x".into()),
             Reason::ContentIncomplete,
+            Reason::PhpAnalysisIncomplete("input".into()),
             Reason::ContainerNotUnpacked("gzip".into()),
             Reason::Symlink,
             Reason::NotRegularFile("fifo".into()),

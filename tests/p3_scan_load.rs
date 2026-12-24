@@ -95,7 +95,7 @@ fn hex(b: &[u8]) -> String {
 fn setup(r: &Root) {
     r.w("etc/imvscan/rules.d/local.ndb", format!("Local.Body.1:0:*:{}\n", hex(b"LOCAL-BODY-MARKER")).as_bytes());
     r.w("etc/imvscan/rules.d/local.hdb", format!("{}:5:Local.Hash.1\n", "0".repeat(32)).as_bytes());
-    r.w("etc/imvscan/rules.d/local.ldb", b"Logical.1;Target:0;0;41424344\nLogical.2;Target:0;0;45464748\n");
+    r.w("etc/imvscan/rules.d/local.cdb", b"Container.1:CL_TYPE_ZIP:*:*:*:*:*:*:*:*\nContainer.2:CL_TYPE_ZIP:*:*:*:*:*:*:*:*\n");
     r.w("etc/imvscan/rules.d/local.mdb", b"# section hashes\n1024:00112233445566778899aabbccddeeff:Section.1\n");
     r.w("tree/a.txt", b"..LOCAL-BODY-MARKER..");
     r.w("tree/b.txt", b"clean");
@@ -110,26 +110,26 @@ fn manifest_classifies_non_executable_sources_and_keeps_every_digest() {
     let r = Root::new("classify");
     setup(&r);
     let c = r.compile();
-    assert_eq!(c["by_format"]["ldb"]["rules_unsupported"], 2, "deferred accounting at compile: {c}");
+    assert_eq!(c["by_format"]["cdb"]["rules_unsupported"], 2, "deferred accounting at compile: {c}");
     let m = r.manifest();
-    assert_eq!(m["scan_load"]["version"], 1);
+    assert_eq!(m["scan_load"]["version"], imvscan::generation::SCAN_LOAD_VERSION);
     let mut skip: Vec<&str> = m["scan_load"]["not_executable"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     skip.sort();
-    assert_eq!(skip, ["sources/local/local.ldb", "sources/local/local.mdb"]);
+    assert_eq!(skip, ["sources/local/local.cdb", "sources/local/local.mdb"]);
     let digests: Vec<&str> = m["sources"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
     assert_eq!(digests.len(), 4, "the manifest keeps the digest of every source: {digests:?}");
     assert!(m["sources"].as_array().unwrap().iter().all(|s| s["sha256"].as_str().is_some_and(|h| h.len() == 64)));
     // Accounting of the deferred sources stays available from the manifest.
     let srcs = m["coverage"]["sources"].as_array().unwrap();
-    let ldb = srcs.iter().find(|s| s["source"] == "local.ldb").unwrap();
-    assert_eq!(ldb["unsupported"]["format_deferred_ldb"], 2);
+    let cdb = srcs.iter().find(|s| s["source"] == "local.cdb").unwrap();
+    assert_eq!(cdb["unsupported"]["format_deferred_cdb"], 2);
     // ... and in the scan report, identical to a full load's.
     let (code, v, err) = r.scan();
     assert_eq!(code, 1, "{err}");
     assert_unsupported_accounted(&v, &c);
 }
 
-/// The scan report's accounting includes the deferred sources (2 ldb + 1 mdb records).
+/// The scan report's accounting includes the deferred sources (2 cdb + 1 mdb records).
 fn assert_unsupported_accounted(scan: &Value, compile: &Value) {
     assert_eq!(scan["rules"]["unsupported"], 3, "{}", scan["rules"]);
     assert_eq!(scan["rules"]["reconciled"], true);
@@ -144,7 +144,7 @@ fn non_executable_source_is_not_opened_by_a_scan() {
     setup(&r);
     let c = r.compile();
     // Remove a deferred source from the generation: a scan that opened it would fail.
-    let f = r.unlock("sources/local/local.ldb");
+    let f = r.unlock("sources/local/local.cdb");
     fs::remove_file(f).unwrap();
     let (code, v, err) = r.scan();
     assert_eq!(code, 1, "{err}");
@@ -154,10 +154,10 @@ fn non_executable_source_is_not_opened_by_a_scan() {
     // Full verification and health still cover it.
     let (code, _, err) = r.run(&["signatures", "verify"]);
     assert_eq!(code, 3);
-    assert!(err.contains("local.ldb"), "{err}");
+    assert!(err.contains("local.cdb"), "{err}");
     let h = r.health_generation();
     assert_eq!(h["level"], "fail", "{h}");
-    assert!(h["detail"].as_str().unwrap_or_default().contains("local.ldb"), "{h}");
+    assert!(h["detail"].as_str().unwrap_or_default().contains("local.cdb"), "{h}");
 }
 
 #[test]
@@ -218,11 +218,11 @@ fn manifest_without_classification_loads_and_verifies_in_full() {
         assert_eq!(code, 1, "{variant}: {err}");
         assert_eq!(rules_active(&v), 2);
         // A full load verifies deferred sources too: a change is refused, never skipped.
-        let f = r.unlock("sources/local/local.ldb");
+        let f = r.unlock("sources/local/local.cdb");
         fs::write(f, b"Changed;Target:0;0;41424344\n").unwrap();
         let (code, _, err) = r.scan();
         assert_eq!(code, 3, "{variant}: {err}");
-        assert!(err.contains("sources/local/local.ldb does not match its manifest digest"), "{variant}: {err}");
+        assert!(err.contains("sources/local/local.cdb does not match its manifest digest"), "{variant}: {err}");
     }
 }
 
@@ -238,7 +238,7 @@ fn classification_naming_an_executable_source_is_refused() {
     assert_eq!(code, 3, "{err}");
     assert!(err.contains("inconsistent"), "{err}");
     let mut m = r.manifest();
-    m["scan_load"]["not_executable"] = serde_json::json!(["sources/local/missing.ldb"]);
+    m["scan_load"]["not_executable"] = serde_json::json!(["sources/local/missing.cdb"]);
     r.set_manifest(&m);
     let (code, _, err) = r.scan();
     assert_eq!(code, 3, "{err}");
@@ -269,7 +269,7 @@ fn peak_memory_does_not_scale_with_the_largest_source() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Default `report health` is bounded (DEF-NTX-02): metadata only, never a full verification.
+// Default `report health` is bounded: metadata only, never a full verification.
 // ---------------------------------------------------------------------------------------------
 
 fn health_env(r: &Root, args: &[&str], env: &[(&str, &str)]) -> (i32, Value, String) {
@@ -305,10 +305,13 @@ fn default_health_reads_no_source_body_and_says_digests_were_not_verified() {
     assert_eq!(v["verification"]["database_integrity_checked"], false);
     let g = generation_check(&v);
     assert_eq!(g["level"], "ok", "{g}");
-    assert!(g["detail"].as_str().unwrap().contains("digests NOT verified in this run"), "{g}");
+    assert!(g["detail"].as_str().unwrap().contains("their content was not checked"), "{g}");
     let (_, out, _) = health_env(&r, &[], &[]);
     let out = out.as_str().unwrap_or_default().to_string();
-    assert!(out.contains("Verify     : BOUNDED") && out.contains("were NOT verified in this run"), "{out}");
+    assert!(
+        out.contains("Checked    : quick checks only") && out.contains("was NOT checked. Full check: imvscan report health --full-verify"),
+        "{out}"
+    );
     // Fault point on every source-body read of the full verification: default health never
     // reaches it; --full-verify does (debug builds only).
     if cfg!(debug_assertions) {
@@ -327,7 +330,7 @@ fn default_health_reads_no_source_body_and_says_digests_were_not_verified() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|c| c["check"] == "state_database" && c["detail"].as_str().unwrap().contains("quick_check ok")),
+            .any(|c| c["check"] == "state_database" && c["detail"].as_str().unwrap().contains("the scan history is in order")),
         "{v:#}"
     );
 }
@@ -355,7 +358,7 @@ fn same_size_corruption_is_found_only_by_full_verify() {
     assert_eq!(c, 0, "{e}");
     let g = generation_check(&v);
     assert_eq!(g["level"], "ok", "{g}");
-    assert!(g["detail"].as_str().unwrap().contains("digests NOT verified"), "never implies a passed verification: {g}");
+    assert!(g["detail"].as_str().unwrap().contains("their content was not checked"), "never implies a passed verification: {g}");
     assert_eq!(v["verification"]["generation_digests_verified"], false);
     let (c, v, _) = health_env(&r, &["--json", "--full-verify"], &[]);
     assert_eq!(c, 3, "{v:#}");

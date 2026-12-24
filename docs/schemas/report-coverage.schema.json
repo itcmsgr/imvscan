@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-coverage:0.6",
+  "$id": "urn:imvscan:schema:report-coverage:0.7",
   "title": "imvscan report coverage --json output",
   "description": "JSON written to stdout by `imvscan report coverage --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "type": "object",
   "properties": {
     "scan_id": {
@@ -238,6 +238,8 @@
             "match_budget",
             "hash_incomplete",
             "sparse_hole_budget",
+            "deadline_reached",
+            "stalled_timeout",
             "content_incomplete",
             "symlink",
             "other_mount",
@@ -265,6 +267,30 @@
           },
           "required": [
             "yara_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "adapter_budget": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "adapter_budget"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "php_analysis_incomplete": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "php_analysis_incomplete"
           ],
           "additionalProperties": false
         },
@@ -311,6 +337,8 @@
       "enum": [
         "COMPLETE_NO_MATCH",
         "DETECTED",
+        "SUSPICIOUS",
+        "TEST_FILE",
         "INCOMPLETE"
       ]
     },

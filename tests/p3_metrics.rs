@@ -373,7 +373,7 @@ fn failed_jobs_are_operational_failures_and_detections_are_findings() {
     assert_eq!(v["security_results"]["detected"], 2);
     let (_, v, _) = r.run(&["report", "health", "--json"]);
     assert_ne!(v["status"], "fail", "{v}");
-    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["check"] == "failed_scans" && c["level"] == "warn"), "{v}");
+    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["check"] == "failed_scans" && c["level"] == "info"), "{v}");
 }
 
 #[test]
@@ -703,4 +703,44 @@ fn schema_v1_database_is_migrated_by_the_first_scan_and_keeps_its_records() {
     assert!(new.as_deref().is_some_and(|j| j.contains("\"size_limit\":0")), "{new:?}");
     // The new status is accepted by the migrated CHECK constraint; unknown ones still are not.
     assert!(r.db().execute("UPDATE scans SET status = 'bogus' WHERE id = 'SCAN-1-1'", []).is_err());
+}
+
+/// A time that cannot be read is unknown: it has no sample, and nothing shows it as 1970 or as "now".
+#[test]
+fn a_time_that_cannot_be_read_has_no_sample() {
+    let r = Root::new("notime");
+    setup(&r);
+    r.compile();
+    r.scan();
+    const TIMES: [&str; 3] =
+        ["imvscan_last_scan_timestamp_seconds", "imvscan_last_scan_duration_seconds", "imvscan_signatures_generation_timestamp_seconds"];
+    let shown = |r: &Root| samples(&r.raw(&["metrics", "show"], &[]).1);
+    let s = shown(&r);
+    for n in TIMES.iter().chain(&["imvscan_metrics_snapshot_timestamp_seconds"]) {
+        assert!(s[*n] > 0.0, "{n}: {s:?}");
+    }
+    // A local notation, as a program that depends on the locale would write it.
+    r.db().execute("UPDATE scans SET completed_at = '23.12.2026 21:07', wall_ms = NULL", []).unwrap();
+    let m = r.p("var/lib/imvscan/signatures/generations/000001/manifest.json");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&m).unwrap()).unwrap();
+    v["created_at"] = "23.12.2026".into();
+    fs::set_permissions(&m, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+    fs::write(&m, v.to_string()).unwrap();
+    let s = shown(&r);
+    for n in TIMES {
+        assert!(!s.contains_key(n), "{n} is {:?}", s.get(n));
+    }
+    assert_eq!(s["imvscan_last_scan_files_detected"], 1.0, "what is known stays");
+    let snapshot = imvscan::metrics::build(&r.paths(), None, "not a time");
+    assert!(snapshot.families.iter().all(|f| f.def.name != "imvscan_metrics_snapshot_timestamp_seconds"));
+    let (_, o, _) = r.raw(&["doctor"], &[]);
+    assert!(o.contains("age not known, the recorded completion time cannot be read"), "{o}");
+    let (_, o, _) = r.raw(&["status"], &[]);
+    assert!(!o.contains("1970") && !o.contains("days ago)"), "{o}");
+    // A completion after the present time of this clock has no age.
+    r.db().execute("UPDATE scans SET completed_at = '2999-01-01T00:00:00.000Z'", []).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(86_400);
+    fs::File::options().write(true).open(r.p("var/lib/imvscan/metrics/snapshot.json")).unwrap().set_modified(later).unwrap();
+    let (_, o, _) = r.raw(&["doctor"], &[]);
+    assert!(o.contains("before the completion time") && o.contains("before the publication time") && !o.contains(" s ago"), "{o}");
 }

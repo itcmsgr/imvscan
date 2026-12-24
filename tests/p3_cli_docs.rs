@@ -22,11 +22,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
+#[path = "support/cms_job.rs"]
+mod cms_job;
 #[path = "support/private_dir.rs"]
 mod private_dir;
 use private_dir::PrivateDir;
@@ -56,8 +59,17 @@ impl Root {
         let p = self.p(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, d).unwrap();
+        // A reference that others can write is refused, whatever the umask of the test is.
+        for d in p.ancestors().skip(1).take_while(|d| *d != self.p("")) {
+            fs::set_permissions(d, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).unwrap();
     }
     fn run(&self, args: &[&str]) -> (i32, Value, String) {
+        if args.contains(&"--cms-reference") {
+            let (code, v) = cms_job::run(&self.0, args).unwrap();
+            return (code, v, String::new());
+        }
         let mut a = vec!["--root", self.0.to_str().unwrap()];
         a.extend_from_slice(args);
         let (c, o, e) = bin(&a);
@@ -292,6 +304,7 @@ fn every_json_output_validates_against_its_schema() {
     let fl = check("feeds-list", &["feeds", "list"], &[0]);
     assert!(fl["providers"].as_array().unwrap().len() >= 8, "shipped + synthetic providers");
     check("feeds-import", &["feeds", "import", "synth-test", &r.s("incoming")], &[0]);
+    check("feeds-status", &["feeds", "status", "--json"], &[0]);
     check("rules-coverage", &["rules", "coverage", &r.s("etc/imvscan/rules.d")], &[0]);
     check("signatures-compile", &["signatures", "compile"], &[0]);
     check("signatures-status", &["signatures", "status"], &[0]);
@@ -303,18 +316,100 @@ fn every_json_output_validates_against_its_schema() {
     assert_eq!(rep["counts"]["files_detected"], 2);
     let id = rep["scan_id"].as_str().unwrap().to_string();
     check("scan-report", &["report", "show", &id], &[0]);
-    // A scan with a rule directory instead of an installation.
-    let rd = check("scan-report", &["scan", "--rules", &r.s("etc/imvscan/rules.d"), &r.s("tree")], &[1]);
-    assert_eq!(rd["options"]["mode"], "rules-dir", "{rd}");
+    // A scan with a rule directory instead of an installation, with a time limit that is not reached.
+    let rd = check("scan-report", &["scan", "--rules", &r.s("etc/imvscan/rules.d"), "--max-duration", "3600", &r.s("tree")], &[1]);
+    assert_eq!((rd["options"]["mode"].as_str(), rd["resources"]["max_duration_s"].as_u64()), (Some("rules-dir"), Some(3600)), "{rd}");
     // The duplicate block: a confirmed group, a hardlink, an unresolved group.
     for (n, d) in [("d1", "same"), ("d2", "same"), ("u1", "unread"), ("u2", "unread")] {
         r.w(&format!("dups/{n}"), d.as_bytes());
     }
     fs::hard_link(r.p("dups/d1"), r.p("dups/d3")).unwrap();
     fs::set_permissions(r.p("dups/u1"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    for site in ["a", "b"] {
+        r.w(&format!("obs/{site}/public_html/uploads/x.php"), b"<?php echo 1;");
+    }
+    let obs = check("scan-report", &["scan", "--observations", &r.s("obs")], &[0]);
+    assert_eq!(
+        (obs["observations"]["files_observed"].as_u64(), obs["observations"]["same_content"].as_array().unwrap().len()),
+        (Some(2), 1)
+    );
+    // The comparison with a release: a used and an unneeded reference, every kind of list.
+    for dir in ["cms/site", "release"] {
+        r.w(&format!("{dir}/wp-includes/version.php"), b"<?php\n$wp_version = '1.0';\n");
+        r.w(&format!("{dir}/index.php"), dir.as_bytes());
+        r.w(&format!("{dir}/wp-admin/{}.php", dir.len()), b"x");
+    }
+    r.w("release/wp-admin/link.php", b"x");
+    r.w("old/wp-includes/version.php", b"<?php\n$wp_version = '0.9';\n");
+    r.w("old/index.php", b"x");
+    r.w("old/wp-admin/a.php", b"x");
+    std::os::unix::fs::symlink("8.php", r.p("cms/site/wp-admin/link.php")).unwrap();
+    // Every kind of PHP file outside the comparison, and another language than that of the reference.
+    r.w("cms/site/wp-includes/version.php", b"<?php\n$wp_version = '1.0';\n\n$wp_local_package = 'el';\n");
+    for p in ["wp-config.php", "x/y.php", "wp-content/db.php", "wp-content/mu-plugins/m.php"] {
+        r.w(&format!("cms/site/{p}"), b"<?php echo 1;");
+    }
+    std::os::unix::fs::symlink("index.php", r.p("cms/site/link.php")).unwrap();
+    // Packages in every state, and an application without a reference.
+    for (dir, code) in [("cms/site", "2"), ("release", "1")] {
+        let header = b"<?php\n/* Plugin Name: P\nVersion: 1.0 */";
+        r.w(&format!("{dir}/wp-content/plugins/same/p.php"), header);
+        r.w(&format!("{dir}/wp-content/plugins/other/p.php"), header);
+        r.w(&format!("{dir}/wp-content/plugins/other/{code}.php"), code.as_bytes());
+    }
+    r.w("cms/site/wp-content/plugins/own/p.php", b"<?php");
+    r.w("cms/new/wp-includes/version.php", b"<?php\n$wp_version = '9.0';\n");
+    let args = ["scan", "--cms-reference", &r.s("release"), "--cms-reference", &r.s("old"), &r.s("cms")];
+    let cms = check("scan-report", &args, &[0]);
+    let a = &cms["cms_integrity"]["applications"][0];
+    let p: Vec<_> = a["packages"]["listed"].as_array().unwrap().iter().map(|p| p["integrity"].as_str().unwrap()).collect();
+    assert_eq!(p, ["MODIFIED", "UNVERIFIABLE", "VERIFIED"], "{a:#}");
+    assert_eq!(cms["cms_integrity"]["applications"][1]["php_not_compared"]["few_typical_files"], true);
+    let number = |a: &serde_json::Value, keys: &[&str]| keys.iter().map(|k| a[*k].as_array().unwrap().len()).collect::<Vec<_>>();
+    assert_eq!(number(a, &["modified", "missing", "unexpected", "unverifiable"]), [2, 1, 1, 1], "{a:#}");
+    let lists = ["web_root", "wp_content", "must_use_plugins", "directories"];
+    assert_eq!(number(&a["unassigned_php"], &lists), [2, 1, 1, 1], "{a:#}");
+    assert!(a["probable_cause"].is_string() && a["language"] == "el", "{a:#}");
+    // The store with a list of names. The command refuses a store of the owner of the site, and a test has only
+    // one owner, so the block comes from the library.
+    r.w("store/names/plugins.txt", b"# publisher: wordpress.org\n# kind: plugins\n# date: 2020-01-01\n# names: 1\nsame\n");
+    r.w("store/plugins/own/1.0/own.php", b"<?php\n/* Plugin Name: O\nVersion: 1.0 */");
+    r.w("cms/site/wp-content/plugins/own/p.php", b"<?php\n/* Plugin Name: O\nVersion: 1.0 */");
+    assert!(std::process::Command::new("chmod").args(["-R", "go-w", &r.s("store")]).status().unwrap().success());
+    let tree = [r.p("cms")];
+    let no_rules = imvscan::signatures::load_dir(&r.p("etc/imvscan/rules.d")).unwrap();
+    let entries: Vec<_> = imvscan::engine::scan(&tree, &no_rules, &imvscan::engine::ScanOptions::default())
+        .iter()
+        .map(imvscan::model::FileEntry::of)
+        .collect();
+    let job = imvscan::governor::JobBudget::manual(&imvscan::config::Config::default(), imvscan::platform::CancelToken::new());
+    let options = imvscan::intel::cms::Options { store: Some(r.p("store")), same_owner: true, ..Default::default() };
+    let mut with_store = cms.clone();
+    with_store["cms_integrity"] =
+        serde_json::to_value(imvscan::intel::cms::check(&entries, &tree, &options, std::time::SystemTime::now(), &job, false)).unwrap();
+    assert_eq!(errors("scan-report", &with_store), Vec::<String>::new());
+    let block = &with_store["cms_integrity"];
+    let own = block["applications"].as_array().unwrap().iter().flat_map(|a| a["packages"]["listed"].as_array().unwrap());
+    let own: Vec<_> = own.filter(|p| p["reference"]["source"] == "own_copy" && p["name_in_publisher_list"] == false).collect();
+    assert_eq!((own.len(), block["publisher_names"][0]["old"].as_bool()), (1, Some(true)), "{block:#}");
     let dup = check("scan-report", &["scan", "--duplicates", &r.s("dups")], &[0, 2]);
     let n = |k: &str| dup["duplicates"][k].as_array().unwrap().len();
     assert_eq!((n("groups"), n("hardlinks")), (if rustix::process::geteuid().as_raw() != 0 { 1 } else { 2 }, 1), "{dup}");
+    let made = check("scan-report", &["baseline", "create", "b", &r.s("dups"), "--format", "json"], &[0, 2]);
+    assert_eq!(made["baseline_integrity"]["action"], "created", "{made}");
+    // One difference of each kind.
+    fs::write(r.p("dups/new.txt"), "new").unwrap();
+    std::os::unix::fs::symlink("new.txt", r.p("dups/new-link")).unwrap();
+    let first =
+        fs::read_dir(r.p("dups")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file() && !p.ends_with("new.txt")).min().unwrap();
+    fs::remove_file(&first).unwrap();
+    fs::set_permissions(r.p("dups"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let compared = check("scan-report", &["scan", "--baseline", "b", "--format", "json"], &[0, 2]);
+    let n = |k: &str| compared["baseline_integrity"][k].as_u64().unwrap();
+    assert!(n("modified") >= 1 && n("unexpected") == 2 && n("missing") == 1, "{}", compared["baseline_integrity"]);
+    check("baseline-list", &["baseline", "list", "--json"], &[0]);
+    check("baseline-show", &["baseline", "show", "b", "--json"], &[0]);
+    check("baseline-delete", &["baseline", "delete", "b"], &[0]);
     // A second scan with an unreadable file: coverage reasons, cache use, INCOMPLETE accounting.
     fs::set_permissions(r.p("tree/clean.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let rep2 = check("scan-report", &["scan", "--all", "--full", &r.s("tree")], &[1]);
@@ -341,6 +436,7 @@ fn every_json_output_validates_against_its_schema() {
     check("stats", &["stats", "--json"], &[0]);
     check("status", &["status", "--json"], &[0]);
     check("doctor", &["doctor", "--json"], &[0, 3]);
+    check("selftest", &["selftest", "--json"], &[0, 3]);
     check("db-info", &["db", "info"], &[0]);
     check("db-check", &["db", "check"], &[0]);
     check("db-migrate", &["db", "migrate"], &[0]);
@@ -369,7 +465,11 @@ fn generated_docs_match_the_command_tree() {
     let mut on_disk = BTreeSet::new();
     for d in ["man", "completions", "reference", "schemas"] {
         for e in fs::read_dir(manifest_dir().join("docs").join(d)).unwrap() {
-            on_disk.insert(format!("{d}/{}", e.unwrap().file_name().to_string_lossy()));
+            let name = format!("{d}/{}", e.unwrap().file_name().to_string_lossy());
+            // Those of the updater come from that program and are compared by its own test.
+            if !name.starts_with("man/imvscan-update") {
+                on_disk.insert(name);
+            }
         }
     }
     assert_eq!(listed, on_disk, "generated set differs from docs/ (run make docs)");
@@ -429,7 +529,7 @@ fn reference_docs_cover_status_registry_config_and_exit_codes() {
     let exits = read("exit-codes.md");
     use imvscan::reporting::*;
     let codes: Vec<i32> = EXIT_CODES.iter().map(|(c, _, _)| *c).collect();
-    assert_eq!(codes, [EXIT_COMPLETE_NO_MATCH, EXIT_DETECTED, EXIT_INCOMPLETE, EXIT_CONFIG, EXIT_INTERNAL]);
+    assert_eq!(codes, [EXIT_COMPLETE_NO_MATCH, EXIT_REVIEW, EXIT_INCOMPLETE, EXIT_CONFIG, EXIT_INTERNAL, EXIT_CHANGED]);
     for (c, n, _) in EXIT_CODES {
         assert!(exits.contains(&format!("| {c} | `{n}` |")));
     }
@@ -477,7 +577,7 @@ fn bash_completion_is_valid_and_offers_the_command_tree() {
         assert!(sig.contains(w), "signatures lacks {w}: {sig:?}");
     }
     let scan = complete(&["imvscan", "scan", "--f"]);
-    assert_eq!(scan, ["--format", "--full"].iter().map(|s| s.to_string()).collect(), "{scan:?}");
+    assert_eq!(scan, ["--fail-on-change", "--format", "--full"].iter().map(|s| s.to_string()).collect(), "{scan:?}");
     let fmt = complete(&["imvscan", "metrics", "show", "--format", ""]);
     assert_eq!(fmt, ["json", "openmetrics", "prometheus"].iter().map(|s| s.to_string()).collect(), "{fmt:?}");
     let sh = complete(&["imvscan", "completion", ""]);

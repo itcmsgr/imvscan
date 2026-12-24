@@ -1,0 +1,64 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-update 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-update \- Get signature files of providers and put them into use
+.SH SYNOPSIS
+\fBimvscan\-update\fR [\fB\-\-root\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Get signature files of providers and put them into use
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Use DIR instead of the system directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+imvscan\-update\-setup(1)
+Set up a provider: files, key and first update. Nothing changes before the last question
+.TP
+imvscan\-update\-update(1)
+Get new files and put them into use
+.TP
+imvscan\-update\-key(1)
+The key of a provider
+.TP
+imvscan\-update\-test(1)
+Check the settings of a provider. Sends nothing
+.TP
+imvscan\-update\-enable(1)
+Switch a provider on
+.TP
+imvscan\-update\-disable(1)
+Switch a provider off: its rules are not used any more
+.TP
+imvscan\-update\-rules(1)
+Signed updates of the free rules. Not available in this version: new rules come with a new imvscan package
+.TP
+imvscan\-update\-download(1)
+Only download; for the timer. `apply` puts the files into use
+.TP
+imvscan\-update\-apply(1)
+Put into use what was downloaded, and read local directories; for the timer. Uses no network
+.SH VERSION
+v0.3.0
+.SH "EXIT STATUS"
+.TP
+\fB0\fR
+Done. Also when nothing was new, or when it is too early for the next request.
+.TP
+\fB2\fR
+A download or an update failed, wholly or in part. The rules in use are kept.
+.TP
+\fB3\fR
+Refused, or the settings cannot be used. Nothing changed.
+.TP
+\fB4\fR
+Internal error.
+.SH "SEE ALSO"
+\fBimvscan\fR(1), \fBimvscan\-feeds\fR(1)
