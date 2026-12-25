@@ -1,0 +1,42 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Second step: read, check and compile the files. It has no network.
+# =============================================================================
+[Unit]
+Description=Use of new signature files for iMVScan
+Documentation=man:imvscan-update(1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/imvscan-update apply
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+RuntimeDirectory=imvscan
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/var/lib/imvscan
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+LimitCORE=0
+ProtectHome=read-only
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

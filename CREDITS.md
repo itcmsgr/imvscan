@@ -8,6 +8,9 @@ This page names the free projects and people whose work helped iMVScan. The orde
 or importance. A name here does not mean that the project endorses iMVScan, is affiliated with it or has
 certified it.
 
+All authors of the included detection rules are named on their own page:
+<https://github.com/itcmsgr/imvscan/blob/main/FREE_RULE_CREDITS.md>.
+
 | Usage | Meaning |
 |---|---|
 | IN THE PRODUCT | Part of what we distribute |
@@ -27,7 +30,7 @@ certified it.
 | ESET malware-ioc | ESET Research; authors of the included rules: Marc-Etienne M.Léveillé, Olivier Bilodeau and Peter Kálnai | YARA rules for the Linux server malware Mumblehard, Rakos and Onimiki, included unmodified in our packages | IN THE PRODUCT | BSD-2-Clause | <https://github.com/eset/malware-ioc> |
 | Linux Malware Detect | Ryan MacDonald, R-fx Networks and contributors | Signature formats for Linux hosting malware | FORMAT SUPPORT | Program: GPL-2.0. Signature data: see the provider | <https://github.com/rfxn/linux-malware-detect> |
 | MalwareBazaar | abuse.ch and Spamhaus | Community malware hashes. We ship only a provider description, switched off | EXTERNAL DATA SOURCE | See the provider | <https://bazaar.abuse.ch> |
-| Mitigating Web Shells | NSA Cybersecurity and the Australian Signals Directorate | Public guidance on finding web shells | RESEARCH | CC0-1.0 | <https://github.com/nsacyber/Mitigating-Web-Shells> |
+| Mitigating Web Shells | NSA Cybersecurity and the Australian Signals Directorate. The rule files also contain rules by others, among them FireEye, Tenable and php-malware-finder | Public guidance on finding web shells | RESEARCH | CC0-1.0 for the work of US Government employees. Rules by others: see their sources | <https://github.com/nsacyber/Mitigating-Web-Shells> |
 | MITRE ATT&CK | The MITRE Corporation | Common description of web shell techniques | RESEARCH | MITRE ATT&CK terms of use | <https://attack.mitre.org> |
 | php-malware-finder | NBS System, Julien Voisin and contributors | Published ideas for recognising obfuscated PHP | RESEARCH | LGPL-3.0 | <https://github.com/jvoisin/php-malware-finder> |
 | ReversingLabs YARA rules | ReversingLabs | YARA rules for Linux backdoors, ransomware, wipers and a rootkit, included unmodified in our packages | IN THE PRODUCT | MIT | <https://github.com/reversinglabs/reversinglabs-yara-rules> |
@@ -35,7 +38,7 @@ certified it.
 | signature-base | Florian Roth and the rule authors, among them Arnim Rupp, Jeff Beley, Mandiant, Max Altgelt, Nils Kuhnert, RussianPanda and Stefan Molls | YARA rules for web shells and Linux malware, included unmodified in our packages | IN THE PRODUCT | DRL 1.1, except rules that name another licence | <https://github.com/Neo23x0/signature-base> |
 | Stratosphere yara-rules | Lisandro Ubiedo (@_lubiedo), Stratosphere | YARA rules for Linux backdoors, bots and miners, included unmodified in our packages, in a directory of their own | IN THE PRODUCT | CC BY-SA 4.0 | <https://github.com/stratosphereips/yara-rules> |
 | YARA | Victor M. Alvarez, VirusTotal and contributors | The rule language of the detection community | FORMAT SUPPORT | BSD-3-Clause | <https://github.com/VirusTotal/yara> |
-| YARA Forge | YARAHQ | Overview of public YARA rule collections and their licences | RESEARCH | GPL-3.0; each rule set keeps its own | <https://github.com/YARAHQ/yara-forge> |
+| YARA Forge | YARAHQ | Overview of public YARA rule collections and their licences. We ship only a provider description, switched off | RESEARCH, EXTERNAL DATA SOURCE | GPL-3.0; each rule set keeps its own | <https://github.com/YARAHQ/yara-forge> |
 
 ## In the product
 
@@ -114,7 +117,8 @@ are artwork of ITCMS. The penguin comes from the logo of ISEDRAF, another ITCMS 
 
 ## Something missing or wrong?
 
-If your work helped iMVScan and is not here, or an entry is wrong, please open an issue. We will correct it.
+If your work helped iMVScan and is not here, or an entry is wrong, please write in
+[Discussions](https://github.com/itcmsgr/imvscan/discussions). We will correct it.
 
 Licence information for the libraries in the program is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Thank you.

@@ -16,11 +16,11 @@
 // Assisted-by: Claude Code (Anthropic) — equivalence test design and implementation
 // =============================================================================
 //! `manual` mode must reproduce the behaviour before the governor existed. The reference
-//! is the scan-option construction the scan job used before (copied verbatim below as
-//! `legacy`); the governed path is the one the scan job uses now. For a matrix of
-//! configurations: the options are field-for-field equal, the per-file results of a
-//! fixture tree are byte-identical as JSON, and the scan job's report carries the same
-//! options, counts, result and files. All fixtures are synthetic.
+//! is the scan-option construction the scan job used before (its expressions are copied
+//! verbatim below as `legacy`); the governed path is the one the scan job uses now. For a
+//! matrix of configurations: the values are equal one by one, the results and the expected
+//! verdicts of a fixture tree do not depend on the worker count, and the scan job's report
+//! carries the same options, counts, result and files. All fixtures are synthetic.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ use imvscan::config::{ByteLimit, Config};
 use imvscan::engine::{ScanOptions, scan};
 use imvscan::filesystem::reader::HoleBudget;
 use imvscan::filesystem::walker::WalkOptions;
-use imvscan::governor::{Ceilings, GovernorHandle, JobClass, LimitPolicy};
+use imvscan::governor::{Ceilings, Coordination, GovernorHandle, JobBudget, JobClass, LimitPolicy};
 use imvscan::platform::CancelToken;
 use imvscan::scanjob::{Request, Rules, run};
 use imvscan::signatures::load_dir;
@@ -83,17 +83,30 @@ fn fixture() -> Fx {
     fx
 }
 
-/// The scan options exactly as the scan job built them before the governor (verbatim).
-fn legacy(cfg: &Config, cancel: &CancelToken) -> ScanOptions {
-    ScanOptions {
+/// The resource values of a scan as the scan job built them before the governor.
+struct Legacy {
+    workers: usize,
+    max_body: usize,
+    yara_timeout: Duration,
+    hole_budget: Option<HoleBudget>,
+}
+
+fn legacy(cfg: &Config) -> Legacy {
+    Legacy {
         workers: cfg.scan.workers,
         max_body: cfg.scan.max_body_size,
         yara_timeout: Duration::from_secs(cfg.scan.yara_timeout_s),
-        walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts },
-        cache: None,
-        cancel: Some(cancel.clone()),
         hole_budget: cfg.scan.sparse_hole_base.bytes().map(|base| HoleBudget { base, factor: cfg.scan.sparse_hole_factor }),
-        ..ScanOptions::default()
+    }
+}
+
+/// The reference scan: one worker, everything else as configured.
+fn sequential(cfg: &Config) -> ScanOptions {
+    let mut cfg = cfg.clone();
+    cfg.scan.workers = 1;
+    ScanOptions {
+        walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts, ..Default::default() },
+        ..ScanOptions::governed(&JobBudget::manual(&cfg, CancelToken::new()))
     }
 }
 
@@ -101,7 +114,11 @@ fn legacy(cfg: &Config, cancel: &CancelToken) -> ScanOptions {
 fn governed(cfg: &Config, cancel: &CancelToken) -> ScanOptions {
     let g = GovernorHandle::manual(cfg.scan.workers, Ceilings::from_config(cfg)).unwrap();
     let b = g.job_budget(JobClass::Reader, LimitPolicy::from_config(cfg), cancel.clone());
-    ScanOptions { walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts }, cache: None, ..ScanOptions::governed(&b) }
+    ScanOptions {
+        walk: WalkOptions { cross_mounts: cfg.scan.cross_mounts, ..Default::default() },
+        cache: None,
+        ..ScanOptions::governed(&b)
+    }
 }
 
 fn configs() -> Vec<(&'static str, Config)> {
@@ -126,17 +143,15 @@ fn configs() -> Vec<(&'static str, Config)> {
     v
 }
 
-fn assert_same_options(name: &str, a: &ScanOptions, b: &ScanOptions) {
-    assert_eq!(a.workers, b.workers, "{name}: workers");
-    assert_eq!(a.max_body, b.max_body, "{name}: max_body");
-    assert_eq!(a.yara_timeout, b.yara_timeout, "{name}: yara_timeout");
-    assert_eq!(a.walk.cross_mounts, b.walk.cross_mounts, "{name}: walk");
-    assert_eq!(a.cache.is_none(), b.cache.is_none(), "{name}: cache");
-    assert_eq!(a.deadline, b.deadline, "{name}: deadline (unwired before and after)");
-    assert_eq!(a.hash_budget, b.hash_budget, "{name}: hash_budget (unwired before and after)");
-    assert_eq!(a.hole_budget, b.hole_budget, "{name}: hole_budget");
-    assert_eq!(a.duplicates.is_none(), b.duplicates.is_none(), "{name}: duplicates");
-    assert_eq!(a.cancel.is_some(), b.cancel.is_some(), "{name}: cancel");
+fn assert_same_options(name: &str, a: &Legacy, b: &ScanOptions) {
+    let p = b.job.policy();
+    assert_eq!(a.workers, b.job.grants().workers, "{name}: workers");
+    assert_eq!((a.workers, 0), b.job.worker_permits(), "{name}: every worker may run");
+    assert_eq!(a.max_body, p.coverage.max_body_size, "{name}: max_body");
+    assert_eq!(a.yara_timeout, p.yara_timeout(), "{name}: yara_timeout");
+    assert_eq!(a.hole_budget, p.hole_budget(), "{name}: hole_budget");
+    assert_eq!((p.job.max_duration_s, p.object.stall_timeout_s), (None, None), "{name}: no time limit unless configured");
+    assert!(b.cache.is_none() && b.duplicates.is_none(), "{name}");
 }
 
 fn results_json(roots: &[PathBuf], rules: &Path, opts: &ScanOptions) -> String {
@@ -151,12 +166,11 @@ fn results_json(roots: &[PathBuf], rules: &Path, opts: &ScanOptions) -> String {
 fn manual_mode_options_equal_the_pre_governor_options() {
     for (name, cfg) in configs() {
         let cancel = CancelToken::new();
-        let (a, b) = (legacy(&cfg, &cancel), governed(&cfg, &cancel));
-        assert_same_options(name, &a, &b);
-        // Both observe the same token: the job's one stop path.
+        let b = governed(&cfg, &cancel);
+        assert_same_options(name, &legacy(&cfg), &b);
+        // The caller's token is the job's one stop path.
         cancel.request(15);
-        assert_eq!(b.cancel.as_ref().and_then(|c| c.requested()), Some(15), "{name}");
-        assert_eq!(a.cancel.as_ref().and_then(|c| c.requested()), Some(15), "{name}");
+        assert_eq!(b.job.cancel().requested(), Some(15), "{name}");
     }
 }
 
@@ -166,7 +180,7 @@ fn manual_mode_per_file_results_are_identical() {
     let roots = [fx.p("tree")];
     for (name, cfg) in configs() {
         let cancel = CancelToken::new();
-        let before = results_json(&roots, &fx.p("rules"), &legacy(&cfg, &cancel));
+        let before = results_json(&roots, &fx.p("rules"), &sequential(&cfg));
         let after = results_json(&roots, &fx.p("rules"), &governed(&cfg, &cancel));
         assert_eq!(before, after, "{name}");
         // The fixture exercises detections and incomplete coverage, not only clean files.
@@ -188,8 +202,14 @@ fn manual_mode_scan_job_report_is_identical() {
             roots: vec![fx.p("tree")],
             full: false,
             all_files: true,
+            cms: Default::default(),
+            baseline: None,
             duplicates: None,
+            observations: false,
+            php_analysis: false,
             cancel: CancelToken::new(),
+            wait_admission: Duration::ZERO,
+            progress: None,
         };
         let out = run(req).unwrap();
         let r = serde_json::to_value(&out.report).unwrap();
@@ -199,9 +219,13 @@ fn manual_mode_scan_job_report_is_identical() {
             "cross_mounts": cfg.scan.cross_mounts, "profile": "default", "mode": "rules-dir",
             "sparse_hole_base": cfg.scan.sparse_hole_base, "sparse_hole_factor": cfg.scan.sparse_hole_factor,
             "generation": null, "incremental": false, "full": false,
+            // Added since: the report says whether the PHP analysis ran.
+            "php_analysis": false,
         });
         assert_eq!(r["options"], legacy_options, "{name}");
-        // No additive field: the report has exactly the keys it had before.
+        // The report has the keys it had before and `resources`.
+        assert_eq!((out.report.resources.workers, out.report.resources.max_duration_s), (cfg.scan.workers, None), "{name}");
+        assert_eq!(out.report.resources.coordination, Coordination::None, "{name}: scans run side by side unless configured");
         let mut keys: Vec<_> = r.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         let mut want = vec![
@@ -216,6 +240,7 @@ fn manual_mode_scan_job_report_is_identical() {
             "metrics",
             "options",
             "overview",
+            "resources",
             "result",
             "roots",
             "rule_coverage",
@@ -232,8 +257,8 @@ fn manual_mode_scan_job_report_is_identical() {
         }
         want.sort();
         assert_eq!(keys, want, "{name}");
-        // Same files, counts and result as a pre-governor engine run.
-        let legacy_files = results_json(&[fx.p("tree")], &fx.p("rules"), &legacy(&cfg, &CancelToken::new()));
+        // Same files as an engine run with one worker.
+        let legacy_files = results_json(&[fx.p("tree")], &fx.p("rules"), &sequential(&cfg));
         assert_eq!(serde_json::to_string(&r["files"]).unwrap(), legacy_files, "{name}");
         assert_eq!(r["complete"], true, "{name}");
         assert_eq!(out.exit_code, 1, "{name}: detections");

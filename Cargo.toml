@@ -16,9 +16,16 @@
 # Assisted-by: Claude Code (Anthropic) — dependency and feature configuration
 # Assisted-by: Claude Code (Anthropic) — signal-hook dependency selection
 # =============================================================================
+# `imvscan-update` is the only program with network code (ADR-034). It is a crate of its own, so that no
+# network crate can get into the scanner.
+[workspace]
+members = ["imvscan-update"]
+default-members = [".", "imvscan-update"]
+exclude = ["fuzz"]
+
 [package]
 name = "imvscan"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
@@ -28,7 +35,7 @@ publish = false
 
 [features]
 default = ["yara"]
-# YARA-X with wasmtime's Pulley interpreter — the only shipped mode (ADR-027 / OD-06).
+# YARA-X with wasmtime's Pulley interpreter — the only shipped mode (ADR-027).
 yara = ["yara-engine", "yara-x/pulley"]
 # Cranelift JIT — evaluation builds only, never shipped (incompatible with MemoryDenyWriteExecute).
 # Build with: --no-default-features --features yara-jit-eval
@@ -44,7 +51,7 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
-rustix = { version = "1.1", features = ["fs", "param", "process", "std"] }
+rustix = { version = "1.1", features = ["fs", "param", "process", "std", "termios"] }
 aho-corasick = "1.1"
 md-5 = "0.10"
 sha1 = "0.10"
@@ -52,12 +59,20 @@ sha2 = "0.10"
 yara-x = { version = "1.25", optional = true, default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "math-module"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 clap_complete = "4.6.12"
+# Signature of a rule set (src/ruleset): OpenPGP packets and Ed25519, pure Rust, used only to verify.
+pgp = { version = "0.23.1", default-features = false }
+# Archive of a rule set; the same backend that pgp brings.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # Man pages generated from the clap tree (`imvscan __generate`, ADR-043); pure Rust (roff).
 clap_mangen = "0.3.4"
 # SIGINT/SIGTERM → cooperative scan cancellation through the safe `flag` API (the crate
 # confines the unsafe signal-handler registration; our crate stays forbid(unsafe_code)).
 # No default features: no iterator/channel thread.
 signal-hook = { version = "0.4.6", default-features = false }
+
+[dev-dependencies]
+# Traits of the random numbers that pgp asks for when a test makes a key; no generator.
+rand = { version = "0.10", default-features = false }
 
 [[example]]
 name = "p3_delta"
@@ -73,6 +88,12 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 split-debuginfo = "packed"
+
+# Tests of signed rule sets unpack and check a lot of data; these crates are very slow without optimisation.
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
 
 [lints.rust]
 unsafe_code = "forbid"

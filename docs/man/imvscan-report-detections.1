@@ -1,12 +1,14 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-report-detections 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-report-detections 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-report\-detections \- Detections of a scan (default: latest)
 .SH SYNOPSIS
 \fBimvscan report detections\fR [\fB\-\-limit\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fISCAN_ID\fR] 
 .SH DESCRIPTION
-Detections of a scan (default: latest)
+Detections of a scan (default: latest).
+.PP
+For a scan that was killed or failed, give its id: this lists the findings that it had saved while it ran.
 .SH OPTIONS
 .TP
 \fB\-\-limit\fR \fI<N>\fR [default: 50]
@@ -22,7 +24,7 @@ Output JSON instead of human\-readable text
 User mode: XDG directories
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 [\fISCAN_ID\fR]
 Scan id (default: the latest completed scan)

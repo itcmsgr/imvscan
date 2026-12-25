@@ -37,15 +37,31 @@ use super::body::{BodyBuilder, BodyBuilders, Offset, Reject, parse_content, pars
 use super::normalize;
 use super::{RuleTable, SourceCoverage, lines};
 
-fn reject(cov: &mut SourceCoverage, r: Reject) {
+pub(super) fn reject(cov: &mut SourceCoverage, r: Reject) {
     match r {
         Reject::Unsupported(k) => cov.unsupported(k),
         Reject::Invalid(k) => cov.invalid(k),
     }
 }
 
-fn digits(s: &str) -> bool {
+pub(super) fn digits(s: &str) -> bool {
     !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The reason under which a rule for target type `target`, which is not executed, is counted.
+pub(super) fn target_reason(target: u32) -> &'static str {
+    match target {
+        1 => "target_type_1_pe",
+        2 => "target_type_2_ole2",
+        4 => "target_type_4_mail",
+        5 => "target_type_5_graphics",
+        6 => "target_type_6_elf",
+        9 => "target_type_9_macho",
+        10 => "target_type_10_pdf",
+        11 => "target_type_11_flash",
+        12 => "target_type_12_java",
+        _ => "target_type_8_unused",
+    }
 }
 
 /// `rec` = (line number, rule name, raw line).
@@ -130,18 +146,7 @@ pub fn parse_ndb(
             continue;
         }
         if !matches!(target, 0 | 3 | 7) {
-            cov.unsupported(match target {
-                1 => "target_type_1_pe",
-                2 => "target_type_2_ole2",
-                4 => "target_type_4_mail",
-                5 => "target_type_5_graphics",
-                6 => "target_type_6_elf",
-                9 => "target_type_9_macho",
-                10 => "target_type_10_pdf",
-                11 => "target_type_11_flash",
-                12 => "target_type_12_java",
-                _ => "target_type_8_unused",
-            });
+            cov.unsupported(target_reason(target));
             continue;
         }
         let sig = match parsed {

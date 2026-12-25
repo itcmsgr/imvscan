@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-baseline-delete 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-baseline\-delete \- Delete one baseline, also a damaged one. Nothing else is deleted
+.SH SYNOPSIS
+\fBimvscan baseline delete\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> 
+.SH DESCRIPTION
+Delete one baseline, also a damaged one. Nothing else is deleted
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fINAME\fR>
+
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.3.0)

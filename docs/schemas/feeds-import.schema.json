@@ -48,6 +48,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "unchanged": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -55,7 +58,8 @@
     "id",
     "imported_at",
     "files",
-    "skipped"
+    "skipped",
+    "unchanged"
   ],
   "additionalProperties": false
 }

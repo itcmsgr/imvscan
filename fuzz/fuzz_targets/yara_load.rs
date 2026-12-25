@@ -23,7 +23,6 @@
 #![no_main]
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use imvscan::engine::{ScanOptions, scan};
 use imvscan::signatures::{Format, Source, load_sources};
@@ -47,7 +46,9 @@ fuzz_target!(|data: &[u8]| {
             let tree = dir.join("tree");
             std::fs::create_dir_all(&tree).unwrap();
             std::fs::write(tree.join("sample.php"), b"MZ\x90\x00 fuzz <?php eval($x); ?>").unwrap();
-            let opts = ScanOptions { workers: 1, yara_timeout: Duration::from_secs(1), ..Default::default() };
+            let mut cfg = imvscan::config::Config::default();
+            (cfg.scan.workers, cfg.scan.yara_timeout_s) = (1, 1);
+            let opts = ScanOptions::governed(&imvscan::governor::JobBudget::manual(&cfg, imvscan::platform::CancelToken::new()));
             let res = scan(&[tree], &rs, &opts);
             assert_eq!(res.len(), 1, "exactly one result for one file");
         }

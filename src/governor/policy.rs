@@ -83,8 +83,8 @@ pub struct ObjectLimits {
     /// end somewhat after it. Hit: PARTIAL `yara_timeout`.
     pub yara_timeout_s: u64,
     /// Per-object stall backstop on elapsed processing time (wall clock minus governor
-    /// wait), seconds; `None` = no backstop. Hit: PARTIAL `stalled_timeout`. Its producer
-    /// and initial value arrive with the engine hooks.
+    /// wait), seconds; `None` = no backstop. Hit: PARTIAL `stalled_timeout`. The engine
+    /// enforces it; the configuration sets none, because no measurement supports a value yet.
     pub stall_timeout_s: Option<u64>,
 }
 
@@ -141,7 +141,7 @@ impl Default for ObjectLimits {
 impl LimitPolicy {
     /// The policy that today's configuration expresses: body limit, YARA timeout and hole
     /// budget from `scan.*`; Standard profile; decoder limits at their defaults (no
-    /// decoder runs yet); no job-level limits.
+    /// decoder runs yet); the job deadline from `scan.max_duration_s` (0 = none).
     pub fn from_config(cfg: &crate::config::Config) -> Self {
         let s = &cfg.scan;
         LimitPolicy {
@@ -152,7 +152,7 @@ impl LimitPolicy {
                 hole: s.sparse_hole_base.bytes().map(|base| HoleLimit { base, factor: s.sparse_hole_factor }),
                 ..ObjectLimits::default()
             },
-            job: JobLimits { decoded_bytes: None, entries: None, max_duration_s: None },
+            job: JobLimits { decoded_bytes: None, entries: None, max_duration_s: (s.max_duration_s > 0).then_some(s.max_duration_s) },
         }
     }
 
@@ -270,6 +270,9 @@ mod tests {
         assert_eq!(p.yara_timeout(), Duration::from_secs(5));
         assert_eq!(p.hole_budget(), None);
         assert!(p.canonical().contains(";hole=none;"));
+        assert_eq!(p.job.max_duration_s, None, "0 is no limit, not a limit of zero");
+        cfg.scan.max_duration_s = 90;
+        assert_eq!(LimitPolicy::from_config(&cfg).job.max_duration_s, Some(90));
         cfg.scan.sparse_hole_base = ByteLimit::Bytes(10);
         cfg.scan.sparse_hole_factor = 2;
         assert_eq!(LimitPolicy::from_config(&cfg).hole_budget(), Some(HoleBudget { base: 10, factor: 2 }));

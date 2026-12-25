@@ -86,6 +86,22 @@ for f in "$ART"/imvscan-*.x86_64.rpm; do [ -f "$f" ] && RPM=$f; done
 TGZ=
 for f in "$ART"/imvscan-*-x86_64-linux-musl.tar.gz; do [ -f "$f" ] && TGZ=$f; done
 
+# key_fits LISTING FINGERPRINT: the public key of releases is installed exactly if there is one.
+key_fits() {
+    if grep -v '^#' "$2" | grep -q '[0-9A-Fa-f]'; then grep -q '/usr/share/imvscan/release-key\.asc$' "$1"
+    else ! grep -q '/release-key\.asc$' "$1"; fi
+}
+t_case release-key
+FPR=$here/../../data/release-key/fingerprint
+if [ -n "$DEB" ] && [ -n "$TGZ" ]; then
+    dpkg-deb -c "$DEB" | awk '{print $6}' > "$W/deb-list"; tar -tzf "$TGZ" > "$W/tgz-list"
+    for l in deb tgz; do
+        check "$l: a key file is there only if there is a release key" key_fits "$W/$l-list" "$FPR"
+        { cat "$W/$l-list"; echo ./usr/share/imvscan/release-key.asc; } > "$W/$l-more"
+        check_not "$l: that check refuses a placeholder" key_fits "$W/$l-more" /dev/null
+    done
+else t_fail "no DEB or no portable archive in $ART"; fi
+
 provenance_ok() { # $1 file, $2 expected binary sha256
     file_has "$1" '^Product: iMVScan' &&
         file_has "$1" '^Version: [0-9]+\.[0-9]+\.[0-9]+$' &&
@@ -97,6 +113,23 @@ provenance_ok() { # $1 file, $2 expected binary sha256
         file_has "$1" '^Compiler: rustc [0-9]' &&
         file_has "$1" '^Profile: release' &&
         file_has "$1" "^Binary SHA256: $2\$"
+}
+
+# identity_ok PROGRAM FILE: BUILD-PROVENANCE starts with exactly what the program says about its build, and the
+# updater beside it is from the same build.
+identity_ok() {
+    "$1" version --verbose > "$W/identity" 2>&1 || return 1
+    [ "$(wc -l < "$W/identity")" -eq 8 ] && head -n 8 "$2" | cmp -s - "$W/identity" &&
+        [ "$("$1" version | cut -d' ' -f2-)" = "$("$1-update" --version | cut -d' ' -f2-)" ]
+}
+# identity_case PROGRAM FILE: also that the check refuses another commit and another state.
+identity_case() {
+    if ! "$1" version > /dev/null 2>&1; then t_notexec "the program does not run on this host: its identity was not compared"; return; fi
+    check "BUILD-PROVENANCE and both programs name the same build" identity_ok "$1" "$2"
+    sed 's/^Commit: .*/Commit: 0000000000000000000000000000000000000000/' "$2" > "$W/other"
+    check_not "that check refuses another commit" identity_ok "$1" "$W/other"
+    sed 's/^Build state: .*/Build state: changed/' "$2" > "$W/other"
+    check_not "that check refuses another build state" identity_ok "$1" "$W/other"
 }
 
 # licences_ok TEXTS NOTICES: complete third-party files, and every inventory row has its entry in the texts.
@@ -134,6 +167,56 @@ rules_licensed() {
 }
 # The check itself must refuse metadata that says only what the program is licensed under.
 rules_refused() { ! rules_licensed "$@" > /dev/null; }
+# schedules_nothing SCRIPT: comments apart, no crontab, at or service helper, and systemctl only with a verb that
+# cannot start or enable. A verb in a variable is refused.
+schedules_nothing() {
+    grep -v '^ *#' "$1" > "$W/code"
+    ! grep -qE '(^|[;&| ])(crontab|at|deb-systemd-(invoke|helper)|update-rc\.d|invoke-rc\.d)[[:space:]]' "$W/code" &&
+        ! sed -E "s/command -v systemctl( |\$)//g; s/systemctl (stop|is-active|reset-failed|daemon-reload)( |'|\$)//g" "$W/code" | grep systemctl > /dev/null
+}
+# timer_rule SCRIPT PHASE: the postrm (deb-postrm) or %postun (rpm-postun) with a stand-in systemctl that
+# knows one running timer. True when removal stops it and removes its link, also without systemd and
+# when systemctl fails, and when a version that has the timer leaves it as it is.
+timer_rule() {
+    T=$(mktemp -d "$W/timer.XXXXXX")
+    mkdir "$T/bin" "$T/run" "$T/units" "$T/wants"
+    {
+        grep -v '^imv_main ' "$1"
+        echo "IMV_SYSTEMD_RUNNING='$T/run' IMV_UNIT_DIR='$T/units' IMV_TIMER_LINKS='$T/wants/imvscan-update.timer'"
+        echo "IMV_RUNTIME_DIRS='' IMV_PURGE_RMDIRS='' IMV_PURGE_DATA='' IMV_PURGE_CONFIG=''"
+        echo "imv_main $2 \"\$@\""
+    } > "$T/script"
+    cat > "$T/bin/systemctl" << EOF
+#!/bin/sh
+echo "\$*" >> '$T/log'
+[ ! -e '$T/broken' ] || [ "\$1" = is-active ] || exit 1
+case \$1 in stop) rm -f '$T/active' ;; is-active) [ -e '$T/active' ] ;; esac
+EOF
+    chmod 0755 "$T/bin/systemctl"
+    case $2 in deb-postrm) gone=remove same='upgrade 0.3.0' ;; *) gone=0 same=1 ;; esac
+    timer_step() { # ARGUMENTS OF THE PHASE, unit file there (1) or gone (0)
+        rm -f "${T:?}/units/imvscan-update.timer" "${T:?}/wants/imvscan-update.timer"
+        ln -s "$T/units/imvscan-update.timer" "$T/wants/imvscan-update.timer"
+        : > "$T/active"; : > "$T/log"
+        [ "$2" -eq 0 ] || : > "$T/units/imvscan-update.timer"
+        # shellcheck disable=SC2086  # split on purpose
+        DPKG_ROOT='' PATH="$T/bin:$PATH" sh "$T/script" $1 > "$T/out" 2>&1
+    }
+    is_off() { [ ! -e "$T/active" ] && [ ! -L "$T/wants/imvscan-update.timer" ] && grep -q '^daemon-reload' "$T/log"; }
+    is_on() { [ -e "$T/active" ] && [ -L "$T/wants/imvscan-update.timer" ] && ! grep -q '^stop' "$T/log"; }
+    timer_step "$gone" 0 && is_off || return 1
+    timer_step "$same" 1 && is_on || return 1
+    if [ "$2" = deb-postrm ]; then
+        timer_step purge 0 && is_off || return 1
+        timer_step 'upgrade 0.2.0' 1 && is_off || return 1
+    else
+        timer_step 1 0 && is_off || return 1
+    fi
+    : > "$T/broken"
+    timer_step "$gone" 0 && [ ! -L "$T/wants/imvscan-update.timer" ] && grep -q 'is still running; stop it with' "$T/out" || return 1
+    rmdir "${T:?}/run"
+    timer_step "$gone" 0 && [ ! -L "$T/wants/imvscan-update.timer" ] && [ ! -s "$T/log" ]
+}
 
 # ---------------------------------------------------------------------------------------------
 t_case deb
@@ -163,7 +246,7 @@ EOF
     for s in preinst postinst prerm postrm; do
         f=$W/ctl/$s
         check "$s: POSIX sh syntax" sh -n "$f"
-        check_not "$s: enables, starts or schedules nothing (no systemctl, crontab, timers)" file_has "$f" '(^|[;&| ])(systemctl|crontab|at|deb-systemd-invoke|update-rc\.d|invoke-rc\.d)[[:space:]]'
+        check "$s: enables, starts or schedules nothing" schedules_nothing "$f"
         check_not "$s: no network tool" file_has "$f" '(^|[;&| ])(curl|wget|nc)[[:space:]]'
         check_not "$s: no bare assignment from a grep substitution (SH-3)" file_has "$f" '=\$\(grep'
         # Every call of the binary's db command, however the binary is spelled ("$@", "$IMV_BIN").
@@ -178,10 +261,24 @@ EOF
     sha=$(sha256sum < "$W/fs/usr/bin/imvscan" | cut -d' ' -f1)
     if command -v readelf >/dev/null 2>&1; then
         check "no symbol name depends on the compiler thread" symbols_stable "$W/fs/usr/bin/imvscan"
+        check "no symbol name depends on the compiler thread (updater)" symbols_stable "$W/fs/usr/bin/imvscan-update"
     else
         t_notexec "readelf not available: symbol names not inspected"
     fi
+    check "BUILD-PROVENANCE names the packaged updater" file_has "$W/fs/usr/share/doc/imvscan/BUILD-PROVENANCE" "^Updater SHA256: $(sha256sum < "$W/fs/usr/bin/imvscan-update" | cut -d' ' -f1)\$"
+    check "no build-host path leaks into the updater" sh -c "! grep -a -q -e '/home/' -e '/tmp/claude' '$W/fs/usr/bin/imvscan-update'"
+    # Only the updater has the TLS library in it. The second check shows that the first one can see it.
+    check_not "the scanner contains no TLS or HTTP library" grep -a -q -E 'rustls|aws_lc|AWS-LC|ureq' "$W/fs/usr/bin/imvscan"
+    check "the updater contains them" grep -a -q -E 'aws_lc|AWS-LC' "$W/fs/usr/bin/imvscan-update"
+    units=$W/fs/usr/lib/systemd/system
+    check "only the timer can be enabled" [ "$(grep -l '^\[Install\]' "$units"/* | xargs -n1 basename)" = imvscan-update.timer ]
+    check "the timer waits a random time" file_has "$units/imvscan-update.timer" '^RandomizedDelaySec=[1-9]'
+    check "the step that reads downloaded files has no network" file_has "$units/imvscan-update-apply.service" '^PrivateNetwork=yes'
+    for u in "$units"/*.service; do
+        check "$(basename "$u"): one start, one program of the package" [ "$(grep -c '^Type=oneshot$' "$u") $(grep '^Exec' "$u" | grep -v -c '^ExecStart=/usr/bin/imvscan-update [a-z]*$')" = "1 0" ]
+    done
     check "BUILD-PROVENANCE complete and matches the packaged binary" provenance_ok "$W/fs/usr/share/doc/imvscan/BUILD-PROVENANCE" "$sha"
+    identity_case "$W/fs/usr/bin/imvscan" "$W/fs/usr/share/doc/imvscan/BUILD-PROVENANCE"
     docs=$W/fs/usr/share/doc/imvscan
     check "third-party licence texts complete" licences_ok "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
     check "licence check refuses a missing component" licences_refuse "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
@@ -192,6 +289,23 @@ EOF
     check "that check refuses a copyright file without one source" rules_refused "$sig" '' "$W/cut-copyright"
     check "no build-host path leaks into the binary" sh -c "! grep -a -q -e '/home/' -e '/tmp/claude' '$W/fs/usr/bin/imvscan'"
     check "man pages are compressed" [ -n "$(find "$W/fs/usr/share/man/man1" -name '*.1.gz')" -a -z "$(find "$W/fs/usr/share/man/man1" -name '*.1')" ]
+
+    # The rule about the timer (packaging/README.md), and scripts that break it.
+    # shellcheck disable=SC2016  # literal text
+    for bad in 'systemctl enable --now imvscan-update.timer' 'systemctl --quiet start "$u"' 'systemctl restart "$u"' 'systemctl "$verb" "$u"' \
+        'systemctl stop "$u" && systemctl preset "$u"' 'deb-systemd-invoke start x' 'deb-systemd-helper enable x' 'echo x | crontab -'; do
+        { cat "$W/ctl/postrm"; printf '    %s\n' "$bad"; } > "$W/bad-script"
+        check_not "that check refuses: $bad" schedules_nothing "$W/bad-script"
+    done
+    check "timer: removal stops it, upgrade and reinstallation leave it alone" timer_rule "$W/ctl/postrm" deb-postrm
+    sed 's/^\( *remove) \)imv_drop_timers; /\1/' "$W/ctl/postrm" > "$W/bad-script"
+    check_not "that check refuses a removal that leaves the timer" timer_rule "$W/bad-script" deb-postrm
+    sed 's/^\( *systemctl \)stop "/\1is-active "/' "$W/ctl/postrm" > "$W/bad-script"
+    check_not "that check refuses a removal that only deletes the link" timer_rule "$W/bad-script" deb-postrm
+    sed 's/if dpkg --compare-versions .*; then imv/if true; then imv/' "$W/ctl/postrm" > "$W/bad-script"
+    check_not "that check refuses an upgrade that stops the timer" timer_rule "$W/bad-script" deb-postrm
+    gzip -dc "$W/fs/usr/share/man/man1/imvscan-db-migrate.1.gz" > "$W/man-migrate"
+    check "the manual page restores the backup before the older package" file_has "$W/man-migrate" 'matching backup to .*; install the older package'
 
     # Unit tests of the shared script functions, from the shipped preinst.
     sed '$d' "$W/ctl/preinst" > "$W/fn.sh"
@@ -210,6 +324,11 @@ EOF
     hdr $((sch + 1)); rc=0; ut imv_schema_guard || rc=$?
     check "schema guard refuses a newer database" [ "$rc" -ne 0 ]
     check "schema guard message is explicit" file_has "$W/ut" "schema version $((sch + 1)) is newer than this version supports \($sch\)"
+    check "without a backup it says so" file_has "$W/ut" "no backup of schema $sch found"
+    : > "$db.v$sch-20260101T000000Z.bak"; : > "$db.v$sch-20260102T000000Z.bak"
+    rc=0; ut imv_schema_guard || rc=$?
+    check "it names the newest matching backup, and the backup comes before the package" file_has "$W/ut" "first put .*\.v$sch-20260102T000000Z\.bak\), then install this version"
+    rm -f "$db".v*.bak
     hdr "$sch"; rc=0; ut imv_schema_guard || rc=$?
     check_rc "schema guard accepts the current schema" 0 "$rc"
     : > "$db-wal"; printf x > "$db-wal"; rc=0; ut imv_schema_guard || rc=$?
@@ -221,13 +340,13 @@ EOF
 echo "$*" > "%s/called"
 %s
 ' "$W" "$1" > "$W/root/usr/bin/imvscan"; chmod 0755 "$W/root/usr/bin/imvscan"; rm -f "$W/called"; }
-    fake 'echo "{\"migrated\": true}"; exit 0'
+    fake 'printf "{\n  \"backup\": \"/var/lib/imvscan/db/state.sqlite.v1-20260101T000000Z.bak\",\n  \"migrated\": true\n}\n"; exit 0'
     hdr "$sch"; rc=0; ut imv_auto_migrate || rc=$?
     check "current schema: no migration call" sh -c "[ $rc -eq 0 ] && [ ! -e '$W/called' ]"
     hdr $((sch - 1)); rc=0; ut imv_auto_migrate || rc=$?
     check_rc "older schema: migration step succeeds" 0 "$rc"
     check "it runs db migrate --if-needed in the root" file_has "$W/called" "--root $W/root db migrate --if-needed --lock-timeout 30"
-    check "it reports the migration" file_has "$W/ut" "migrated from schema $((sch - 1)) to $sch"
+    check "it reports the migration in one sentence, with the backup" [ "$(cat "$W/ut")" = "imvscan: state database migrated from schema $((sch - 1)) to $sch; backup of the previous database: /var/lib/imvscan/db/state.sqlite.v1-20260101T000000Z.bak" ]
     fake 'echo "imvscan: OPERATIONAL FAILURE: injected" >&2; exit 4'
     rc=0; ut imv_auto_migrate || rc=$?
     check_rc "a failed migration does not fail the package step" 0 "$rc"
@@ -261,6 +380,16 @@ echo "$*" > "%s/called"
     check_not "a missing binary: never claims an unchanged database" file_has "$W/ut" 'unchanged'
     rm -f "$db"; rc=0; ut imv_schema_guard || rc=$?
     check_rc "no database: guard passes" 0 "$rc"
+    # After a removal: only what is still there, and no program of the removed package.
+    rm -rf "${W:?}/root/var" "${W:?}/root/etc"; mkdir -p "$W/root/var/lib/imvscan"
+    ut imv_notice_kept removed
+    check "removal message names the directory that is kept, and only that" [ "$(sed -n 1p "$W/ut")" = "imvscan: removed; your settings and data are kept in: /var/lib/imvscan. To delete them for good: rm -rf /var/lib/imvscan" ]
+    check "and says that own scheduled scans stay" [ "$(sed 1d "$W/ut")" = "imvscan: scans that you scheduled yourself, for example with cron, are not removed: delete these entries by hand" ]
+    mkdir -p "$W/root/etc/imvscan"; ut imv_notice_kept removed
+    check "removal message names both directories" file_has "$W/ut" 'rm -rf /etc/imvscan /var/lib/imvscan$'
+    rm -rf "${W:?}/root/var" "${W:?}/root/etc"; ut imv_notice_kept removed
+    check_not "nothing left: it claims nothing" file_has "$W/ut" 'kept|rm -rf'
+    check "nothing left: own scheduled scans are named all the same" file_has "$W/ut" 'with cron, are not removed'
     mkdir -p "$W/proot/var/lib/imvscan/db" && printf data > "$W/proot/var/lib/imvscan/db/state.sqlite"
     rc=0; "$W/fs/usr/libexec/imvscan/imvscan-purge-data" --plan --root "$W/proot" > "$W/pp" 2>&1 || rc=$?
     check_rc "purge-data --plan in a root" 0 "$rc"
@@ -288,7 +417,7 @@ EOF
     check_not "no file below /etc" sh -c "rpm -qplv '$RPM' 2>/dev/null | grep -v '^d' | grep -q ' /etc/'"
     rpm -qp --scripts "$RPM" > "$W/rs" 2>/dev/null
     check "%posttrans runs the automatic migration" file_has "$W/rs" '^imv_main rpm-posttrans'
-    check_not "scriptlets enable, start or schedule nothing" file_has "$W/rs" '(^|[;&| ])(systemctl|crontab)[[:space:]]'
+    check "scriptlets enable, start or schedule nothing" schedules_nothing "$W/rs"
     rpm -qpl "$RPM" 2>/dev/null | sort > "$W/rpmfiles"
     awk -F'\t' '$3 == "owned" {print $5}' "$ART/rpm-input/inventory.tsv" | sort > "$W/rinv"
     check "RPM file list equals the manifest inventory" cmp -s "$W/rpmfiles" "$W/rinv"
@@ -306,6 +435,7 @@ if [ ! -f "$r/stage.tar" ]; then t_fail "no rpm-input in $ART"
 else
     mkdir -p "$W/rs-root"
     tar -xf "$r/stage.tar" -C "$W/rs-root" --no-same-owner --no-same-permissions
+    identity_case "$W/rs-root/root/usr/bin/imvscan" "$W/rs-root/root/usr/share/doc/imvscan/BUILD-PROVENANCE"
     lt=$(find "$W/rs-root" -path '*/licenses/imvscan/THIRD_PARTY_LICENSES.txt' | head -n 1)
     ln=$(find "$W/rs-root" -name THIRD_PARTY_NOTICES.md | head -n 1)
     sp=$r/imvscan.spec
@@ -334,10 +464,21 @@ E=$T/etc/imvscan
 scriptlet() { # the text of one scriptlet as rpm runs it
     awk -v s="%$1" '$0 == s {on = 1; next} on && /^%(pre|post|preun|postun|posttrans|files)$/ {exit} on' "$r/imvscan.spec" | sed 's/%%/%/g'
 }
-for s in pre posttrans; do
+for s in pre posttrans postun; do
     scriptlet "$s" > "$W/rpm-$s"
     check "%$s: present, POSIX sh syntax" sh -c "[ -s '$W/rpm-$s' ] && sh -n '$W/rpm-$s'"
 done
+for s in pre post preun postun posttrans; do
+    scriptlet "$s" > "$W/one"
+    check "%$s: enables, starts or schedules nothing" schedules_nothing "$W/one"
+done
+check "timer: removal stops it, upgrade and reinstallation leave it alone" timer_rule "$W/rpm-postun" rpm-postun
+sed 's/^\( *\)imv_drop_timers$/\1:/' "$W/rpm-postun" > "$W/bad-script"
+check_not "that check refuses a removal that leaves the timer" timer_rule "$W/bad-script" rpm-postun
+# shellcheck disable=SC2016  # literal pattern
+sed 's/ && \[ -e "$R$IMV_UNIT_DIR\/$u" \]/ \&\& false/' "$W/rpm-postun" > "$W/bad-script"
+check_not "that check refuses an upgrade that stops the timer" timer_rule "$W/bad-script" rpm-postun
+T=$W/rt
 rpm_upgrade() { # $1 edited|unedited|absent; $2 skip = without %pre
     [ "${2:-}" = skip ] || DPKG_ROOT=$T sh "$W/rpm-pre" 2 > "$W/rpm.log" 2>&1 || return 1
     case $1 in
@@ -354,10 +495,17 @@ for s in edited unedited; do
     check "$s file: scriptlets succeed" rpm_upgrade "$s"
     check "$s file: same file, owner, mode and time, nothing beside it ($(names))" [ "$(stat -c '%i %a %u:%g %Y' "$E/imvscan.toml" 2>/dev/null):$(names)" = "$i0:imvscan.toml " ]
     check "$s file: same content" [ "$(cat "$E/imvscan.toml")" = "$s" ]
+    # rpm warns only about an edited file, so only then there is something to explain.
+    n=0; [ "$s" = unedited ] || n=1
+    check "$s file: $n line(s) that the configuration was kept" [ "$(grep -c 'configuration /etc/imvscan/imvscan.toml was kept unchanged' "$W/rpm.log")" = "$n" ]
 done
 rpm_root; echo old > "$E/imvscan.toml.rpmsave"
 check "no file, older .rpmsave: scriptlets succeed" rpm_upgrade absent
 check "an older .rpmsave is not taken for the configuration ($(names))" [ "$(names)" = "imvscan.toml.rpmsave " ]
+check "nothing is said about a configuration that is not there" sh -c "! grep -q 'was kept unchanged' '$W/rpm.log'"
+rpm_root; echo older > "$E/imvscan.toml.rpmsave"; echo mine > "$E/imvscan.toml"
+check "another .rpmsave beside the file: scriptlets succeed" rpm_upgrade unedited
+check "the other .rpmsave stays, without a claim about it" sh -c "[ \"\$(cat '$E/imvscan.toml.rpmsave')\$(cat '$E/imvscan.toml')\" = oldermine ] && ! grep -q 'was kept unchanged' '$W/rpm.log'"
 rpm_root; ln -s target "$E/imvscan.toml"
 check "symbolic link: scriptlets succeed" rpm_upgrade edited
 check "a symbolic link stays the same link" [ "$(readlink "$E/imvscan.toml")" = target ]
@@ -414,8 +562,10 @@ else
     check "licence check refuses a missing component" licences_refuse "$docs/THIRD_PARTY_LICENSES.txt" "$docs/THIRD_PARTY_NOTICES.md"
     check "own licence present" file_has "$docs/LICENSE" 'Mozilla Public License Version 2\.0'
     check "BUILD-PROVENANCE complete and matches the static binary" provenance_ok "$W/px/$top/usr/share/doc/imvscan/BUILD-PROVENANCE" "$sha"
+    identity_case "$b" "$W/px/$top/usr/share/doc/imvscan/BUILD-PROVENANCE"
     if command -v readelf >/dev/null 2>&1; then
         check_not "binary is static (no program interpreter)" sh -c "readelf -l '$b' | grep -q 'Requesting program interpreter'"
+        check_not "updater is static (no program interpreter)" sh -c "readelf -l '$b-update' | grep -q 'Requesting program interpreter'"
         check "no symbol name depends on the compiler thread" symbols_stable "$b"
     else
         t_notexec "readelf not available: static linkage and symbol names not inspected"

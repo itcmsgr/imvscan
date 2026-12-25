@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-feeds:0.6",
+  "$id": "urn:imvscan:schema:report-feeds:0.7",
   "title": "imvscan report feeds --json output",
   "description": "JSON written to stdout by `imvscan report feeds --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "type": "object",
   "properties": {
     "generation": {
@@ -93,17 +93,22 @@
       "minimum": 0
     },
     "registry": {
-      "anyOf": [
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/provider_status"
-          }
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider_status"
+      }
+    },
+    "not_used": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/not_used"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provider_warning"
+      }
     }
   },
   "required": [
@@ -118,7 +123,9 @@
     "global_exclusion_providers",
     "sources",
     "load_peak_rss_bytes",
-    "registry"
+    "registry",
+    "not_used",
+    "warnings"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -256,6 +263,55 @@
       ],
       "additionalProperties": false
     },
+    "not_used": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "settings_invalid",
+            "not_recorded"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules_not_used": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_generation": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "reasons",
+        "rules_not_used",
+        "in_generation"
+      ],
+      "additionalProperties": false
+    },
     "provider_status": {
       "type": "object",
       "properties": {
@@ -325,6 +381,278 @@
           "items": {
             "type": "string"
           }
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "eligible",
+            "expired_permitted"
+          ]
+        },
+        "authorization_expires": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiry_policy": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "expired_permitted",
+                  "renewal_due",
+                  "stale",
+                  "no_data",
+                  "not_compiled",
+                  "no_active_rules",
+                  "not_supported",
+                  "left_out"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "commercial": {
+          "type": "boolean"
+        },
+        "deletion_required": {
+          "type": "boolean"
+        },
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "category": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "malware",
+                      "pua",
+                      "vulnerability",
+                      "pua_or_vulnerability",
+                      "spam",
+                      "phishing",
+                      "exclusions"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "applies_to": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "mail",
+                      "web",
+                      "windows",
+                      "android",
+                      "pdf"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "default": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "about": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "selected": {
+                "type": "boolean"
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "file",
+              "category",
+              "applies_to",
+              "default",
+              "about",
+              "selected",
+              "supported"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "licence": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "valid",
+                    "expired"
+                  ]
+                },
+                "valid_until": {
+                  "type": "string"
+                },
+                "days_left": {
+                  "type": "integer"
+                },
+                "renewal_notice": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "valid_until",
+                "days_left",
+                "renewal_notice"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "database": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "no_data",
+                "not_judged",
+                "fresh",
+                "stale"
+              ]
+            },
+            "imported_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "age_days": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_age_days": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "imported_at",
+            "age_days",
+            "max_age_days"
+          ],
+          "additionalProperties": false
+        },
+        "availability": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "settings_invalid",
+                "disabled",
+                "not_supported",
+                "no_data",
+                "not_compiled",
+                "no_active_rules",
+                "available"
+              ]
+            },
+            "rules_active": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "rules_active"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -343,7 +671,46 @@
         "credential",
         "exclusion_scope",
         "eligible",
-        "blocked_by"
+        "blocked_by",
+        "state",
+        "authorization_expires",
+        "expiry_policy",
+        "warnings",
+        "commercial",
+        "deletion_required",
+        "licence",
+        "database",
+        "availability"
+      ],
+      "additionalProperties": false
+    },
+    "provider_warning": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "expired_permitted",
+            "renewal_due",
+            "stale",
+            "no_data",
+            "not_compiled",
+            "no_active_rules",
+            "not_supported",
+            "left_out"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "text"
       ],
       "additionalProperties": false
     },

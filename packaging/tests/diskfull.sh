@@ -85,7 +85,7 @@ check "file system full (avail ${avail} KiB)" [ "$avail" -le 64 ]
 awk 'BEGIN { for (i = 0; i < 20000; i++) printf "rule df_%d { strings: $a = \"IMVSCAN-PKGTEST-DF-BULK-%08d-PADDING\" condition: $a }\n", i, i }' > /etc/imvscan/rules.d/pkgtest-df-bulk.yar
 rc=0; run_to "$W/c2" 180 imvscan signatures compile || rc=$?
 check "signature update fails on a full disk (exit $rc)" [ "$rc" -ne 0 -a "$rc" -ne 124 ]
-check "the failure names the cause" file_has "$W/c2" '[Nn]o space|ENOSPC|os error 28|quota'
+check "the failure names the cause" file_has "$W/c2" '[Nn]o space|not enough free space|ENOSPC|os error 28|quota'
 cur=$(imvscan signatures status | sed -n 's/.*"current": "\([0-9]*\)".*/\1/p')
 check "last valid generation still current ($cur)" [ "$cur" = "$GA" ]
 rc=0; run_to "$W/v" 60 imvscan signatures verify "$GA" || rc=$?

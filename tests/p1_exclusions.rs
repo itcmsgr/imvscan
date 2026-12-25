@@ -235,3 +235,55 @@ fn exclusions_are_provider_scoped_unless_admin_sets_global() {
     assert_eq!(code, 3);
     assert!(err.contains("exclusions.scope"), "{err}");
 }
+
+/// The exclusion list of the administrator applies to the rules of a provider only after an explicit setting. Then it
+/// removes the named rule and no other, the record says who did it, and without the setting the rule is back.
+#[test]
+fn an_own_exclusion_list_reaches_a_provider_rule_only_by_an_explicit_setting() {
+    let r = Dir::new("own");
+    r.w("usr/share/imvscan/feeds/synth-a.toml", &DEF.replace("ID", "synth-a"));
+    admin(&r, "synth-a", None);
+    r.w("in/a.ndb", &format!("Noisy.Sig:0:*:{}\nOther.Sig:0:*:{}\n", hex("MARKER-NOISY"), hex("MARKER-OTHER")));
+    r.w("etc/imvscan/rules.d/own.ign2", "Noisy.Sig\nNo.Such.Rule\n");
+    r.w("tree/noisy.txt", "..MARKER-NOISY..");
+    r.w("tree/both.txt", "..MARKER-NOISY..MARKER-OTHER..");
+    let (code, _, err) = root_run(&r, &["feeds", "import", "synth-a", r.p("in").to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let tree = r.p("tree");
+    let found = |want: &[&str]| {
+        let (code, v, err) = root_run(&r, &["signatures", "compile"]);
+        assert_eq!(code, 0, "{err}");
+        let (code, s, _) = root_run(&r, &["scan", tree.to_str().unwrap()]);
+        assert_eq!(code, 1);
+        assert_eq!(detected_names(&s), want);
+        v
+    };
+    let v = found(&["Noisy.Sig", "Noisy.Sig", "Other.Sig"]);
+    assert_eq!((&v["exclusions"]["cross_provider_not_applied"], &v["exclusions"]["applied"]), (&1.into(), &0.into()));
+
+    r.w("etc/imvscan/feeds.d/local.toml", "[exclusions]\nscope = \"global\"\n");
+    let v = found(&["Other.Sig"]);
+    assert_eq!(v["exclusions"]["global_scope_providers"], serde_json::json!(["local"]));
+    assert_eq!((&v["exclusions"]["applied_cross_provider"], &v["exclusions"]["unmatched_entries"]), (&1.into(), &1.into()));
+    let m: Value = serde_json::from_slice(&fs::read(r.p("var/lib/imvscan/signatures/generations/000002/manifest.json")).unwrap()).unwrap();
+    let s = &m["coverage"]["exclusions"]["suppressions"];
+    assert_eq!((s.as_array().unwrap().len(), &s[0]["rule_provider"]), (1, &"synth-a".into()));
+    assert_eq!(s[0]["excluded_by"], "local:own.ign2:1");
+
+    fs::remove_file(r.p("etc/imvscan/feeds.d/local.toml")).unwrap();
+    found(&["Noisy.Sig", "Noisy.Sig", "Other.Sig"]);
+
+    // Nothing else can be set there, and a wrong value is refused; the active generation stays.
+    for (text, why) in [
+        ("[feed]\n", "only [exclusions] can be set for 'local'"),
+        ("[feed]\nenabled = false\n", "only [exclusions] can be set for 'local'"),
+        ("[authorization]\nstatus = \"authorized\"\n", "only [exclusions] can be set for 'local'"),
+        ("[exclusions]\nscope = \"all\"\n", "exclusions.scope must be provider|global"),
+    ] {
+        r.w("etc/imvscan/feeds.d/local.toml", text);
+        let (code, _, err) = root_run(&r, &["signatures", "compile"]);
+        assert!(code == 3 && err.contains(why), "{code} {err}");
+    }
+    let (code, s, _) = root_run(&r, &["signatures", "status"]);
+    assert_eq!((code, &s["current"]), (0, &"000003".into()));
+}

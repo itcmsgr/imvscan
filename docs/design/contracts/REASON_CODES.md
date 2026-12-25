@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS
 -->
 # iMVScan — Reason codes contract
 
-**Status:** contract, revision 1 (2026-12-22). Implements ADR-072 (reason codes for every
+**Status:** contract, revision 2 (2026-12-22). Implements ADR-072 (reason codes for every
 material governor decision) together with ADR-014 (verdict, coverage and disposition).
 **Code:** `src/governor/reasons.rs` (governor codes, decision ring), `src/governor/budget.rs`
 (`Exhausted` → per-file reason), `src/platform/mod.rs` (`StopReason` → job gap),
@@ -12,10 +12,9 @@ material governor decision) together with ADR-014 (verdict, coverage and disposi
 **Companion:** [BUDGET.md](BUDGET.md).
 
 Markers: **[core]** in code in this release; **[existing]** already in the product;
-otherwise the change that implements it, as in BUDGET.md: **[accounting]** (new per-file
-reasons, usage-based report), **[engine hooks]** (engine and reader hooks, job deadline),
+otherwise the change that implements it, as in BUDGET.md:
 **[adaptive mode]** (adaptive controller, reasons, governor stops, scan-start fit check),
-**[admission]** (admission and coordination).
+**[admission]** (shared budgets of several readers).
 
 ## 1. Three vocabularies
 
@@ -74,11 +73,11 @@ the admission logic gives the precise deferral reason).
 
 | Gap | Detail | Producer | Status |
 |---|---|---|---|
-| interruption | signal or caller code | `StopReason::Caller` | [existing] (`interrupted.code` in the report) |
-| `deadline` | — | `StopReason::Deadline` (absolute elapsed time) | [core] type; producer [engine hooks] |
+| interruption | signal or caller code | `StopReason::Caller` | [existing] (`interrupted.code`, `interrupted.reason` = `cancelled` in the report) |
+| `deadline` | — | `StopReason::Deadline` (absolute elapsed time) | [core] (`interrupted.reason` = `deadline` in the report) |
 | `resource_termination` | `memory_abort`, `pause_bound`, `disk_floor` | `StopReason::MemoryAbort`, `PauseBound`, `DiskFloor` | [core] type; producer [adaptive mode] |
 | `remote_unavailable` | `stuck_io`, `error_burst`, `abandoned_limit` | remote I/O supervision | [adaptive mode] |
-| `deferred` | `slot`, `scope_overlap`, `memory`, `group_floor`, `pressure`, `disk` | admission (`DeferReason`) | [core] type; producer [admission] |
+| `deferred` | `slot`, `scope_overlap`, `memory`, `group_floor`, `pressure`, `disk` | admission (`DeferReason`) | [core] `slot`, `scope_overlap`, `disk` (message on stderr, no report); `group_floor`: [admission]; `memory`, `pressure`: [adaptive mode] |
 | `insufficient_resources` | `unfit_effective_limit` | admission (`InsufficientReason`) | [core] type; producer [adaptive mode] (scan-start fit check) |
 
 A deferred or insufficient job never starts and creates no job record. A stopped job is
@@ -86,7 +85,7 @@ finished with `complete: false` and is never counted as a completed scan.
 
 ## 4. Per-file reasons
 
-### 4.1 Existing reasons
+### 4.1 Reasons in the product
 
 Incomplete reasons (the fixed set used for per-reason counts):
 
@@ -100,29 +99,30 @@ Incomplete reasons (the fixed set used for per-reason counts):
 | `match_budget` | work limit of the body rules or of the normalised views reached |
 | `hash_incomplete` | a needed whole-file digest was not finished (stop or hole budget) |
 | `sparse_hole_budget` | accompanies `hash_incomplete`: hole zeros over the sparse-file budget |
+| `deadline_reached` | accompanies `hash_incomplete` or `content_incomplete`: the time limit of the scan passed while this file was in progress |
+| `stalled_timeout` | the per-object stall backstop (`stall_timeout_s`) fired: elapsed processing time, which excludes governor wait, so it reflects stalls (I/O wait, external contention), never throttling. The rules that had not run are left out. No limit is set in this release |
+| `adapter_budget` | a limit of the object or of the job was used up; the text names it: `cpu_ms`, `decoded_bytes`, `entries`, `depth`, `ratio`, `decoder_alloc`. No scan reaches one in this release |
 | `yara_error` | YARA-X error (with text) |
 | `content_incomplete` | the content rules did not finish on the file: the scan was stopped while it was read or matched |
+| `php_analysis_incomplete` | the PHP analysis did not reach the end of the file; the text names the limit: `input`, `tokens`, `nesting`, `strings`, `names`, `work`, `time`, `stopped`, `unterminated` |
 
 Not incomplete: `container_not_unpacked` (coverage NOT_UNPACKED, with the format), and the
 policy exclusions `symlink`, `not_regular_file`, `other_mount`.
 
-### 4.2 Reasons added by unified accounting (contract only; not in code in this release)
+### 4.2 Reasons of later changes (contract only; not in code in this release)
 
 Adding a variant is an additive JSON change (schema minor) with fixtures. Each one below
 except `excluded` makes the file PARTIAL, never clean.
 
 | Reason (JSON) | Rust | Meaning | Produced by |
 |---|---|---|---|
-| `adapter_budget` | `AdapterBudget` | a fixed per-object security limit was hit; detail names it: `decoded_bytes`, `entries`, `depth`, `ratio`, `decoder_alloc`, `cpu_ms`, `member_bytes` | `Exhausted` from an object budget |
 | `adapter_error` | `AdapterError` | a decoder or adapter failed (including a contained panic); its budget was released | adapter failure containment |
-| `stalled_timeout` | `StalledTimeout` | the generous per-object stall backstop (`stall_timeout_s`) fired; it measures elapsed processing time, which excludes governor wait, so it reflects stalls (I/O wait, external contention), never throttling | `Exhausted` on counter `processing_ms` [engine hooks] |
-| `deadline_reached` | `DeadlineReached` | the job's absolute elapsed deadline passed while this file was in progress | `StopReason::Deadline` |
 | `remote_unreachable` | `RemoteUnreachable` | the file's network endpoint failed | remote I/O supervision |
 | `encrypted` | `Encrypted` | encrypted content that cannot be analysed | decoders |
 | `unsupported_format` | `UnsupportedFormat` | recognised format without an analyser | decoders |
 | `excluded` | `Excluded` | excluded by an administrator scope rule (policy exclusion, not incomplete) | scope selection |
 
-Mapping from budget refusals ([core] `Exhausted::file_reason`, `Exhausted::detail`):
+Mapping from budget refusals ([core] `Exhausted::reason`, `Refusal::file_reason`):
 
 | Refusal | Per-file reason | Detail |
 |---|---|---|
@@ -132,8 +132,7 @@ Mapping from budget refusals ([core] `Exhausted::file_reason`, `Exhausted::detai
 | counter `hole_bytes` | `sparse_hole_budget` | — |
 | stop (`Refusal::Stopped`) | job gap of the stop reason; `deadline_reached` for a deadline | — |
 
-Until these variants exist in code, nothing produces them: no decoder, remote supervision,
-backstop or deadline producer runs in this release. The counter `governor_wait_ms` has no
+No decoder and no remote supervision runs in this release. The counter `governor_wait_ms` has no
 limit and no per-file reason.
 
 ## 5. Stability

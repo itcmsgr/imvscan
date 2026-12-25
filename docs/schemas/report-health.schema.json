@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-health:0.6",
+  "$id": "urn:imvscan:schema:report-health:0.7",
   "title": "imvscan report health --json output",
   "description": "JSON written to stdout by `imvscan report health --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "$ref": "#/$defs/checks_result",
   "$defs": {
     "check": {
@@ -51,6 +51,18 @@
             "warn",
             "fail"
           ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "INITIALIZATION_REQUIRED",
+            "WARNING",
+            "FAILURE"
+          ]
+        },
+        "next_step": {
+          "type": "string"
         },
         "security_status": {
           "type": "string",
@@ -157,8 +169,12 @@
                       "match_budget",
                       "hash_incomplete",
                       "sparse_hole_budget",
+                      "deadline_reached",
+                      "stalled_timeout",
+                      "adapter_budget",
                       "yara_error",
-                      "content_incomplete"
+                      "content_incomplete",
+                      "php_analysis_incomplete"
                     ]
                   },
                   "previous": {

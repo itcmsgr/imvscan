@@ -4,26 +4,27 @@ SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS
 -->
 # iMVScan — Resource governor and job budget contract
 
-**Status:** contract, revision 2 (2026-12-22). Implements ADR-072 (adaptive resource governor).
+**Status:** contract, revision 3 (2026-12-22). Implements ADR-072 (adaptive resource governor).
 **Code:** `src/governor/` (types, `manual` mode, telemetry contract, per-disk storage
 accounting), `src/platform/` (`CancelToken`, `StopReason`, the kernel telemetry probes,
 `reading::Reading`).
 **Companion:** [REASON_CODES.md](REASON_CODES.md) (reason vocabularies and their mapping).
 
 > **Resource management is not complete.** This release contains the contract types, the
-> `manual` mode and the read-only kernel telemetry probes. The adaptive mode (`auto`),
-> admission across processes and the engine hooks are not implemented. Nothing in this document
+> `manual` mode, the budget that the scan runs under (worker permits, time limit, accounting),
+> exclusive admission and the read-only kernel telemetry probes. The adaptive mode (`auto`)
+> and budgets shared by several scans are not implemented. Nothing in this document
 > may be read as a claim that resource management is complete or ready for production
 > use. That claim needs the adaptive mode to pass real-workload and production-impact
 > acceptance tests.
 
 Markers used below:
-- **[core]** (core types, `manual` mode) and **[telemetry]** (kernel probes, value states): implemented in this
-  release.
-- Contract only, implemented by the named later change: **[accounting]** unified accounting (usage,
-  charges, new per-file reasons, report and metrics from usage); **[engine hooks]** engine,
-  walker and reader hooks and the job deadline; **[adaptive mode]** adaptive controller, memory
-  budget, decisions; **[admission]** admission and cross-process coordination; **[common reader]**
+- **[core]** (core types, `manual` mode, engine budget, exclusive admission) and **[telemetry]** (kernel probes,
+  value states): implemented in this release.
+- Contract only, implemented by the named later change: **[accounting]** the rest of unified accounting
+  (scan record and metrics from usage); **[adaptive mode]** adaptive controller, memory
+  budget, decisions, read-rate and walker permits; **[admission]** shared budgets and the admission of
+  jobs other than scans; **[common reader]**
   common streaming reader; **[result stream]** bounded result stream and incremental persistence.
 - **[GAP]** not yet decided, listed in §14.
 
@@ -121,8 +122,8 @@ and maps it to an existing class without redesign.
 Decided on 2026-12-22: feed download is `acquisition`; feed import and the database check
 are `maintenance`.
 
-[core] types and mapping. The scan job uses class `reader`. Use of the class by the other
-commands, and their admission: [admission].
+[core] types and mapping. The scan job uses class `reader` and is admitted as one (§4). Use of
+the class by the other commands, and their admission: [admission].
 
 ## 4. Admission and cross-process coordination
 
@@ -164,8 +165,42 @@ is no daemon, broker, shared memory, socket or second scheduler.
   `administrator_exclusive`, `not_implemented`. A deferred job creates no job record.
   `coordination: none` (user mode without usable locks) is always disclosed in the report.
   An insufficient job is never run with a subset of signatures.
-- [core] outcome types only. Reservation files, ledgers, shares and the fallback logic:
-  [admission]. Until then concurrent scans remain uncoordinated, as in earlier releases.
+- [core] **Coordination is the administrator's choice** in this release
+  (`limits.coordination`):
+  - `none` (default): scans run side by side, as in earlier releases. The report says so
+    (`{"mode":"none"}`). The start condition of one reading job is not applied by default,
+    because it would refuse scans that run together today.
+  - `exclusive`: one scan at a time (`{"mode":"exclusive","cause":"administrator_exclusive"}`)
+    for all processes that use the same lock directory. System mode and user mode have
+    different ones and do not see each other.
+- [core] **Lease.** An exclusive scan holds a `flock` on one file for its whole life, from
+  before the rules are loaded until its record and report are final. The text in the file
+  (process, scan, paths) only explains a refusal; the lock alone decides. The text of a
+  dead process is never believed.
+- [core] **Deferral.** If the lease is held, the scan ends before it starts:
+  `scope_overlap` if the paths overlap those of the running scan, otherwise `slot`. Exit 2,
+  the reason on stderr, no report, no job record. With `--wait-admission SECONDS` it first
+  waits, never without a bound; a signal ends the wait. The order in which waiting scans
+  start is not defined yet. The wait is reported (`resources.admission_wait_ms`) and is not
+  part of the job: the time limit counts from the start.
+- [core] **Unusable lock directory.** A system scan that is configured as exclusive is refused
+  (exit 3). In user and portable mode it runs with `{"mode":"none"}` and a notice.
+- [core] **Free space** (`platform::disk`) is asked before a job writes, on the file system of the state:
+  - *Scan*: runs at every percentage. It is deferred (`disk`) only when its report and record do not fit: twice the last
+    report, the size of the database up to 8 MiB for its journal, and 1 MiB. A server with a nearly full disk must stay
+    scannable. A scan without a record asks nothing.
+  - *Compile*: refused (exit 3, before it writes) when twice the larger of the new sources and the active generation does
+    not fit. The deferral level below does not apply to it, also on a large disk where 5 % are many GiB: a compile writes a few
+    MiB and belongs to a rule update that should not wait.
+  - *Import and download of signatures* (`feeds import`, `imvscan-update`), and later jobs that write as much: refused when twice the size of the files does not fit,
+    deferred (exit 2) below `limits.disk_defer_percent` (5), and so is a new baseline.
+  - All of them warn below `limits.disk_warn_percent` (10). 0 switches a level off. There is no fixed minimum in bytes.
+  - "Fits" counts what this process can write, for root with the reserved blocks. The percentages are those of df(1). A size
+    that is not known is not judged. Free inodes and space that runs out during a scan are not watched: such a write fails and is
+    reported (exit 4, or 1 with detections).
+- Not produced yet: `memory`, `pressure`, `group_floor` and
+  `insufficient_resources` [adaptive mode]. Shared budgets, leased shares, more than one
+  reader and first-in first-out waiting: [admission].
 
 ### 4.1 Storage domains and overlapping pools
 
@@ -209,9 +244,9 @@ installation or profile) and recorded with the job.
 | per object | work of the normalised views | 20 per byte of the file (current engine budget) | per file | PARTIAL `match_budget` |
 | per object | `hole` | 1 GiB + 4 × data read (`scan.sparse_hole_*`; `none` = unlimited) | per file | PARTIAL `hash_incomplete` + `sparse_hole_budget` |
 | per object | `yara_timeout_s` | 30 (`scan.yara_timeout_s`) | wall clock of one YARA-X scan, not CPU time (§6) | PARTIAL `yara_timeout` |
-| per object | `stall_timeout_s` | none in this release; value and producer [engine hooks] | elapsed processing time (§6) | PARTIAL `stalled_timeout` |
+| per object | `stall_timeout_s` | none in this release; enforced when set, value [adaptive mode] | elapsed processing time (§6) | PARTIAL `stalled_timeout` |
 | job | `decoded_bytes`, `entries` | none | cumulative over the job | object budgets refused (`adapter_budget`) |
-| job | `max_duration_s` | none | absolute elapsed time | stop `deadline` (§7) |
+| job | `max_duration_s` | none (`scan.max_duration_s`, `--max-duration`) | absolute elapsed time | stop `deadline` (§7) |
 
 - **Security limits are independent of available capacity.** Allocation and decoder
   limits are never raised because memory is free and never lowered because it is not.
@@ -235,9 +270,8 @@ installation or profile) and recorded with the job.
   identity because hitting one makes a result PARTIAL, and PARTIAL is never stored or
   reused. A result interrupted by a stop or by resource pressure is never stored or reused
   as complete (existing rule, unchanged).
-- **Report.** In this release the report keeps its existing `options` object (same keys
-  and values, now read from the policy and the grants). The full policy as a report field:
-  [accounting] (additive, schema minor).
+- **Report.** The report keeps its existing `options` object (same keys and values, read from
+  the policy and the grants). `resources.limits` has the canonical form of the full policy.
 - [core] `LimitPolicy::from_config`, canonical form, JSON, cache identity; the scan
   job takes body limit, YARA timeout and hole budget from it, and the cache fingerprint
   from its body limit.
@@ -268,7 +302,7 @@ job's `CancelToken` and the cumulative accounting.
   - The YARA-X timeout is a wall-clock duration, never CPU time. The engine checks it at
     its own interruption points, so a scan can end some time after the timeout. No
     governor wait happens inside a YARA-X scan call: permits and shares are taken before
-    matching starts [engine hooks]. Contention from other processes can still lengthen the
+    matching starts. Contention from other processes can still lengthen the
     scan; its hit is PARTIAL and never cached. Its behaviour is unchanged in this release.
   - The stall backstop measures elapsed processing time, which excludes governor wait, so
     throttling alone can never fire it. A nested member's processing time is charged to
@@ -286,13 +320,23 @@ job's `CancelToken` and the cumulative accounting.
   Never NO_MATCH + COMPLETE; findings so far are kept. JSON:
   `{"kind":"counter","counter":"decoded_bytes","limit":134217728,"scope":"object"}`,
   `{"kind":"depth","limit":3}`, `{"kind":"ratio","limit":1000}`, `{"kind":"allocation","limit":8388608}`.
+- **Recording.** `record` accounts work that was already done and is never refused, so a
+  stopped job still says what it used. Parts of a millisecond add up over files.
+- **Worker permits.** The pool has as many threads as the job's worker count. A worker holds a
+  permit while it processes one file or one duplicate read. Permits can be lowered and raised
+  during a job, never below one: running files finish, nothing is left out, only the speed
+  changes. `manual` mode never changes them, so nothing waits. The walker needs no permit: the
+  bounded queue holds it back when workers wait.
 - **Usage** (`Usage`, JSON object with one field per counter plus `elapsed_ms` and
-  `max_depth`) becomes the single source for report, scan record and metrics once the
-  engine charges through the budget. The existing per-job counters (bytes read, CPU time,
-  peak resident memory) then become views of it.
-- [core] types, conservation-preserving accounting, carve. The engine does not charge
-  through the budget yet. Charges at the read chunk, the walker permit and worker permits:
-  [engine hooks]; `Usage` as the source of report, scan record and metrics: [accounting].
+  `max_depth`) is the accounting of the job. The report object `resources` holds the separate
+  time quantities, `cpu_ms` null if it could not be read, and `wait_reasons`
+  (`GOVERNOR_WAIT`, `ADMISSION_DEFERRED`) if the job had to wait.
+- **Clock.** Every time limit reads the clock of the governor, which tests replace by one
+  that moves only when told.
+- [core] one object budget per scanned file and per duplicate read; bytes read, re-read and
+  hole bytes, processing time, governor wait and the CPU time of the job. Not charged yet:
+  `seek_ops`, `io_wait_ms`, `match_work` (the matcher keeps its own budget), and the decoder
+  counters. Scan record and metrics from `Usage`: [accounting].
 
 ## 7. Cancellation, stop reasons, abrupt termination and recovery
 
@@ -311,7 +355,7 @@ job's `CancelToken` and the cumulative accounting.
   `request_stop` records the first governor reason and never replaces an earlier one; an
   operator signal always overwrites (it is never hidden). Readers, walker, workers and
   adapters observe only this token. A stopped job is never complete: files not reached
-  are not scanned, its result is never "clean", its partial results are never cached.
+  are not scanned, its result is never "clean", and a file that was not fully checked is never cached.
 - **Orderly release (RAII).** Object budgets settle on drop, also while unwinding from a
   contained adapter failure; the file gets the explicit reason `adapter_error`, never
   clean, and work done before the failure stays accounted.
@@ -331,9 +375,17 @@ job's `CancelToken` and the cumulative accounting.
     counted as a completed job; results committed in batches before a crash are reused
     only under the existing evidence-validity rules (identity and fingerprints).
   A recovered job is never reported as complete.
-- [core] `StopReason` on the token (`request_stop`, `stop_reason`); budgets refuse work
-  after a stop; RAII settlement. Wiring the job deadline as `StopReason::Deadline` and the
-  governor's own stops (`MemoryAbort`, `PauseBound`, `DiskFloor`): [adaptive mode]. The existing
+- **Job deadline.** There is no timer. Every stop poll (walker, worker, hash in progress,
+  content rules, duplicate read) compares the clock with the deadline; the first one after it records
+  `StopReason::Deadline` in the token, and only the token stops the work (architecture check
+  STOP-001). The scan then ends as after a signal: a file in progress stops at the next block of its
+  hash (`hash_incomplete`) or of its content rules (`content_incomplete`), only a YARA scan that has
+  started runs on, for at most its timeout; the result is DETECTED or INCOMPLETE, `complete: false`, `interrupted.reason` is
+  `deadline`, the partial report is kept, the record says `interrupted` and nothing is cached.
+  A scan that had already started its last file when the time passed cut nothing off and may
+  still end as complete.
+- [core] `StopReason` on the token (`request_stop`, `stop_reason`) with the job deadline; budgets
+  refuse work after a stop; RAII settlement. The governor's own stops (`MemoryAbort`, `PauseBound`, `DiskFloor`): [adaptive mode]. The existing
   recovery is unchanged.
 
 ## 8. Telemetry
@@ -425,8 +477,8 @@ Rules:
 - **A finding is never dropped silently.** If a detection cannot be persisted, the job
   fails visibly (failed job record and operational failure), and the detection is still
   delivered on the job's output with its exit status.
-- [result stream]. Today the engine keeps every result of a job in memory until the end and
-  persists at completion (known gap, tracked for this item).
+- [result stream]. During a scan, cache rows and findings are written in batches; only the files that the report names, and
+  short records for comparisons (§11), stay in memory until the end.
 
 ## 10. Feed downloads
 
@@ -448,8 +500,13 @@ DEFERRED `memory`; in-run shortage pauses and, at the abort threshold, stops wit
 `MemoryAbort`. Signature coverage is never reduced to fit. `limits.memory_budget_mib = 0`
 means "no administrator ceiling", never "unbounded". C uses the telemetry of §8 under the
 rules of §8.1: a cgroup limit that cannot be read never counts as "no limit". [adaptive mode], with
-the scan-start fit check; today only the activation-time check against
-`memory_budget_mib` exists (unchanged).
+the in-run control. Today two checks against `memory_budget_mib` exist: at activation the rules
+alone, and before a scan (`scanjob::memory_need`) G plus 12 MiB for the write batches, the
+SQLite page cache and the walk and, for each worker, 1 MiB for its queues, two times `max_body_size` (body and normalised
+view) and the working set of the PHP analysis. A scan that
+does not fit is refused, exit 3 (256 MiB is the engineering target, 768 MiB an
+optional value). Not part of the sum: the files that the report
+names, and the record of every file (about 250 bytes) that `--duplicates` and the CMS checks keep.
 
 ## 12. Decisions
 
@@ -465,8 +522,8 @@ decisions and exporting them to progress, report and resource events: [adaptive 
 
 - Additive changes (a new preset, class, kind, counter, reason code, control) are
   compatible; the enums are `non_exhaustive` where callers may match on them.
-- Report and schema changes are additive only (schema minor). This release changes no
-  JSON output and no exit code.
+- Report and schema changes are additive only (schema minor). Report schema 0.7 adds
+  `resources`, `interrupted.reason` and three per-file reasons. Exit codes keep their meaning.
 
 ## 14. Open items
 
@@ -489,11 +546,11 @@ disk for overlapping pools (§4.1); the shared unknown storage group (§4.1).
 |---|---|---|
 | `GovernorHandle`, `Preset`, `Ceilings`, fallback | `manual` only; adaptive presets refused explicitly; initial scheduling values per preset | adaptive controller, configuration keys, applying and adapting scheduling: [adaptive mode] |
 | `JobClass`, `JobKind` | types, mapping; scan job = `reader` | per-command use and admission: [admission] |
-| `Admission`, `Coordination` | outcome types | reservations, ledgers, fallback logic: [admission] |
+| `Admission`, `Coordination` | outcome types; `none` and `exclusive` coordination of scans, lease, bounded wait, `slot`, `scope_overlap` and `disk` | shared ledgers, waiting order: [admission]; `memory`, `pressure`: [adaptive mode] |
 | `DiskBudgets` (§4.1) | per-disk accounts, derived group budget | ledgers: [admission]; capacity values: [adaptive mode] |
-| `LimitPolicy` | built from configuration; drives the scan's limits and cache fingerprint; `stall_timeout_s` (none) | report field: [accounting]; stall backstop value and producer: [engine hooks]; decoder limits enforced by the common reader: [common reader] |
-| `JobBudget`, `ObjectBudget`, `Usage` | accounting and carve; separate time counters | engine and reader charges: [engine hooks]; report and metrics from `Usage`, new per-file reasons: [accounting] |
-| `CancelToken` + `StopReason` | typed stop reasons | job deadline wiring: [engine hooks]; governor stops: [adaptive mode] |
+| `LimitPolicy` | built from configuration; drives the scan's limits and cache fingerprint; time limit of the scan; `stall_timeout_s` enforced, none set | stall backstop value: [adaptive mode]; decoder limits enforced by the common reader: [common reader] |
+| `JobBudget`, `ObjectBudget`, `Usage` | the engine runs under them: worker permits, stop polls, accounting; report object `resources` | read-rate shares: [adaptive mode]; scan record and metrics from `Usage`: [accounting] |
+| `CancelToken` + `StopReason` | typed stop reasons, job deadline | governor stops: [adaptive mode] |
 | `ReasonCode`, `Decision`, ring | types | producing and exporting decisions: [adaptive mode] |
 | `TelemetrySource`, `Sample` (§8) | trait, `KernelTelemetry`, `NoTelemetry`, `FakeTelemetry`; every value with an explicit state; sufficiency and conservative capacity | sampling loop and use by the controller: [adaptive mode] |
 | Result stream, durable detections | — | bounded channel, incremental persistence: [result stream] |

@@ -311,7 +311,7 @@ fn provenance_preserved_across_duplicate_formats() {
 fn deferred_formats_and_containers_are_counted() {
     let fx = Fx::new("deferred");
     fx.w("rules/x.ign2", b"# c\nSome.Sig\nOther.Sig:00112233445566778899aabbccddeeff\n");
-    fx.w("rules/x.ldb", b"L.1;Engine:51-255,Target:0;0;4142434445\n");
+    fx.w("rules/x.cdb", b"C.1:CL_TYPE_ZIP:*:*:*:*:*:*:*:*\n");
     fx.w("rules/csig.dat", b"aa||bb:{CSIG}x\n");
     fx.w("rules/main.cvd", b"ClamAV-VDB:fake header");
     fx.w("rules/readme.txt", b"not a signature file");
@@ -320,7 +320,7 @@ fn deferred_formats_and_containers_are_counted() {
     assert_eq!(src(&cv, "x.ign2")["exclusion_entries"], 2);
     assert_eq!(cv["coverage"]["exclusions"]["unmatched_entries"], 2);
     assert_eq!(src(&cv, "x.ign2")["non_rule_lines"], 1);
-    assert_eq!(src(&cv, "x.ldb")["unsupported"]["format_deferred_ldb"], 1);
+    assert_eq!(src(&cv, "x.cdb")["unsupported"]["format_deferred_cdb"], 1);
     assert_eq!(src(&cv, "csig.dat")["unsupported"]["format_deferred_lmd_csig"], 1);
     assert_eq!(src(&cv, "main.cvd")["unsupported"]["container_not_extracted"], 1);
     assert_eq!(cv["coverage"]["ignored_files"][0], "readme.txt");

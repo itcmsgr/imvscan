@@ -543,8 +543,9 @@ check_outcome() {
     x="synthetic web shell reported, plain file not (exit $rc, expected 1)"
     if ! grep -q "\"generation\": \"${g:-none}\"" "$o" || ! verdict_is clean.txt NO_MATCH; then :
     elif [ "$rc" -eq 1 ] && verdict_is match.php DETECTED; then r=0
-    elif [ "$rc" -eq 0 ] && ! grep -q '"provider": "signature-base"' "$o" && [ -f "$R/etc/imvscan/feeds.d/signature-base.toml" ]; then
-        r=0 x="the web shell rules of signature-base are turned off; the program works (exit 0)"
+    elif [ "$rc" -eq 1 ] && verdict_is match.php SUSPICIOUS && ! grep -q '"provider": "signature-base"' "$o" &&
+        [ -f "$R/etc/imvscan/feeds.d/signature-base.toml" ]; then
+        r=0 x="the web shell rules of signature-base are turned off; the PHP analysis reported the file (exit 1)"
     fi
     res "$r" "test scan: $x"
     [ "$r" -eq 0 ] || sed -n '1,3s/^/        /p' "$W/err"

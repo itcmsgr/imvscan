@@ -53,8 +53,10 @@ LOCAL_ONLY = {
     "sync-gate": "protects the transfer to the build host; CI transfers nothing",
     "sync-selftest": "tests the transfer scripts; CI transfers nothing",
 }
+# Test files that the test gate builds without a test, with the reason. Every other one must run at least one.
+NO_TESTS = {"tests/p3_delta_equivalence.rs": "prototype of ADR-051, only with the feature p3-prototype, never part of a shipped build"}
 # Not reproducible on a developer machine: reported by name, never counted as passed.
-GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (15 distribution versions, real root)", "packaging/upgrade (from the published 0.1.0, 15 distribution versions, real root)", "packaging/installer (5 distributions, real root)", "packaging/diskfull", "packaging/lint-deb"]
+GITHUB_ONLY = ["packaging/rpm", "packaging/lifecycle (15 distribution versions, real root)", "packaging/upgrade (from the published 0.1.0 and 0.2.0, 15 distribution versions, real root)", "packaging/installer (5 distributions, real root)", "packaging/diskfull", "packaging/isolated-scan", "packaging/lint-deb"]
 # Workflow steps after the setup marker may only call make. The two exceptions need the event data or the runner.
 STEP_EXCEPTIONS = (re.compile(r"scripts/ci/check-attribution\.sh --require-signoff"), re.compile(r"^command -v strace "))
 TOOLS = [["git", "--version"], ["cargo", "--version"], ["rustc", "--version"], ["shellcheck", "--version"], ["cargo", "deny", "--version"],
@@ -118,6 +120,22 @@ def verdict(rec):
     return bad
 
 
+def untested(log, suites):
+    """Test files of the tree that did not run at least one test, by the output of cargo test. A suite that is not found or is
+    empty passes for cargo."""
+    ran = {}
+    for name, n in re.findall(r"^ +Running (?:unittests )?(\S+\.rs) \(.*\)\n+running (\d+) tests?$", log, re.M):
+        ran[name] = max(ran.get(name, 0), int(n))
+    return sorted(s for s in suites if not ran.get(s))
+
+
+def suites():
+    """As cargo names them: relative to the crate. The tests of the updater are in a crate of their own."""
+    own = [f for f in git("ls-files", "tests/*.rs").splitlines() if f.count("/") == 1 and f not in NO_TESTS]
+    updater = [f.split("/", 1)[1] for f in git("ls-files", "imvscan-update/tests/*.rs").splitlines() if f.count("/") == 2]
+    return ["src/lib.rs"] + own + updater
+
+
 def run(rng):
     os.chdir(git("rev-parse", "--show-toplevel"))
     before = identity()
@@ -138,10 +156,17 @@ def run(rng):
         else:
             with open(log, "w") as fh:
                 res = "PASS" if subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode == 0 else "FAIL"
+            if name == "test" and res == "PASS":
+                with open(log, "r+", encoding="utf-8", errors="replace") as fh:
+                    none = untested(fh.read(), suites())
+                    if none:
+                        res = "FAIL"
+                        fh.write("verify: no test ran in: " + ", ".join(none) + "\n")
         results.append({"name": name, "result": res})
         print(f"  {res:<13}{name}" + ("" if res == "PASS" else f"   {log}"), flush=True)
     rec = {"schema": 1, "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "host": platform.node(),
-           "before": before, "after": identity(), "tools": versions(), "executables": executables(), "gates": results, "github_only": GITHUB_ONLY}
+           "before": before, "after": identity(), "tools": versions(), "executables": executables(), "gates": results,
+           "github_only": GITHUB_ONLY, "skipped": NO_TESTS}
     # Argument list, no shell; the range comes from the developer who runs this and git validates it.
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     att = subprocess.run(["scripts/ci/check-attribution.sh"] + ([base] if base else []), capture_output=True, text=True)
@@ -151,6 +176,8 @@ def run(rng):
     rec["commits"] = {"range": base or "whole history", "attribution": "PASS" if att.returncode == 0 else "FAIL",
                       "sign_off": "PASS" if dco.returncode == 0 else "MISSING (the author signs; required for a push)"}
     print(f"  {rec['commits']['attribution']:<13}commit attribution ({rec['commits']['range']})\n  sign-off: {rec['commits']['sign_off']}")
+    for f, why in NO_TESTS.items():
+        print(f"  SKIPPED      {f}: {why}")
     for g in GITHUB_ONLY:
         print(f"  GitHub only  {g}")
     bad = verdict(rec)
@@ -256,6 +283,14 @@ def self_test():
     mut("no executable", lambda r: r.update(executables=[]))
     mut("empty record", lambda r: r.clear())
     fail = [n for n, r, ok in cases if (not verdict(r)) != ok]
+    log = "     Running unittests src/lib.rs (t/a)\n\nrunning 3 tests\n     Running tests/a.rs (t/b)\n\nrunning 1 test\n     Running tests/b.rs (t/c)\n\nrunning 0 tests\n"
+    for name, wanted, want in (("every suite ran", ["src/lib.rs", "tests/a.rs"], []), ("suite with 0 tests", ["tests/a.rs", "tests/b.rs"], ["tests/b.rs"]),
+                               ("suite not found", ["tests/a.rs", "tests/c.rs"], ["tests/c.rs"])):
+        cases.append((name, None, not want))
+        if untested(log, wanted) != want:
+            fail.append(name)
+    if untested("", suites()) != sorted(suites()) or len(suites()) < 2 or len(set(suites())) != len(suites()) or not all(os.path.isfile(f) for f in NO_TESTS):
+        fail.append("no output, or no suite in the tree")
     docs = workflows()
     ci = ".github/workflows/ci.yml"
     if parity_problems(docs):

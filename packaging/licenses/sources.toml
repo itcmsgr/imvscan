@@ -54,6 +54,12 @@ origin = "standard MIT text; the crate and its repository contain no licence fil
 sha256 = "ae7e6b0185f317f7bd9f5302a0aa0109497de474e87ace4b97d47659e2e9e5da"
 
 [[text]]
+file = "crc-catalog-MIT.txt"
+source = "https://github.com/akhilles/crc-catalog/blob/ed4ad631f22b05055c21a3a4127eb7cf6d75bb62/LICENSES/MIT.txt"
+origin = "LICENSES/MIT.txt of the published crate, commit recorded there (.cargo_vcs_info.json)"
+sha256 = "5ef8fcfb6cccec8fcae043c834099a60c8b7406408db576e026d2b7e67dc5cf5"
+
+[[text]]
 file = "musl-COPYRIGHT.txt"
 source = "zig 0.17.1 distribution, lib/libc/musl/COPYRIGHT"
 origin = "musl 1.2.5 as bundled with the pinned toolchain"
@@ -126,7 +132,7 @@ origin = "pinned toolchain"
 sha256 = "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df"
 
 [[crate]]
-names = ["wasmtime-internal-core", "wasmtime-internal-versioned-export-macros", "wasmtime-internal-jit-icache-coherence", "wasmtime-internal-component-util", "wasmtime-internal-jit-debug", "pulley-interpreter", "pulley-macros"]
+names = ["wasmtime-internal-core", "wasmtime-internal-versioned-export-macros", "wasmtime-internal-jit-icache-coherence", "wasmtime-internal-component-util", "pulley-interpreter", "pulley-macros"]
 version = "48.0.12"
 files = ["wasmtime-LICENSE.txt"]
 
@@ -150,6 +156,25 @@ names = ["ascii_tree"]
 version = "0.1.1"
 files = ["ascii_tree-MIT.txt"]
 note = "The crate names MIT but ships no licence file and no copyright line; the standard text is given with the declared author."
+
+[[crate]]
+names = ["crc-catalog"]
+version = "2.5.0"
+files = ["crc-catalog-MIT.txt"]
+
+# Addresses in the published crate that no longer exist. "declared" is the address in the crate: when a new
+# version of the crate names another one, the entry is stale and fails make notices-check.
+[[address]]
+name = "ascii_tree"
+version = "0.1.1"
+declared = "https://github.com/bpressure/ascii_tree"
+repository = "https://crates.io/crates/ascii_tree"
+
+[[address]]
+name = "walrus-macro"
+version = "0.26.1"
+declared = "https://github.com/rustwasm/walrus/tree/crates/macro"
+repository = "https://github.com/wasm-bindgen/walrus/tree/main/crates/macro"
 
 [[component]]
 name = "Rust standard library and runtime"

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>iMVScan report SCAN-1798146842375-2583065</title>
+<style>body{font:15px/1.5 sans-serif;max-width:70em;margin:2em auto;padding:0 1em;color:#1b1b1b;background:#fff}h1{font-size:1.5em}h2{font-size:1.2em;margin-top:2em;border-bottom:1px solid #bbb}h3{font-size:1em;margin:1.5em 0 .3em}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:.3em .6em;border-bottom:1px solid #ddd}th{width:11em;font-weight:600}h3,td,li{overflow-wrap:anywhere}ul{margin:0;padding-left:1.2em}code{font-family:monospace}</style>
+</head>
+<body>
+<p>iMVScan 0.3.0 Preview - Linux malware scanner, read-only (commit ab8124691a38)</p>
+<h1>iMVScan report SCAN-1798146842375-2583065</h1>
+<h2>Summary</h2>
+<table>
+<tr><th>Result</th><td>Rules matched in 1 file.  [DETECTED, exit 1]</td></tr>
+<tr><th>Detected</th><td>1 file  (1 rule match)</td></tr>
+<tr><th>Suspicious</th><td>0 files  (1 file with PHP code analysed)</td></tr>
+<tr><th>Files to review</th><td>1 file</td></tr>
+<tr><th>Every file</th><td>DETECTED 1, SUSPICIOUS 0, NO DETECTION 2, NOT FULLY CHECKED 0, ERROR 0</td></tr>
+<tr><th>Scanned</th><td>/var/tmp/example</td></tr>
+<tr><th>Files</th><td>3 files checked</td></tr>
+<tr><th>Time</th><td>2026-12-24T21:14:02.375Z to 2026-12-24T21:14:03.329Z</td></tr>
+<tr><th>Statements</th><td><ul><li>Scan completion: complete</li><li>Detection result: 1 file matched a rule</li><li>Detection coverage: every file with all rules</li><li>CMS integrity: not checked (not requested)</li><li>Provider availability: no provider is missing</li></ul></td></tr>
+<tr><th>Needs attention</th><td><ul><li>1 file detected (1 rule match)</li></ul></td></tr>
+<tr><th>Not checked</th><td>nothing was left out</td></tr>
+<tr><th>Next step</th><td><ul><li>Review each detected file. iMVScan only reports; it changed nothing. A match is not proof: compare the file with the original of the software or with a backup before you remove it</li></ul></td></tr>
+</table>
+<h2>Compared with the previous scan</h2>
+<table>
+<tr><th>Change</th><td>1 new, 0 still present, 0 gone since 2026-12-24T21:14:01.328Z (SCAN-1798146840383-2582419)</td></tr>
+<tr><th>New</th><td><ul><li>/var/tmp/example/note.txt</li></ul></td></tr>
+<tr><th>Still present</th><td>none</td></tr>
+<tr><th>Gone</th><td>none</td></tr>
+<tr><th>Not verified</th><td>none</td></tr>
+<tr><th>Now only suspicious</th><td>none</td></tr>
+</table>
+<h2>Detected files (1)</h2>
+<h3><code>/var/tmp/example/note.txt</code></h3>
+<table>
+<tr><th>Size</th><td>27 bytes</td></tr>
+<tr><th>Owner</th><td>nobody (uid 65534, gid 65534)</td></tr>
+<tr><th>Modified</th><td>2026-12-24T21:14:02.367Z</td></tr>
+<tr><th>SHA-256</th><td>565522dd5c849557f2a32a5c488cb63ea06d717cdf9f840311c2dae2fb647c32</td></tr>
+<tr><th>Matched rules</th><td><ul><li>example.yar:Example_Test_Text (provider local, yara rule), rule author: Example administrator</li></ul></td></tr>
+</table>
+<h2>PHP analysis, informational (0)</h2>
+<table>
+<tr><th>Meaning</th><td>These structures also occur in legitimate software. They are neither detections nor suspicious files, and they do not change the result or the exit code</td></tr>
+<tr><th>Analysis</th><td>complete</td></tr>
+<tr><th>Not to the end</th><td>none</td></tr>
+<tr><th>Left out</th><td>nothing</td></tr>
+</table>
+<h2>Signatures</h2>
+<table>
+<tr><th>Generation</th><td>000001</td></tr>
+<tr><th>bartblaze-yara</th><td>version 53d575275173 (2026-12-08), 2 of 2 received rules active</td></tr>
+<tr><th>eset-malware-ioc</th><td>version b32ec0c4fba9 (2026-12-15), 3 of 3 received rules active</td></tr>
+<tr><th>local</th><td>version unknown, 1 of 1 received rules active</td></tr>
+<tr><th>reversinglabs-yara</th><td>version e0a0be54aa1e (2025-11-03), 21 of 21 received rules active</td></tr>
+<tr><th>signature-base</th><td>version a64d7083c604 (2026-12-10), 874 of 875 received rules active</td></tr>
+<tr><th>stratosphere-yara</th><td>version 2a4033559bea (2021-07-08), 5 of 5 received rules active</td></tr>
+</table>
+<p>Scanned with iMVScan 0.3.0. Report only: no file was changed, moved or deleted.</p>
+</body>
+</html>

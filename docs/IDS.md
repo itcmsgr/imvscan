@@ -43,10 +43,12 @@ This index gives each identifier cited that way a one-line public title. It list
 | ADR-054 | Decision | Per-file source headers |
 | ADR-055 | Decision | Developer Certificate of Origin sign-off on published commits |
 | ADR-072 | Decision | Adaptive resource governor with intent presets and administrator ceilings |
+| ADR-079 | Decision | Local integrity baselines; a change is evidence, never a verdict |
 | AC-02 | Acceptance criterion | Deterministic results on signature fixtures, with exact accounting of unsupported formats |
 | AC-03 | Acceptance criterion | Signature generation activation, rollback and pinning |
 | AC-10 | Acceptance criterion | Fuzz smoke testing of signature parsers and bundle inputs |
 | SEC-001 | Security invariant | Scanned files and directories are never modified |
+| SEC-002 | Security invariant | Scanning works without a network |
 | SEC-003 | Security invariant | Every input rule has an accounted disposition |
 | SEC-004 | Security invariant | An invalid bundle cannot activate; the last good generation is kept |
 | SEC-005 | Security invariant | Symlink, special-file and mount traversal policies |

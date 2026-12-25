@@ -145,8 +145,14 @@ if [ "$phase" = pre-reboot ]; then
     tail -n 2 "$ST/diskfull.log"
     check_rc "disk-full suite (tmpfs mounted in the VM)" 0 "$rc"
     # The disk-full suite leaves its data on the unmounted tmpfs (gone) and the package removed.
-    rm -rf /etc/imvscan
+    rm -rf /etc/imvscan /var/lib/imvscan
     if [ "$FMT" = deb ]; then dpkg -P imvscan > /dev/null 2>&1 || true; fi
+
+    t_case isolated-scan-suite
+    rc=0; sh "$here/../isolated-scan.sh" --artifacts "$ART" --format "$FMT" > "$ST/isolated-scan.log" 2>&1 || rc=$?
+    tail -n 2 "$ST/isolated-scan.log"
+    check_rc "scan of a read-only tree without a network" 0 "$rc"
+    rm -rf /etc/imvscan /var/lib/imvscan
 
     t_case install-for-reboot
     PKG=''

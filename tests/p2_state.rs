@@ -224,7 +224,7 @@ fn incomplete_results_are_never_cached_or_clean() {
     let (c, _, _) = r.raw(&["report", "latest"], &[]);
     assert_eq!(c, 0);
     let (_, out, _) = r.raw(&["report", "latest"], &[]);
-    assert!(out.contains("NOT a clean result"), "{out}");
+    assert!(out.contains("some files were not fully scanned"), "{out}");
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn interrupted_scan_is_recovered_never_complete() {
     let (_, v, _) = r.run(&["stats", "--json"]);
     assert_eq!(v["cumulative_counters"]["scans_interrupted_total"], 1);
     let (_, v, _) = r.run(&["report", "health", "--json"]);
-    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["check"] == "interrupted_scans" && c["level"] == "warn"), "{v}");
+    assert!(v["checks"].as_array().unwrap().iter().any(|c| c["check"] == "interrupted_scans" && c["level"] == "info"), "{v}");
 }
 
 #[test]
@@ -737,6 +737,39 @@ fn doctor_fails_whenever_every_scan_is_refused() {
     healthy("state not used");
 }
 
+/// A refused access names sudo as the probable next step, and is never shown as "no scan has run". Another
+/// error does not mention it.
+#[test]
+fn a_missing_permission_names_sudo_as_the_probable_next_step() {
+    if rustix::process::geteuid().is_root() {
+        return; // root is never refused
+    }
+    let r = Root::new("refused");
+    setup(&r);
+    r.compile();
+    r.scan(&[]);
+    let hint = "Run the same command with sudo.";
+    let tree = r.p("tree").to_str().unwrap().to_string();
+    let db = r.p("var/lib/imvscan/db");
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o000)).unwrap();
+    for args in [&["report", "latest"][..], &["stats"], &["scan", &tree]] {
+        let (c, _, e) = r.raw(args, &[]);
+        assert!(
+            (c == 3 || c == 4) && e.contains(hint) && e.contains("Permission denied") && !e.contains("There is no scan yet"),
+            "{args:?}: {c} {e}"
+        );
+    }
+    let (c, out, _) = r.raw(&["doctor"], &[]);
+    assert!(c == 3 && out.contains("Next step  : a line marked FAIL names a missing permission. Probably:"), "{out}");
+    assert!(!out.contains("no state database yet"), "{out}");
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o755)).unwrap();
+    // Other errors: no word about sudo.
+    for args in [&["report", "show", "SCAN-1"][..], &["signatures", "verify", "999999"], &["scan", "/nonexistent-imvscan"]] {
+        let (c, _, e) = r.raw(args, &[]);
+        assert!(c == 3 && !e.contains("sudo"), "{args:?}: {c} {e}");
+    }
+}
+
 #[test]
 fn doctor_reports_missing_directories_without_creating_them() {
     let r = Root::new("drmiss");
@@ -745,9 +778,11 @@ fn doctor_reports_missing_directories_without_creating_them() {
     assert!(!r.p("var").exists(), "doctor created application directories");
     for name in ["signatures_dir", "db_dir", "reports_dir", "metrics_dir"] {
         let ck = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == name).unwrap_or_else(|| panic!("{name}: {v}"));
+        // No provider here, so the first scan could not prepare rules: not a first start, the gaps stay warnings.
         assert_eq!(ck["level"], "warn", "{ck}");
         assert!(ck["detail"].as_str().unwrap().contains("does not exist"), "{ck}");
     }
+    assert_eq!((c, v["state"].as_str()), (3, Some("FAILURE")), "no active rules and none to prepare: {v}");
     // An existing but unwritable directory is a failure, found without a write probe.
     if rustix::process::geteuid().as_raw() != 0 {
         let reports = r.p("var/lib/imvscan/reports");

@@ -16,8 +16,8 @@
 // Assisted-by: Claude Code (Anthropic) — configuration loader implementation and validation tests
 // Assisted-by: ChatGPT (OpenAI) — configuration precedence and secrets-by-reference design (HLD-AMD-001 §3)
 // =============================================================================
-//! Configuration: one versioned schema, deterministic precedence, strict validation
-//! (HLD-AMD-001 §3).
+//! Configuration: one versioned schema, deterministic precedence, strict validation.
+//! An unknown or wrong setting is an error, never ignored.
 //!
 //! Precedence: built-in defaults → package defaults (`/usr/share/imvscan/defaults/imvscan.toml`)
 //! → administrator file (`/etc/imvscan/imvscan.toml`) → `conf.d/*.toml` (lexicographic)
@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::governor::CoordinationMode;
 use crate::platform::paths::Paths;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -44,6 +45,7 @@ pub struct Config {
     pub scan: ScanCfg,
     pub state: StateCfg,
     pub limits: LimitsCfg,
+    pub update: UpdateCfg,
     pub metrics: MetricsCfg,
 }
 
@@ -60,6 +62,9 @@ pub struct ScanCfg {
     /// `unlimited` disables the budget.
     pub sparse_hole_base: ByteLimit,
     pub sparse_hole_factor: u64,
+    /// Time limit of one scan in seconds, from its start (0 = none). A scan that reaches it
+    /// stops and is INCOMPLETE.
+    pub max_duration_s: u64,
 }
 
 /// A byte count, or `unlimited` (written as the string `"unlimited"`).
@@ -127,6 +132,18 @@ pub struct StateCfg {
 pub struct LimitsCfg {
     /// Activation refuses a generation whose measured load RSS exceeds this (0 = no limit).
     pub memory_budget_mib: u64,
+    /// Whether scans on this host run side by side (`none`) or one at a time (`exclusive`).
+    pub coordination: CoordinationMode,
+    /// Warn when less than this part of the file system of the state is free (0 = never).
+    pub disk_warn_percent: u32,
+    /// Below this part an import of signatures waits (0 = never). Scans and compiles that fit go on.
+    pub disk_defer_percent: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateCfg {
+    /// Proxy of `imvscan-update`; empty: none. The scanner has no network code and ignores it.
+    pub proxy: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,9 +165,11 @@ impl Default for Config {
                 incremental: true,
                 sparse_hole_base: ByteLimit::Bytes(crate::filesystem::reader::HoleBudget::DEFAULT_BASE),
                 sparse_hole_factor: crate::filesystem::reader::HoleBudget::DEFAULT_FACTOR,
+                max_duration_s: 0,
             },
             state: StateCfg { enabled: true, retention_days: 90, max_reports: 1000 },
-            limits: LimitsCfg { memory_budget_mib: 0 },
+            limits: LimitsCfg { memory_budget_mib: 0, coordination: CoordinationMode::None, disk_warn_percent: 10, disk_defer_percent: 5 },
+            update: UpdateCfg::default(),
             metrics: MetricsCfg { enabled: true, prometheus: true, json: true },
         }
     }
@@ -165,6 +184,7 @@ struct Layer {
     scan: Option<ScanLayer>,
     state: Option<StateLayer>,
     limits: Option<LimitsLayer>,
+    update: Option<UpdateLayer>,
     metrics: Option<MetricsLayer>,
 }
 
@@ -179,6 +199,7 @@ struct ScanLayer {
     incremental: Option<bool>,
     sparse_hole_base: Option<ByteLimit>,
     sparse_hole_factor: Option<u64>,
+    max_duration_s: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,6 +214,15 @@ struct StateLayer {
 #[serde(deny_unknown_fields)]
 struct LimitsLayer {
     memory_budget_mib: Option<u64>,
+    coordination: Option<CoordinationMode>,
+    disk_warn_percent: Option<u32>,
+    disk_defer_percent: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateLayer {
+    proxy: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -213,6 +243,7 @@ pub struct CliOverrides {
     pub incremental: Option<bool>,
     pub sparse_hole_base: Option<ByteLimit>,
     pub sparse_hole_factor: Option<u64>,
+    pub max_duration_s: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -243,8 +274,10 @@ fn kept_by_upgrade(config_file: &Path) -> Option<String> {
     let missing = std::fs::symlink_metadata(config_file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     (missing && std::fs::symlink_metadata(&kept).is_ok()).then(|| {
         let (k, c) = (kept.display(), config_file.display());
+        let restore = crate::reporting::command("mv -n", &k.to_string(), "KEPT_FILE");
+        let restore = crate::reporting::command(&restore, &c.to_string(), "SETTINGS_FILE");
         format!(
-            "{c} is missing, so its settings are NOT in effect: an interrupted package upgrade left your configuration in {k}. Restore it with: mv -n {k} {c}"
+            "{c} is missing, so its settings are NOT in effect: an interrupted package upgrade left your configuration in {k}. Restore it with: {restore}"
         )
     })
 }
@@ -255,6 +288,9 @@ fn is_backup(name: &str) -> bool {
 
 /// Upper bound of `scan.sparse_hole_factor`.
 const MAX_HOLE_FACTOR: u64 = 1_000_000;
+
+/// Upper bound of `scan.max_duration_s` (seven days).
+const MAX_DURATION_S: u64 = 7 * 24 * 3600;
 
 fn range<T: PartialOrd + std::fmt::Display + Copy>(key: &str, v: T, lo: T, hi: T, src: &str) -> Result<T, ConfigError> {
     if v < lo || v > hi {
@@ -282,6 +318,7 @@ impl Loaded {
             let mb = s.max_body_size.map(|v| range("scan.max_body_size", v, 1, 1 << 30, src)).transpose()?;
             let yt = s.yara_timeout_s.map(|v| range("scan.yara_timeout_s", v, 1, 3600, src)).transpose()?;
             let hf = s.sparse_hole_factor.map(|v| range("scan.sparse_hole_factor", v, 0, MAX_HOLE_FACTOR, src)).transpose()?;
+            let md = s.max_duration_s.map(|v| range("scan.max_duration_s", v, 0, MAX_DURATION_S, src)).transpose()?;
             if let Some(r) = &s.roots
                 && let Some(bad) = r.iter().find(|p| !Path::new(p).is_absolute())
             {
@@ -295,6 +332,7 @@ impl Loaded {
             self.set("scan.incremental", |c| &mut c.scan.incremental, s.incremental, src);
             self.set("scan.sparse_hole_base", |c| &mut c.scan.sparse_hole_base, s.sparse_hole_base, src);
             self.set("scan.sparse_hole_factor", |c| &mut c.scan.sparse_hole_factor, hf, src);
+            self.set("scan.max_duration_s", |c| &mut c.scan.max_duration_s, md, src);
         }
         if let Some(s) = l.state {
             let rd = s.retention_days.map(|v| range("state.retention_days", v, 1, 3650, src)).transpose()?;
@@ -306,6 +344,19 @@ impl Loaded {
         if let Some(s) = l.limits {
             let m = s.memory_budget_mib.map(|v| range("limits.memory_budget_mib", v, 0, 1 << 20, src)).transpose()?;
             self.set("limits.memory_budget_mib", |c| &mut c.limits.memory_budget_mib, m, src);
+            self.set("limits.coordination", |c| &mut c.limits.coordination, s.coordination, src);
+            let dw = s.disk_warn_percent.map(|v| range("limits.disk_warn_percent", v, 0, 90, src)).transpose()?;
+            let dd = s.disk_defer_percent.map(|v| range("limits.disk_defer_percent", v, 0, 90, src)).transpose()?;
+            self.set("limits.disk_warn_percent", |c| &mut c.limits.disk_warn_percent, dw, src);
+            self.set("limits.disk_defer_percent", |c| &mut c.limits.disk_defer_percent, dd, src);
+        }
+        if let Some(s) = l.update {
+            // Everybody may read this file, so a password has no place in it.
+            let plain = |p: &str| p.strip_prefix("http://").is_some_and(|h| !h.is_empty() && !h.contains(['@', '/']) && h.contains(':'));
+            if s.proxy.as_deref().is_some_and(|p| !p.is_empty() && !plain(p)) {
+                return Err(ConfigError(format!("{src}: update.proxy must be http://HOST:PORT, without a user name or password")));
+            }
+            self.set("update.proxy", |c| &mut c.update.proxy, s.proxy, src);
         }
         if let Some(s) = l.metrics {
             self.set("metrics.enabled", |c| &mut c.metrics.enabled, s.enabled, src);
@@ -383,6 +434,7 @@ impl Loaded {
         let mb = cli.max_body_size.map(|v| range("scan.max_body_size", v, 1, 1 << 30, "cli")).transpose()?;
         let yt = cli.yara_timeout_s.map(|v| range("scan.yara_timeout_s", v, 1, 3600, "cli")).transpose()?;
         let hf = cli.sparse_hole_factor.map(|v| range("scan.sparse_hole_factor", v, 0, MAX_HOLE_FACTOR, "cli")).transpose()?;
+        let md = cli.max_duration_s.map(|v| range("scan.max_duration_s", v, 0, MAX_DURATION_S, "cli")).transpose()?;
         l.set("scan.workers", |c| &mut c.scan.workers, w, "cli");
         l.set("scan.max_body_size", |c| &mut c.scan.max_body_size, mb, "cli");
         l.set("scan.yara_timeout_s", |c| &mut c.scan.yara_timeout_s, yt, "cli");
@@ -390,6 +442,7 @@ impl Loaded {
         l.set("scan.incremental", |c| &mut c.scan.incremental, cli.incremental, "cli");
         l.set("scan.sparse_hole_base", |c| &mut c.scan.sparse_hole_base, cli.sparse_hole_base, "cli");
         l.set("scan.sparse_hole_factor", |c| &mut c.scan.sparse_hole_factor, hf, "cli");
+        l.set("scan.max_duration_s", |c| &mut c.scan.max_duration_s, md, "cli");
         Ok(self)
     }
 }
@@ -408,10 +461,15 @@ pub fn schema() -> serde_json::Value {
             {"key": "scan.incremental", "type": "bool", "default": true, "cli": "--full (disables for one run)"},
             {"key": "scan.sparse_hole_base", "type": "integer (bytes) or \"unlimited\" (no hole budget)", "default": 1073741824, "cli": "--sparse-hole-base"},
             {"key": "scan.sparse_hole_factor", "type": "integer (hole bytes allowed per data byte read)", "range": [0, MAX_HOLE_FACTOR], "default": 4, "cli": "--sparse-hole-factor"},
+            {"key": "scan.max_duration_s", "type": "integer (seconds, 0 = no limit)", "range": [0, MAX_DURATION_S], "default": 0, "cli": "--max-duration"},
             {"key": "state.enabled", "type": "bool", "default": true, "cli": null},
             {"key": "state.retention_days", "type": "integer (days)", "range": [1, 3650], "default": 90, "cli": null},
             {"key": "state.max_reports", "type": "integer", "range": [1, 1000000], "default": 1000, "cli": null},
             {"key": "limits.memory_budget_mib", "type": "integer (MiB, 0 = no limit)", "range": [0, 1048576], "default": 0, "cli": null},
+            {"key": "limits.coordination", "type": "\"none\" (scans run side by side) or \"exclusive\" (one scan at a time)", "default": "none", "cli": null},
+            {"key": "limits.disk_warn_percent", "type": "integer (percent of the file system of the state that is free; below it a scan, compile or import warns; 0 = never)", "range": [0, 90], "default": 10, "cli": null},
+            {"key": "limits.disk_defer_percent", "type": "integer (percent that is free; below it an import of signatures and a new baseline do not start; 0 = never)", "range": [0, 90], "default": 5, "cli": null},
+            {"key": "update.proxy", "type": "address of an HTTP proxy for imvscan-update, http://HOST:PORT, or \"\" for none", "default": "", "cli": null},
             {"key": "metrics.enabled", "type": "bool", "default": true, "cli": null},
             {"key": "metrics.prometheus", "type": "bool", "default": true, "cli": null},
             {"key": "metrics.json", "type": "bool", "default": true, "cli": null},

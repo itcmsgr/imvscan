@@ -53,7 +53,7 @@ use std::sync::Arc;
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Statx, StatxFlags, fstatfs, openat, statx};
 use rustix::io::Errno;
 
-use super::{Identity, Storage};
+use super::{Identity, Kind, Meta, Storage};
 use crate::model::Reason;
 
 /// A regular file ready to be opened by the reader.
@@ -67,18 +67,89 @@ pub struct Candidate {
     /// Owner (uid, gid) at discovery, for the report only: not part of the identity (a change of
     /// owner changes the ctime, which is). None for a candidate that was not taken from the walk.
     pub owner: Option<(u32, u32)>,
+    /// Permission bits at discovery, known when the owner is; not part of the identity either.
+    pub mode: u32,
+}
+
+impl Candidate {
+    /// The metadata of discovery. None for a candidate that was not taken from the walk.
+    pub fn meta(&self) -> Option<Meta> {
+        let (uid, gid) = self.owner?;
+        Some(Meta { kind: Kind::File, mode: self.mode, uid, gid, size: self.ident.size, mtime: self.ident.mtime })
+    }
+}
+
+/// An object that is no scan candidate, as it was found ([`WalkOptions::describe`]).
+#[derive(Debug)]
+pub struct Object {
+    pub path: PathBuf,
+    /// None: it could not be looked at.
+    pub meta: Option<Meta>,
+    /// What a symbolic link names.
+    pub target: Option<Vec<u8>>,
+    /// It is on another mount than the directory above it.
+    pub mount: bool,
+    /// A directory whose content the walk is going to list.
+    pub entered: bool,
+    /// Why something is missing here.
+    pub problem: Option<Reason>,
+}
+
+impl Object {
+    /// From its `statx`, without anything special.
+    fn new(path: &Path, s: &Statx) -> Object {
+        Object { path: path.to_path_buf(), meta: Some(Meta::from_statx(s)), target: None, mount: false, entered: false, problem: None }
+    }
+
+    fn not_seen(path: &Path, reason: &Reason) -> Object {
+        Object { path: path.to_path_buf(), meta: None, target: None, mount: false, entered: false, problem: Some(reason.clone()) }
+    }
+
+    /// The symbolic link `name` with what it names, or why that is not known.
+    fn link(dir: &OwnedFd, name: &CString, path: &Path, s: &Statx) -> Object {
+        let mut o = Object::new(path, s);
+        match rustix::fs::readlinkat(dir, name.as_c_str(), Vec::new()) {
+            Ok(t) => o.target = Some(t.into_bytes()),
+            Err(e) => o.problem = Some(errno_reason(e)),
+        }
+        o
+    }
 }
 
 #[derive(Debug)]
 pub enum WalkEvent {
     File(Candidate),
-    Skipped { path: PathBuf, size: u64, reason: Reason },
-    Error { path: PathBuf, reason: Reason },
+    Skipped {
+        path: PathBuf,
+        size: u64,
+        reason: Reason,
+    },
+    Error {
+        path: PathBuf,
+        reason: Reason,
+    },
+    /// Only with [`WalkOptions::describe`], beside the other events and before those of anything below it.
+    Object(Object),
+    /// Only with [`WalkOptions::describe`]: the content of this directory, sent before as an object, is not or
+    /// not completely known.
+    NotListed {
+        path: PathBuf,
+        reason: Reason,
+    },
+}
+
+impl WalkEvent {
+    /// The error of an object that is not on storage or not known to be; a policy skip is none.
+    fn error(&self) -> Option<Reason> {
+        if let WalkEvent::Error { reason, .. } = self { Some(reason.clone()) } else { None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WalkOptions {
     pub cross_mounts: bool,
+    /// Also send every object that is no candidate: directories, links and what could not be looked at.
+    pub describe: bool,
 }
 
 const STATX_MASK: StatxFlags = StatxFlags::BASIC_STATS.union(StatxFlags::MNT_ID);
@@ -248,6 +319,28 @@ fn symlink_root_reason(root: &Path) -> Reason {
     }
 }
 
+impl Walk<'_> {
+    fn describe(&self, sink: &mut impl FnMut(WalkEvent), object: impl FnOnce() -> Object) {
+        if self.opts.describe {
+            sink(WalkEvent::Object(object()));
+        }
+    }
+
+    /// The object `path` could not be looked at.
+    fn refuse(&self, sink: &mut impl FnMut(WalkEvent), path: &Path, reason: Reason) {
+        self.describe(sink, || Object::not_seen(path, &reason));
+        sink(WalkEvent::Error { path: path.to_path_buf(), reason });
+    }
+
+    /// The content of the directory `path` could not be listed, or not completely.
+    fn not_listed(&self, sink: &mut impl FnMut(WalkEvent), path: &Path, reason: Reason) {
+        if self.opts.describe {
+            sink(WalkEvent::NotListed { path: path.to_path_buf(), reason: reason.clone() });
+        }
+        sink(WalkEvent::Error { path: path.to_path_buf(), reason });
+    }
+}
+
 /// Walk `roots`, emitting events to `sink`. Deterministic order (names sorted per directory).
 pub fn walk(roots: &[PathBuf], opts: WalkOptions, sink: impl FnMut(WalkEvent)) {
     walk_until(roots, opts, &|| false, sink);
@@ -271,20 +364,27 @@ fn walk_roots(roots: &[PathBuf], w: Walk<'_>, mut sink: impl FnMut(WalkEvent)) {
 fn walk_root(root: &Path, w: Walk<'_>, sink: &mut impl FnMut(WalkEvent)) {
     let st = match statx(CWD, root, AtFlags::SYMLINK_NOFOLLOW, STATX_MASK) {
         Ok(s) => s,
-        Err(e) => return sink(WalkEvent::Error { path: root.to_path_buf(), reason: errno_reason(e) }),
+        Err(e) => return w.refuse(sink, root, errno_reason(e)),
     };
     let ft = FileType::from_raw_mode(st.stx_mode.into());
     match ft {
         FileType::Directory => {
             let fd = match openat(CWD, root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
                 Ok(fd) => Arc::new(fd),
-                Err(e) => return sink(WalkEvent::Error { path: root.to_path_buf(), reason: errno_reason(e) }),
+                Err(e) => return w.refuse(sink, root, errno_reason(e)),
             };
             if !same_object(&fd, object_key(&st)) {
-                return sink(WalkEvent::Error { path: root.to_path_buf(), reason: Reason::ChangedDuringScan });
+                return w.refuse(sink, root, Reason::ChangedDuringScan);
             }
             if let Some(reason) = root_refusal(&fd, w.probe) {
-                return sink(WalkEvent::Error { path: root.to_path_buf(), reason });
+                return w.refuse(sink, root, reason);
+            }
+            if w.opts.describe {
+                let mount = match statx(&fd, c"..", AtFlags::SYMLINK_NOFOLLOW, STATX_MASK) {
+                    Ok(above) => mount_key(&above) != mount_key(&st),
+                    Err(e) => return w.refuse(sink, root, errno_reason(e)),
+                };
+                w.describe(sink, || Object { mount, entered: true, ..Object::new(root, &st) });
             }
             walk_tree(fd, root.to_path_buf(), mount_key(&st), w, sink);
         }
@@ -319,9 +419,10 @@ fn walk_root(root: &Path, w: Walk<'_>, sink: &mut impl FnMut(WalkEvent)) {
                 ident: Identity::from_statx(&st),
                 storage: Storage::from_statx(&st),
                 owner: Some((st.stx_uid, st.stx_gid)),
+                mode: u32::from(st.stx_mode) & 0o7777,
             }));
         }
-        FileType::Symlink => sink(WalkEvent::Error { path: root.to_path_buf(), reason: symlink_root_reason(root) }),
+        FileType::Symlink => w.refuse(sink, root, symlink_root_reason(root)),
         other => sink(WalkEvent::Skipped { path: root.to_path_buf(), size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) }),
     }
 }
@@ -345,13 +446,13 @@ fn walk_tree(root_fd: Arc<OwnedFd>, root_path: PathBuf, root_mount: MountKey, w:
         let fd = match open_dir_at(&p.parent, &p.name) {
             Ok(fd) => Arc::new(fd),
             Err(e) => {
-                sink(WalkEvent::Error { path: p.path, reason: errno_reason(e) });
+                w.not_listed(sink, &p.path, errno_reason(e));
                 continue;
             }
         };
         drop(p.parent);
         if !same_object(&fd, p.key) {
-            sink(WalkEvent::Error { path: p.path, reason: Reason::ChangedDuringScan });
+            w.not_listed(sink, &p.path, Reason::ChangedDuringScan);
             continue;
         }
         list_dir(&fd, &p.path, p.key.mount, root_mount, w, sink, &mut stack);
@@ -379,13 +480,13 @@ fn list_dir(
                         }
                     }
                     Err(e) => {
-                        sink(WalkEvent::Error { path: dir_path.to_path_buf(), reason: errno_reason(e) });
+                        w.not_listed(sink, dir_path, errno_reason(e));
                         break;
                     }
                 }
             }
         }
-        Err(e) => return sink(WalkEvent::Error { path: dir_path.to_path_buf(), reason: errno_reason(e) }),
+        Err(e) => return w.not_listed(sink, dir_path, errno_reason(e)),
     }
     names.sort();
     let mut subdirs = Vec::new();
@@ -397,7 +498,7 @@ fn list_dir(
         let st = match statx(dir.as_ref(), name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT, STATX_MASK) {
             Ok(s) => s,
             Err(e) => {
-                sink(WalkEvent::Error { path, reason: errno_reason(e) });
+                w.refuse(sink, &path, errno_reason(e));
                 continue;
             }
         };
@@ -406,24 +507,34 @@ fn list_dir(
             FileType::RegularFile => {
                 // A single file can be a mount of its own (a bind mount, a namespace handle).
                 if other_mount && let Some(ev) = crossing(dir, &name, &path, object_key(&st), w.probe) {
+                    w.describe(sink, || Object { mount: true, problem: ev.error(), ..Object::new(&path, &st) });
                     sink(ev);
                     continue;
                 }
                 let (ident, storage) = (Identity::from_statx(&st), Storage::from_statx(&st));
-                let owner = Some((st.stx_uid, st.stx_gid));
-                sink(WalkEvent::File(Candidate { dir: Arc::clone(dir), name, path, ident, storage, owner }));
+                let (owner, mode) = (Some((st.stx_uid, st.stx_gid)), u32::from(st.stx_mode) & 0o7777);
+                sink(WalkEvent::File(Candidate { dir: Arc::clone(dir), name, path, ident, storage, owner, mode }));
             }
             FileType::Directory => {
                 if !w.opts.cross_mounts && mount_key(&st) != root_mount {
+                    w.describe(sink, || Object { mount: true, ..Object::new(&path, &st) });
                     sink(WalkEvent::Skipped { path, size: 0, reason: Reason::OtherMount });
                 } else if other_mount && let Some(ev) = crossing(dir, &name, &path, object_key(&st), w.probe) {
+                    w.describe(sink, || Object { mount: true, problem: ev.error(), ..Object::new(&path, &st) });
                     sink(ev);
                 } else {
+                    w.describe(sink, || Object { mount: other_mount, entered: true, ..Object::new(&path, &st) });
                     subdirs.push(Pending { parent: Arc::clone(dir), name, path, key: object_key(&st) });
                 }
             }
-            FileType::Symlink => sink(WalkEvent::Skipped { path, size: st.stx_size, reason: Reason::Symlink }),
-            other => sink(WalkEvent::Skipped { path, size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) }),
+            FileType::Symlink => {
+                w.describe(sink, || Object::link(dir, &name, &path, &st));
+                sink(WalkEvent::Skipped { path, size: st.stx_size, reason: Reason::Symlink });
+            }
+            other => {
+                w.describe(sink, || Object::new(&path, &st));
+                sink(WalkEvent::Skipped { path, size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) });
+            }
         }
     }
     // Reverse so that popping yields subdirectories in sorted order.
@@ -439,12 +550,13 @@ mod tests {
     /// (kind, path, reason) of every event of a walk with an injected filesystem type.
     fn events(root: &str, cross_mounts: bool, probe: FsProbe<'_>) -> Vec<(char, PathBuf, Option<Reason>)> {
         let mut out = Vec::new();
-        let w = Walk { opts: WalkOptions { cross_mounts }, stop: &|| false, probe };
+        let w = Walk { opts: WalkOptions { cross_mounts, ..Default::default() }, stop: &|| false, probe };
         walk_roots(&[PathBuf::from(root)], w, |ev| {
             out.push(match ev {
                 WalkEvent::File(c) => ('f', c.path, None),
                 WalkEvent::Skipped { path, reason, .. } => ('s', path, Some(reason)),
                 WalkEvent::Error { path, reason } => ('e', path, Some(reason)),
+                WalkEvent::Object(_) | WalkEvent::NotListed { .. } => panic!("not asked for"),
             });
         });
         out

@@ -35,8 +35,10 @@ use private_dir::PrivateDir;
 
 /// The EICAR anti-malware test string, assembled at run time so it never appears whole in
 /// the repository.
+/// One byte stands before it, so the file is not the official test file (tests/eicar_test_file.rs) and
+/// a rule that matches it is an ordinary detection.
 fn eicar() -> Vec<u8> {
-    [r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
+    ["#", r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -256,12 +258,14 @@ fn a_root_on_a_pseudo_filesystem_is_refused_without_a_result() {
 }
 
 /// The report of a scan that crosses mounts names the pseudo filesystems it left out.
-/// `/dev` holds a mounted devpts, so no privilege is needed.
+/// `/dev` holds a mounted devpts, so no privilege is needed. It also holds `/dev/shm`, where a host can have
+/// any number of files of others: `/dev/pts` comes before it (names are sorted), and the time limit ends the
+/// scan there.
 #[test]
 fn an_excluded_pseudo_filesystem_is_a_counted_scope_exclusion() {
     let r = Root::new("devpts");
     let rules = s(&r.p("rules"));
-    let (_, v, e) = r.run(&["scan", "--all", "--format", "json", "--cross-mounts", "--rules", &rules, "/dev"]);
+    let (_, v, e) = r.run(&["scan", "--all", "--format", "json", "--cross-mounts", "--max-duration", "20", "--rules", &rules, "/dev"]);
     let sc = &v["scope_coverage"];
     assert!(sc["policy_excluded_by_reason"]["pseudo_filesystem"].as_u64() >= Some(1), "{e} {sc:#}");
     assert_ne!(sc["coverage"], "COMPLETE", "{sc:#}");
@@ -291,7 +295,7 @@ fn subdir_swapped_after_discovery_is_flagged_not_walked() {
             files.push(c.path);
         }
         WalkEvent::Error { path, reason } => errors.push((path, reason)),
-        WalkEvent::Skipped { .. } => {}
+        WalkEvent::Skipped { .. } | WalkEvent::Object(_) | WalkEvent::NotListed { .. } => {}
     });
     assert_eq!(errors, vec![(tree.join("sub"), Reason::ChangedDuringScan)], "{files:?}");
     assert!(!files.iter().any(|p| p.ends_with("evil.txt")), "{files:?}");

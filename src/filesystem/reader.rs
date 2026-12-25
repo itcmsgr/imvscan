@@ -62,9 +62,10 @@
 //! is read sequentially, with the same result.
 //!
 //! Hashing, including the zero-feeding of holes, stops cooperatively when the
-//! caller's cancellation flag is set or its deadline passes ([`ReadControl`]).
-//! A stopped read returns no digest at all and the explicit reason
-//! [`Reason::HashIncomplete`]: a hash rule that could not be evaluated is never
+//! job must stop (cancellation, job deadline) or the file has been worked on for too
+//! long ([`ReadControl::object`]). A stopped read returns no digest at all and the
+//! explicit reason [`Reason::HashIncomplete`], followed by [`Reason::DeadlineReached`]
+//! or [`Reason::StalledTimeout`] when that was the cause: a hash rule that could not be evaluated is never
 //! reported as evaluated.
 //!
 //! # Sparse files: the hole budget
@@ -107,7 +108,6 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use std::sync::Arc;
-use std::time::Instant;
 
 use md5::Md5;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, SeekFrom, StatxFlags, fstatfs, openat, seek, statx};
@@ -117,8 +117,8 @@ use sha2::{Digest, Sha256};
 
 use super::walker::{Candidate, errno_reason};
 use super::{Identity, Storage};
+use crate::governor::ObjectBudget;
 use crate::model::Reason;
-use crate::platform::CancelToken;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -179,10 +179,8 @@ impl Default for HoleBudget {
 /// Caller controls for one read. The default is unbounded, with nothing reused.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadControl<'a> {
-    /// Cooperative cancellation (the scan's token): checked between chunks while hashing.
-    pub cancel: Option<&'a CancelToken>,
-    /// Hashing stops once this instant has passed.
-    pub deadline: Option<Instant>,
+    /// Budget of the file, with the job's one stop path: polled between chunks while hashing.
+    pub object: Option<&'a ObjectBudget<'a>>,
     /// Digests already known for a file identity (for example from the incremental
     /// cache). Used only if the identity equals the one seen at open.
     pub known: Option<(&'a Identity, &'a Digests)>,
@@ -191,8 +189,9 @@ pub struct ReadControl<'a> {
 }
 
 impl ReadControl<'_> {
-    fn stop_requested(&self) -> bool {
-        self.cancel.is_some_and(|c| c.requested().is_some()) || self.deadline.is_some_and(|d| Instant::now() >= d)
+    /// Whether to stop now, and the reason to report besides `HashIncomplete`, if any.
+    fn stop(&self) -> Option<Option<Reason>> {
+        self.object?.poll().err().map(|r| r.file_reason())
     }
 }
 
@@ -262,8 +261,8 @@ enum End {
     Eof,
     /// The file grew past its size at open while being read.
     Grew,
-    /// Cancellation or deadline while hashing.
-    Stopped,
+    /// Stopped while hashing: cancellation, or the time limit that is named.
+    Stopped(Option<Reason>),
     /// The next hole would exceed the hole budget while hashing.
     HoleBudget,
 }
@@ -286,8 +285,8 @@ struct Stream<'s, 'b, 'c> {
 }
 
 impl Stream<'_, '_, '_> {
-    fn should_stop(&self) -> bool {
-        self.sink.hashing() && self.ctl.stop_requested()
+    fn stop(&self) -> Option<End> {
+        if self.sink.hashing() { self.ctl.stop().map(End::Stopped) } else { None }
     }
 
     /// Feed the zeros of the hole `[pos, to)` without reading it (`buf` is scratch space).
@@ -304,8 +303,8 @@ impl Stream<'_, '_, '_> {
         }
         buf.fill(0);
         while self.p.pos < to {
-            if self.should_stop() {
-                return Some(End::Stopped);
+            if let Some(end) = self.stop() {
+                return Some(end);
             }
             let k = (to - self.p.pos).min(CHUNK as u64) as usize;
             self.sink.feed(&buf[..k]);
@@ -324,8 +323,8 @@ impl Stream<'_, '_, '_> {
         // End of the data extent at `pos` (valid while `probe` and `pos < data_end`).
         let mut data_end = 0u64;
         loop {
-            if self.should_stop() {
-                return Ok(End::Stopped);
+            if let Some(end) = self.stop() {
+                return Ok(end);
             }
             if probe && self.p.pos >= data_end {
                 let pos = self.p.pos;
@@ -408,7 +407,7 @@ fn reopen(opath: &OwnedFd, proc_fd: &str) -> Result<OwnedFd, (Reason, u64)> {
     })
 }
 
-/// [`read_candidate`] with caller controls (cancellation, deadline, hole budget, known digests).
+/// [`read_candidate`] with caller controls (stop path, hole budget, known digests).
 pub fn read_candidate_with(
     c: &Candidate,
     max_body: usize,
@@ -435,6 +434,10 @@ pub fn read_candidate_with(
         sha1: known.and_then(|d| d.sha1).filter(|_| want.sha1),
         sha256: known.and_then(|d| d.sha256).filter(|_| want.sha256),
     };
+    if !oversized {
+        // The size is known: room for exactly this file, where growing by doubling could hold two copies.
+        body.reserve_exact(size as usize);
+    }
     let mut sink = Sink {
         md5: (want.md5 && reused.md5.is_none()).then(Md5::new),
         sha1: (want.sha1 && reused.sha1.is_none()).then(Sha1::new),
@@ -457,11 +460,12 @@ pub fn read_candidate_with(
             Err(e) => return Err((errno_reason(e), s.p.bytes_read)),
         }
     };
+    let stopped = matches!(end, End::Stopped(_) | End::HoleBudget);
     match end {
         End::Eof => {}
         // File is growing while we read: stop, it is unstable.
         End::Grew => reasons.push(Reason::ChangedDuringScan),
-        End::Stopped => reasons.push(Reason::HashIncomplete),
+        End::Stopped(why) => reasons.extend([Some(Reason::HashIncomplete), why].into_iter().flatten()),
         End::HoleBudget => reasons.extend([Reason::HashIncomplete, Reason::SparseHoleBudget]),
     }
     // Post-read identity check.
@@ -469,7 +473,6 @@ pub fn read_candidate_with(
         Ok(st2) if Identity::from_statx(&st2) == at_open => {}
         _ => reasons.push(Reason::ChangedDuringScan),
     }
-    let stopped = matches!(end, End::Stopped | End::HoleBudget);
     if !skip && !stopped && p.pos != size {
         reasons.push(Reason::ChangedDuringScan);
     }
@@ -519,7 +522,23 @@ pub fn candidate_at(path: &Path, ident: Identity, storage: Storage) -> Result<Ca
             dir = openat(&dir, c.as_os_str(), flags, Mode::empty()).map_err(errno_reason)?;
         }
     }
-    Ok(Candidate { dir: Arc::new(dir), name, path: path.to_path_buf(), ident, storage, owner: None })
+    Ok(Candidate { dir: Arc::new(dir), name, path: path.to_path_buf(), ident, storage, owner: None, mode: 0 })
+}
+
+/// The file that is at `path` now, with its present identity; its parent directories are opened as in
+/// [`candidate_at`]. Anything but a regular file is refused, a symlink as [`Reason::Symlink`].
+pub fn candidate_now(path: &Path) -> Result<Candidate, Reason> {
+    let unknown = Identity { dev_major: 0, dev_minor: 0, ino: 0, size: 0, mtime: (0, 0), ctime: (0, 0) };
+    let mut c = candidate_at(path, unknown, Storage::default())?;
+    let st = statx(c.dir.as_ref(), c.name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT, StatxFlags::BASIC_STATS)
+        .map_err(errno_reason)?;
+    match FileType::from_raw_mode(st.stx_mode.into()) {
+        FileType::RegularFile => {}
+        FileType::Symlink => return Err(Reason::Symlink),
+        _ => return Err(Reason::NotRegularFile("other".into())),
+    }
+    (c.ident, c.storage) = (Identity::from_statx(&st), Storage::from_statx(&st));
+    Ok(c)
 }
 
 /// The partial digest of `c` (larger than two edges) and the bytes read for it. Fails with

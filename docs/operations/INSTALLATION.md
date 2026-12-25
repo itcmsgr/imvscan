@@ -6,7 +6,7 @@
 A release contains `install.sh`, `SHA256SUMS`, a DEB, an RPM and a portable archive. The installer checks
 the system and the package, installs what is missing with the package manager of the distribution, and then tests the
 installed program. It uses local files only: it downloads no iMVScan file, adds no repository or key, and enables no
-service or timer.
+service or timer. No part of iMVScan schedules a scan: the timer in the package only updates signature files.
 
 ## Requirements
 
@@ -55,8 +55,14 @@ sudo sh install.sh
 | 3 | Stopped before any change |
 | 4 | The package is installed, but the outcome check failed |
 
-The checksum shows that a file is complete and unchanged since `SHA256SUMS` was written. It does not show who wrote it:
-preview releases are not signed. Get `SHA256SUMS` from a source that you trust.
+### Release verification
+
+**Release verification:** This preview release provides SHA-256 checksums for integrity verification. Cryptographic release signatures are not yet available.
+
+The checksum shows that a file is complete and equal to the one in the
+list. It does not show who made it. So take the package, `install.sh` and `SHA256SUMS` only from the release page of the project, over https.
+
+Signed updates of the detection rules are not available in this version either. New rules come with a new package of iMVScan.
 
 ### What is installed besides iMVScan
 
@@ -75,6 +81,25 @@ active detection rules with their digests, and a scan of two small files that it
 again. One contains the text of a web shell and must be reported; the other must not. The files are never run. The scan
 uses a copy of the active rules below its own root, so your scan history, findings and metrics do not change.
 
+You can repeat the test of the scanner at any time with `imvscan selftest`. It runs a real scan with its own small rules on its own
+test files in a private temporary directory: hash, literal and YARA match, the EICAR test file, files that must not match, the
+report and the exit codes. Then it says whether the installed rules are active. A passed test proves that this scanner works on
+test files. It says nothing about malware on the server. It needs no network and no root, reads none of your files and changes
+neither history, cache, reports nor metrics.
+
+The last lines of `imvscan doctor` give the state and the next step:
+
+| State | Exit code | Meaning |
+|---|---|---|
+| `READY` | 0 | Everything is in place |
+| `INITIALIZATION REQUIRED` | 0 | Nothing is broken. No scan has run yet; the first scan prepares what is missing |
+| `WARNING` | 0 | Scans work, but the lines marked WARN need attention |
+| `FAILURE` | 3 | Something is missing or damaged; the lines marked FAIL say what |
+
+`doctor` does not compare the installed program with its package, because iMVScan starts no other program. The line
+`package_files` names the command that does: `dpkg --verify imvscan` (Debian, Ubuntu) or `rpm -V imvscan`. No output means no
+difference. It compares with the records on the same machine, so it finds damage, not a careful attacker with root rights.
+
 ## Upgrade and repair
 
 Run the installer of the new release. It can be repeated at any time:
@@ -89,7 +114,7 @@ only your settings in `/etc/imvscan/conf.d/NAME.toml`. No package operation asks
 them.
 
 Version 0.1.0 installed `imvscan.toml` as a file of the package. The upgrade leaves it as it is, edited or not, and dpkg or
-rpm asks nothing. Three details follow from the older package:
+rpm asks nothing. Four details follow from the older package:
 
 - On Debian and Ubuntu, `apt-get purge imvscan` can delete `/etc/imvscan/imvscan.toml` if version 0.1.0 was ever installed
   since the last purge: also a file that you edited, or that you created yourself under a later version. Copy it before
@@ -98,6 +123,9 @@ rpm asks nothing. Three details follow from the older package:
 - After a return to version 0.1.0, that version treats the file as its own again. If you created or edited it, rpm keeps
   your file and writes the one of version 0.1.0 as `imvscan.toml.rpmnew`. dpkg asks only if you created the file under a later
   version; `--force-confold` keeps yours.
+- An RPM upgrade from 0.1.0 with an edited file prints `warning: /etc/imvscan/imvscan.toml saved as
+  /etc/imvscan/imvscan.toml.rpmsave`. This message comes from rpm itself while it removes the old package. The last step of the
+  upgrade puts your file back and says `your configuration /etc/imvscan/imvscan.toml was kept unchanged`. You need to do nothing.
 - If an RPM upgrade from 0.1.0 is killed before its last step, `imvscan.toml` is missing and your configuration is in
   `/etc/imvscan/.imvscan.toml.kept-by-upgrade`. iMVScan then works with its built-in values; every scan and
   `imvscan doctor` say so. To repeat the upgrade does not help, because the new version is already on record. Do one of these:
@@ -125,12 +153,25 @@ installer again.
 sudo apt-get remove imvscan      # or: dnf remove imvscan, zypper remove imvscan
 ```
 
-This keeps `/etc/imvscan` and `/var/lib/imvscan`. To delete the data as well, use the separate tool **before** you remove the
+This keeps `/etc/imvscan` and `/var/lib/imvscan`. **Scans that you scheduled yourself, for example with cron, are not removed: delete these
+entries by hand.** Otherwise they fail every day. If you switched on the timer for signature updates, the removal stops it and switches it
+off; after a new installation you switch it on again. An upgrade or a reinstallation leaves it as it is.
+
+`apt-get purge imvscan` also keeps `/var/lib/imvscan` with the reports, the signatures and the scan history, and your files in `/etc/imvscan`. It says
+what is still there and how to delete it.
+
+To delete the data as well, use the separate tool **before** you remove the
 package. It first shows a plan, and deletes only with the digest of that plan:
 
 ```sh
 sudo /usr/libexec/imvscan/imvscan-purge-data --plan            # add --config to include /etc/imvscan
 sudo /usr/libexec/imvscan/imvscan-purge-data --apply --confirm <plan digest>
+```
+
+After the removal the tool is gone as well. Then delete the two directories yourself; the removal shows the command:
+
+```sh
+sudo rm -rf /etc/imvscan /var/lib/imvscan      # settings, reports, signatures and history: gone for good
 ```
 
 ## Without installation

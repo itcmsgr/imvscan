@@ -108,6 +108,19 @@ impl Root {
         v.sort();
         v
     }
+    /// The same installation as a build with schema `v` (4 or 5) left it.
+    fn fixture_of(&self, v: i64) {
+        self.v3_fixture();
+        let db = self.db();
+        for m in &imvscan::state::MIGRATIONS[3..v as usize] {
+            db.execute_batch(m).unwrap();
+        }
+        db.execute("UPDATE scans SET policy = 'p', incomplete_by_reason = '{\"size_limit\":1}'", []).unwrap();
+        if v == 5 {
+            db.execute("UPDATE scans SET files_suspicious = 2", []).unwrap();
+        }
+        db.pragma_update(None, "user_version", v).unwrap();
+    }
     fn status_file(&self) -> Option<Value> {
         fs::read(self.db_dir().join("state.sqlite.migration.json")).ok().map(|b| serde_json::from_slice(&b).unwrap())
     }
@@ -429,7 +442,7 @@ fn a_newer_schema_is_refused_unchanged_and_the_recorded_backup_restores_service(
     let (c, e) = r.scan(&[]);
     assert_eq!(c, 3, "{e}");
     assert!(e.contains("newer than this build supports") && e.contains(backup.to_str().unwrap()), "{e}");
-    assert!(e.contains("downgrade the package AND restore"), "{e}");
+    assert!(e.contains("first restore the matching backup") && e.contains("then install the package"), "{e}");
     let (c, _, e) = r.raw(&["db", "migrate", "--if-needed"], &[]);
     assert_eq!(c, 3, "never downgraded: {e}");
     assert_eq!(main_files(r.listing()), newer, "nothing changed");
@@ -446,4 +459,26 @@ fn a_newer_schema_is_refused_unchanged_and_the_recorded_backup_restores_service(
     assert_eq!(c, 0, "{e}");
     let scans_after: i64 = r.db().query_row("SELECT COUNT(*) FROM scans", [], |x| x.get(0)).unwrap();
     assert_eq!(scans_after, scans_before + 1, "history from the backup kept");
+}
+
+/// Every step on the way to the current schema starts from what the builds before it left: nothing that was
+/// recorded is lost, and what was not recorded stays unknown.
+#[test]
+fn a_database_of_schema_4_and_of_schema_5_reaches_the_current_one() {
+    for (from, suspicious) in [(4, None), (5, Some(2))] {
+        let r = Root::new(&format!("from-v{from}"));
+        r.fixture_of(from);
+        let (c, _, e) = r.raw(&["db", "migrate"], &[]);
+        assert_eq!((c, r.version()), (0, DB_SCHEMA_VERSION), "{from}: {e}");
+        let row: (Option<i64>, Option<i64>, i64, String) = r
+            .db()
+            .query_row("SELECT files_suspicious, files_test, files_scanned, policy FROM scans WHERE id = 'SCAN-V3-1'", [], |x| {
+                Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(row, (suspicious, None, 9, "p".to_string()), "from {from}");
+        let backups = r.backups();
+        assert_eq!(backups.len(), 1, "one backup: {backups:?}");
+        assert!(backups[0].file_name().unwrap().to_str().unwrap().starts_with(&format!("state.sqlite.v{from}-")), "{backups:?}");
+    }
 }

@@ -27,9 +27,11 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use imvscan::config::Config;
 use imvscan::engine::{ScanOptions, scan};
 use imvscan::filesystem::reader::{HashWant, HoleBudget, ReadControl, ReadOutcome, read_candidate, read_candidate_with};
 use imvscan::filesystem::walker::{Candidate, WalkEvent, WalkOptions, walk};
+use imvscan::governor::{Ceilings, FakeClock, GovernorHandle, JobBudget, JobClass, LimitPolicy, NoTelemetry, Preset, StopReason};
 use imvscan::model::{Coverage, FileResult, Reason, Verdict};
 use imvscan::platform::CancelToken;
 use serde_json::Value;
@@ -235,7 +237,19 @@ fn only_sizes_and_algorithms_a_rule_can_match_are_hashed() {
     }
 }
 
-/// A hash stopped by cancellation or a deadline is explicit, has no digest, and is never clean.
+/// A job whose clock moves by `step` every time it is read, with a time limit for the job
+/// and for one file (seconds).
+fn limited(step: Duration, job_s: Option<u64>, file_s: Option<u64>) -> JobBudget {
+    let clock = FakeClock::new();
+    clock.step_per_reading(step);
+    let g = GovernorHandle::with_clock(Preset::Manual, 2, Ceilings::default(), Box::new(NoTelemetry), clock.clock()).unwrap();
+    let mut p = LimitPolicy::from_config(&Config::default());
+    p.job.max_duration_s = job_s;
+    p.object.stall_timeout_s = file_s;
+    g.job_budget(JobClass::Reader, p, CancelToken::new())
+}
+
+/// A hash stopped by cancellation or a time limit is explicit, has no digest, and is never clean.
 #[test]
 fn interrupted_or_deadline_hit_hash_is_hash_incomplete_never_clean() {
     let fx = Fx::new("stop");
@@ -244,8 +258,10 @@ fn interrupted_or_deadline_hit_hash_is_hash_incomplete_never_clean() {
     let mut body = Vec::new();
 
     let cancel = CancelToken::new();
+    let job = JobBudget::manual(&Config::default(), cancel.clone());
+    let object = job.open_object().unwrap();
     cancel.request(15);
-    let ctl = ReadControl { cancel: Some(&cancel), ..Default::default() };
+    let ctl = ReadControl { object: Some(&object), ..Default::default() };
     let o = read_candidate_with(&c, 1 << 20, |_| ALL, &mut body, &ctl).unwrap();
     assert_eq!(o.reasons, vec![Reason::HashIncomplete]);
     assert!(o.digests.md5.is_none() && o.digests.sha1.is_none() && o.digests.sha256.is_none());
@@ -255,46 +271,49 @@ fn interrupted_or_deadline_hit_hash_is_hash_incomplete_never_clean() {
     let o = read_candidate_with(&c, 1 << 20, |_| HashWant::default(), &mut body, &ctl).unwrap();
     assert!(o.body_complete && o.reasons.is_empty());
 
-    // A hole-dominated file: zero-feeding respects the deadline (64 GiB of holes).
+    // A hole-dominated file (64 GiB of holes): feeding zeros respects both time limits, each
+    // with its own reason. One second passes per check, so about a hundred chunks are fed.
     let huge = fx.sparse("huge.bin", 64 << 30, &[(1 << 30, b"data")]);
-    let t = Instant::now();
-    let ctl = ReadControl { deadline: Some(Instant::now() + Duration::from_millis(300)), ..Default::default() };
-    let o = read_candidate_with(&cand(&huge), 1 << 20, |_| ALL, &mut body, &ctl).unwrap();
-    assert!(t.elapsed() < Duration::from_secs(30), "deadline not honoured: {:?}", t.elapsed());
-    assert!(o.reasons.contains(&Reason::HashIncomplete), "{:?}", o.reasons);
-    assert!(o.digests.sha256.is_none());
-    if has_holes(&huge) {
-        assert_eq!(o.bytes_read, 0, "holes are never read");
+    for (job_s, file_s, why) in [(Some(100), None, Reason::DeadlineReached), (None, Some(100), Reason::StalledTimeout)] {
+        let job = limited(Duration::from_secs(1), job_s, file_s);
+        let object = job.open_object().unwrap();
+        let ctl = ReadControl { object: Some(&object), ..Default::default() };
+        let o = read_candidate_with(&cand(&huge), 1 << 20, |_| ALL, &mut body, &ctl).unwrap();
+        assert_eq!(o.reasons, vec![Reason::HashIncomplete, why, Reason::SizeLimit]);
+        assert!(o.digests.sha256.is_none());
+        assert!(o.hashed.sha256 > 0 && o.hashed.sha256 <= 100 * 64 * 1024, "{:?}", o.hashed);
+        assert_eq!(job.stop_reason(), job_s.map(|_| StopReason::Deadline), "a slow file does not stop the job");
+        if has_holes(&huge) {
+            assert_eq!(o.bytes_read, 0, "holes are never read");
+        }
     }
 
     // Engine: the result is PARTIAL / NOT_EVALUATED with the reason, even though the rule would match.
     let digest = coreutils("sha256sum", &p);
     fx.w("rules/wild.hsb", format!("{digest}:*:Test.Wild:73\n").as_bytes());
     let rs = imvscan::signatures::load_dir(&fx.p("rules")).unwrap();
-    for opts in [
-        ScanOptions { deadline: Some(Instant::now()), ..Default::default() },
-        ScanOptions { hash_budget: Some(Duration::ZERO), ..Default::default() },
-    ] {
-        let res = scan(&[fx.p("tree")], &rs, &opts);
+    {
+        let res = scan(&[fx.p("tree")], &rs, &ScanOptions::governed(&limited(Duration::from_secs(1), None, Some(1))));
         let r = &res[0];
         assert_eq!((r.verdict, r.coverage), (Verdict::NotEvaluated, Coverage::Partial), "{:?}", r.reasons);
-        assert!(r.reasons.contains(&Reason::HashIncomplete));
+        assert_eq!(r.reasons, vec![Reason::HashIncomplete, Reason::StalledTimeout]);
         assert!(r.is_incomplete());
         let json = serde_json::to_value(r).unwrap();
         assert!(json["reasons"].as_array().unwrap().iter().any(|x| x == "hash_incomplete"), "{json}");
     }
     // A token requested before the scan starts no file at all (the scan-level interrupted path);
     // a request during a hash is covered by `sigterm_during_a_long_hash_stops_it_and_is_never_clean`.
-    let res = scan(&[fx.p("tree")], &rs, &ScanOptions { cancel: Some(cancel.clone()), ..Default::default() });
+    let res = scan(&[fx.p("tree")], &rs, &ScanOptions::governed(&job));
     assert!(res.iter().all(|r| r.verdict != Verdict::NoMatch), "{res:?}");
-    let res = scan(&[fx.p("tree")], &rs, &ScanOptions { hash_budget: Some(Duration::from_secs(600)), ..Default::default() });
+    let res = scan(&[fx.p("tree")], &rs, &ScanOptions::governed(&limited(Duration::ZERO, Some(1), Some(1))));
     assert_eq!((res[0].verdict, res[0].coverage), (Verdict::Detected, Coverage::Complete));
 }
 
-/// A deadline stops hashes, never the traversal: every file is still accounted for, a file
-/// whose hash rules were not evaluated is PARTIAL, and the scan is INCOMPLETE, never clean.
+/// The limit for one file leaves no file out: each has a result, PARTIAL if it was cut off.
+/// The time limit of the job ends the traversal: files are missing, so the job says that it
+/// was stopped. Neither can ever give a clean result.
 #[test]
-fn an_expired_deadline_leaves_no_file_out_and_never_gives_a_clean_result() {
+fn an_expired_time_limit_never_gives_a_clean_result() {
     use imvscan::reporting::{EXIT_COMPLETE_NO_MATCH, EXIT_INCOMPLETE, counts, exit_code, scope_coverage};
     let fx = Fx::new("deadline");
     // More files than the work queue holds, so an early stop could not go unnoticed. The one
@@ -304,18 +323,25 @@ fn an_expired_deadline_leaves_no_file_out_and_never_gives_a_clean_result() {
     }
     fx.w("rules/sized.hdb", b"00000000000000000000000000000000:100:Test.Sized\n");
     let rs = imvscan::signatures::load_dir(&fx.p("rules")).unwrap();
-    let run = |deadline| {
-        let files = scan(&[fx.p("tree")], &rs, &ScanOptions { deadline, ..Default::default() });
-        assert_eq!(files.len(), 400, "every file has a result");
-        let c = counts(&files);
-        (exit_code(&c, false, false), c, scope_coverage(&files, false).failed)
+    let run = |job: JobBudget| {
+        let files = scan(&[fx.p("tree")], &rs, &ScanOptions::governed(&job));
+        // As the scan job decides it: by what is recorded in the token.
+        let stopped = job.cancel().requested().is_some();
+        let c = counts(&files, false);
+        (exit_code(&c, stopped, false), c, scope_coverage(&files, stopped), job.cancel().stop_reason())
     };
-    let (code, c, failed) = run(Some(Instant::now()));
-    assert_eq!(code, (EXIT_INCOMPLETE, "INCOMPLETE"));
-    assert_eq!((c.files_scanned, c.files_incomplete, failed), (400, 200, 0));
-    assert_eq!(c.incomplete_by_reason["hash_incomplete"], 200);
-    let (code, c, _) = run(None);
-    assert_eq!((code, c.files_incomplete), ((EXIT_COMPLETE_NO_MATCH, "COMPLETE_NO_MATCH"), 0));
+    let (code, c, scope, stop) = run(limited(Duration::from_secs(2), None, Some(1)));
+    assert_eq!((code, stop), ((EXIT_INCOMPLETE, "INCOMPLETE"), None));
+    assert_eq!((c.files_scanned, c.files_incomplete, scope.failed), (400, 400, 0), "every file has a result");
+    assert_eq!((c.incomplete_by_reason["hash_incomplete"], c.incomplete_by_reason["stalled_timeout"]), (200, 400));
+    for (step, job_s) in [(Duration::from_secs(1), 1), (Duration::from_millis(10), 1)] {
+        let (code, c, scope, stop) = run(limited(step, Some(job_s), None));
+        assert_eq!((code, stop), ((EXIT_INCOMPLETE, "INCOMPLETE"), Some(StopReason::Deadline)));
+        assert!(c.files_scanned < 400, "{}", c.files_scanned);
+        assert_eq!(scope.coverage, "INCOMPLETE");
+    }
+    let (code, c, _, stop) = run(limited(Duration::ZERO, Some(1), Some(1)));
+    assert_eq!((code, c.files_scanned, c.files_incomplete, stop), ((EXIT_COMPLETE_NO_MATCH, "COMPLETE_NO_MATCH"), 400, 0, None));
 }
 
 /// SEC-006 kept: a file that shrinks or grows while it is hashed is flagged, never clean.
@@ -331,7 +357,11 @@ fn file_changing_while_hashed_is_changed_during_scan() {
             f.set_len(new_len).unwrap();
         });
         let mut body = Vec::new();
-        let ctl = ReadControl { deadline: Some(Instant::now() + Duration::from_secs(3)), ..Default::default() };
+        let mut cfg = Config::default();
+        cfg.scan.max_duration_s = 3; // Only bounds the test if the change is not seen.
+        let job = JobBudget::manual(&cfg, CancelToken::new());
+        let object = job.open_object().unwrap();
+        let ctl = ReadControl { object: Some(&object), ..Default::default() };
         let o = read_candidate_with(&c, 1 << 20, |_| ALL, &mut body, &ctl).unwrap();
         t.join().unwrap();
         assert!(o.reasons.contains(&Reason::ChangedDuringScan), "len {new_len}: {:?}", o.reasons);
@@ -524,9 +554,9 @@ fn hole_dominated_64_gib_file_stops_at_the_hole_budget_never_clean() {
         assert!(reasons.iter().any(|x| x == "hash_incomplete") && reasons.iter().any(|x| x == "sparse_hole_budget"), "{json}");
     }
     // Aggregate accounting: files stopped by the budget and hole zeros fed.
-    let c = imvscan::reporting::counts(&res);
+    let c = imvscan::reporting::counts(&res, false);
     assert_eq!(c.by_reason.get("sparse_hole_budget"), Some(&2), "{:?}", c.by_reason);
-    let m = imvscan::reporting::metrics(&res, 2, imvscan::reporting::Timing { load_ms: 0, scan_ms: 1, wall_ms: 1 });
+    let m = imvscan::reporting::metrics(&res, imvscan::reporting::Timing { load_ms: 0, scan_ms: 1, wall_ms: 1 });
     assert_eq!(m.bytes_hole_zeros, 0);
 
     let (o, body) = read_budget(&tail, ALL, Some(HoleBudget::default()));

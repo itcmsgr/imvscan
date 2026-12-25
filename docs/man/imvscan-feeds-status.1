@@ -1,0 +1,42 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-feeds-status 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-feeds\-status \- Show what arrived from each provider and what is in use
+.SH SYNOPSIS
+\fBimvscan feeds status\fR [\fB\-\-format\fR] [\fB\-\-root\fR] [\fB\-\-json\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPROVIDER\fR] 
+.SH DESCRIPTION
+Show what arrived from each provider and what is in use.
+.PP
+To download or import new files, and to set up a provider: imvscan\-update(1). `imvscan` itself uses no network.
+.SH OPTIONS
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR
+Output format. Without it: human on a terminal, json in a pipe or a file. Scripts should name the format
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+json
+.IP \(bu 2
+human
+.RE
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-json\fR
+The same as \-\-format json
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIPROVIDER\fR]
+Show everything about this provider
+.SH "IMPLEMENTATION STATUS"
+implemented (P1)

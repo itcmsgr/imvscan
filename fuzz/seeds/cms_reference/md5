@@ -1,0 +1,4 @@
+# application: wordpress
+# version: 6.5.2
+0123456789abcdef0123456789abcdef  wp-includes/version.php
+0123456789abcdef0123456789abcdef *./index.php

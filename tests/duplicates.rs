@@ -35,8 +35,10 @@ use private_dir::PrivateDir;
 const EDGE: usize = 64 * 1024;
 
 /// The EICAR anti-malware test string, assembled at run time.
+/// One byte stands before it, so the file is not the official test file (tests/eicar_test_file.rs) and
+/// a rule that matches it is an ordinary detection.
 fn eicar() -> Vec<u8> {
-    [r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
+    ["#", r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -443,6 +445,40 @@ fn a_dying_worker_ends_the_scan_with_exit_4_not_a_hang() {
     let mut c = r.scan_cmd(&["--duplicates", "--max-body-size", "1000", "--workers", "2"]);
     let o = wait(c.env("IMVSCAN_FAULT", "duplicate_read").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     assert_eq!(o.status.code(), Some(4));
+}
+
+/// The same detected file in several sites: every place is named, first of all groups.
+#[test]
+fn a_group_names_the_sites_of_its_copies() {
+    let r = Root::new("sites");
+    // An application below another directory, and a site without one.
+    r.w("tree/shop/web/wp-includes/version.php", b"<?php\n$wp_version = '6.5';\n");
+    r.w("tree/shop/web/wp-content/uploads/a.com", &eicar());
+    r.w("tree/shop/web/b.com", &eicar());
+    r.w("tree/plain/deep/c.com", &eicar());
+    for site in ["shop/web", "plain"] {
+        r.w(&format!("tree/{site}/large.bin"), &data(300_000, 1));
+    }
+    let (code, v) = r.scan(&["--duplicates"]);
+    let d = &v["duplicates"];
+    assert_eq!((code, &d["groups_in_several_sites"], &d["groups_to_review"]), (1, &2.into(), &1.into()));
+    let g = &d["groups"][0];
+    assert_eq!((&g["copies_detected"], &g["copies_suspicious"], &g["sites_total"]), (&3.into(), &0.into(), &2.into()), "{d:#}");
+    let site =
+        |i: usize| (g["sites"][i]["path"].as_str().unwrap().to_string(), g["sites"][i]["rule"].clone(), g["sites"][i]["copies"].clone());
+    let tree = r.p("tree").to_str().unwrap().to_string();
+    assert_eq!(site(0), (format!("{tree}/shop/web"), "application".into(), 2.into()));
+    assert_eq!(site(1), (format!("{tree}/plain"), "directory".into(), 1.into()));
+    assert_eq!(d["groups"][1]["copies_detected"], 0);
+    let text = r.human(&[]);
+    for part in ["2 group(s) in more than one site, 1 with a detected", "REVIEW: 3 of these copies detected", "in 2 sites"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Sites alone change neither the result nor the exit code.
+    for f in ["shop/web/wp-content/uploads/a.com", "shop/web/b.com", "plain/deep/c.com"] {
+        fs::remove_file(r.p("tree").join(f)).unwrap();
+    }
+    assert_eq!(r.scan(&["--duplicates"]).0, 0);
 }
 
 #[test]

@@ -268,11 +268,12 @@ fn component_swapped_for_symlink_after_validation_is_not_followed() {
 /// Events of a walk of `root`: (kind, path, reason as JSON).
 fn walk_events(root: &Path, cross_mounts: bool) -> Vec<(&'static str, PathBuf, Value)> {
     let mut out = Vec::new();
-    walk(&[root.to_path_buf()], WalkOptions { cross_mounts }, |ev| {
+    walk(&[root.to_path_buf()], WalkOptions { cross_mounts, ..Default::default() }, |ev| {
         out.push(match ev {
             WalkEvent::File(c) => ("file", c.path, Value::Null),
             WalkEvent::Skipped { path, reason, .. } => ("skipped", path, serde_json::to_value(reason).unwrap()),
             WalkEvent::Error { path, reason } => ("error", path, serde_json::to_value(reason).unwrap()),
+            WalkEvent::Object(_) | WalkEvent::NotListed { .. } => unreachable!("not asked for"),
         });
     });
     out

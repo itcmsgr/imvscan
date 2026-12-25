@@ -11,11 +11,18 @@
     },
     "activated": {
       "type": "string"
+    },
+    "passed_over": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
     "rolled_back_from",
-    "activated"
+    "activated",
+    "passed_over"
   ],
   "additionalProperties": false
 }

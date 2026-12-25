@@ -53,7 +53,8 @@ if [ -z "$FMT" ]; then
     if command -v dpkg >/dev/null 2>&1 && [ -n "$(ls "$ART"/*.deb 2>/dev/null)" ] && { [ -n "$R" ] || ! command -v rpm >/dev/null 2>&1 || [ -f /etc/debian_version ]; }; then FMT=deb; else FMT=rpm; fi
 fi
 W=$(mktemp -d "${TMPDIR:-/tmp}/imvscan-lifecycle.XXXXXX")
-trap 'rm -rf "$W"' EXIT INT TERM
+jpid=''
+trap '[ -z "$jpid" ] || kill -KILL "$jpid" 2>/dev/null; rm -rf "$W"' EXIT INT TERM
 export LC_ALL=C
 umask 022
 
@@ -114,6 +115,18 @@ pm_state() { # "<version> <state>" or "absent"
 }
 pkgver() { # version string of a package file
     if [ "$FMT" = deb ]; then dpkg-deb -f "$1" Version; else rpm -qp --qf '%{VERSION}' "$1" 2>/dev/null; fi
+}
+# The timer. On a machine where systemd runs, systemd itself is asked.
+WANTS=$R/etc/systemd/system/timers.target.wants
+sysd() { [ -z "$R" ] && [ -d /run/systemd/system ]; }
+timer_enabled() { [ -L "$WANTS/imvscan-update.timer" ]; }
+timer_switch_on() {
+    if sysd; then systemctl enable --now imvscan-update.timer
+    else mkdir -p "$WANTS"; ln -s /usr/lib/systemd/system/imvscan-update.timer "$WANTS/imvscan-update.timer"; fi
+}
+timer_on() { timer_enabled && { ! sysd || systemctl is-active --quiet imvscan-update.timer; }; }
+timer_gone() {
+    ! timer_enabled && { ! sysd || [ -z "$(systemctl list-units --all --no-legend --plain 'imvscan*' | awk '$3 != "inactive"')" ]; }
 }
 # `imv` is a wrapper script on PATH (not a shell function) so `timeout` can run it.
 mkdir -p "$W/bin"
@@ -260,9 +273,10 @@ fi
 check "no configuration file registered${cf:+: $cf}" [ -z "$cf" ]
 check_not "no configuration file installed" [ -e "$ETC/imvscan.toml" ]
 # Nothing enabled.
-check_not "no systemd unit, timer or cron file shipped" grep -a -E -q '\.(service|timer|socket|path)$|/cron' "$W/pmfiles"
+check_not "no cron file or socket unit shipped" grep -a -E -q '\.(socket|path)$|/cron' "$W/pmfiles"
+check "the timer of the updater is shipped" grep -a -q -x '.*/usr/lib/systemd/system/imvscan-update.timer' "$W/pmfiles"
 check_not "no systemd enablement created" sh -c "ls '$R'/etc/systemd/system/*.wants/imvscan* '$R'/etc/systemd/system/imvscan* 2>/dev/null | grep -q ."
-check_not "no imvscan process running after install" sh -c "for p in /proc/[0-9]*; do readlink \$p/exe; done 2>/dev/null | grep -q -x '$R/usr/bin/imvscan'"
+check_not "no imvscan process running after install" sh -c "for p in /proc/[0-9]*; do readlink \$p/exe; done 2>/dev/null | grep -q -x -e '$R/usr/bin/imvscan' -e '$R/usr/bin/imvscan-update'"
 check "no scan and no state database after installation" [ -z "$(find "$VAR/db" "$VAR/reports" -type f 2>/dev/null)" ]
 rc=0; run_to "$W/sg" 60 imv signatures verify || rc=$?
 check_rc "the bundled rules are an active, verified generation" 0 "$rc"
@@ -421,12 +435,19 @@ health_ready "after the downgrade"
 
 # ---------------------------------------------------------------------------------------------
 t_case upgrade
+# The administrator decides about the timer: an upgrade and a reinstallation keep that, a removal
+# stops it and takes its link away. Where systemd runs (lab VM) with systemctl, else the link alone;
+# static.sh runs the scripts with a stand-in systemctl.
+check_not "the timer that nobody switched on is still off after reinstallation and downgrade" timer_enabled
+timer_switch_on
 rm -f "$ETC"/imvscan.toml.dpkg-* "$ETC"/imvscan.toml.rpmnew # of the downgrade
 DROPPED=$R/usr/share/imvscan/lifecycle-test-dropped-in-release.txt
 check "file shipped only by $V_PREV present before the upgrade" [ -f "$DROPPED" ]
 rc=0; pm_install "$REAL" > "$W/up" 2>&1 || rc=$?
 check_rc "upgrade $V_PREV -> $V_REAL" 0 "$rc"
 check "release version installed" [ "$(pm_state)" = "$V_REAL installed" ]
+check "the switched-on timer stays on" timer_on
+check_not "the notice does not say that nothing is scheduled" file_has "$W/up" 'nothing is started or scheduled'
 check_not "file dropped by the release removed by the upgrade" [ -e "$DROPPED" ]
 snap "$W/snap3"
 check "configuration, secrets, data, signatures and history byte-identical" same_snap "$W/snap0" "$W/snap3"
@@ -459,7 +480,8 @@ else
     load_old
     rc=0; pm_reinstall "$REAL" > "$W/mig" 2>&1 || rc=$?
     check_rc "reinstall over a schema-$OLD database succeeds" 0 "$rc"
-    check "post-install migrated automatically" file_has "$W/mig" "migrated from schema $OLD to $DB_SCHEMA"
+    check "post-install migrated automatically: one sentence that names the backup" file_has "$W/mig" "^imvscan: state database migrated from schema $OLD to $DB_SCHEMA; backup of the previous database: .*/state\.sqlite\.v$OLD-[0-9TZ]+\.bak$"
+    check_not "the JSON for programs is not printed" file_has "$W/mig" '"(migrated|backup|from|to)" *:'
     check "database at schema $DB_SCHEMA" [ "$(db_schema_hdr)" = "$DB_SCHEMA" ]
     bk=$(find "$VAR/db" -maxdepth 1 -name "state.sqlite.v$OLD-*Z*.bak" | sort | tail -n 1)
     check "backup of the older database kept (${bk##*/})" [ -n "$bk" ]
@@ -549,6 +571,55 @@ check "database untouched by the refused commands" [ "$(sha256sum < "$DBF")" = "
 cp -p "$W/db.save" "$DBF"
 
 # ---------------------------------------------------------------------------------------------
+t_case rollback-as-documented
+# The steps of DATABASE_MIGRATION.md section 5, by their bold names, in the order of the document,
+# with its own commands. The newer version is played by a database with a newer schema.
+DOC=$here/../../docs/operations/DATABASE_MIGRATION.md
+[ -f "$DOC" ] || DOC=$here/../DATABASE_MIGRATION.md
+if [ ! -f "$DOC" ]; then t_precond "DATABASE_MIGRATION.md not found beside the tests"
+else
+    sed -n '/^## 5\. /,$p' "$DOC" > "$W/sec5"
+    sed -n 's/^[0-9]*\. \*\*\([^*.]*\)\.\{0,1\}\*\*.*/\1/p' "$W/sec5" > "$W/steps"
+    BK=$DBF.v$DB_SCHEMA-20260101T000000Z.bak
+    rollback_steps() { # FILE with the step names: runs them in that order, stops at the first failure
+        while IFS= read -r step <&3; do
+            case $step in
+                "Stop scans") : ;;
+                "Find the backup") [ -f "$BK" ] || return 1 ;;
+                "Restore the backup") sh -e "$W/restore.sh" || return 1 ;;
+                "Install the older package") pm_downgrade "$PREV" || return 1 ;;
+                "Verify") imv db info | grep "\"schema_version\": *$DB_SCHEMA" && imv db check || return 1 ;;
+                *) echo "step without a test: $step"; return 1 ;;
+            esac
+        done 3< "$1"
+    }
+    # shellcheck disable=SC2016  # literal text, the fence of the code block
+    sed -n '/^ *```$/,/^ *```$/{/```/d;p;}' "$W/sec5" | sed "s#/var/lib/imvscan#$VAR#; s#state\.sqlite\.v<OLD>-<TS>Z\.bak#${BK##*/}#" > "$W/restore.sh"
+    check "the document has five steps and the restore commands" [ "$(wc -l < "$W/steps") $(grep -c "^ *cp .*${BK##*/} state\.sqlite$" "$W/restore.sh")" = "5 1" ]
+    for order in reversed documented; do
+        cp -p "$W/db.save" "$DBF"; cp -p "$W/db.save" "$BK"; chmod 0600 "$BK"
+        db_set_schema $((DB_SCHEMA + 1))
+        if [ "$order" = reversed ]; then
+            { grep -v -x 'Restore the backup' "$W/steps"; echo 'Restore the backup'; } > "$W/steps-rev"
+            rc=0; rollback_steps "$W/steps-rev" > "$W/roll" 2>&1 || rc=$?
+            check "package first, backup second: refused (exit $rc)" [ "$rc" -ne 0 ]
+            check "the refusal says that the backup comes first, and names it" file_has "$W/roll" "first put the matching backup back .*${BK##*/}"
+            check "release version still installed" [ "$(pm_state)" = "$V_REAL installed" ]
+        else
+            rc=0; rollback_steps "$W/steps" > "$W/roll" 2>&1 || rc=$?
+            check_rc "the steps in the order of the document" 0 "$rc"
+            [ "$rc" -eq 0 ] || sed 's/^/    /' "$W/roll"
+            check "older version installed" [ "$(pm_state)" = "$V_PREV installed" ]
+            check "the database is the backup" [ "$(sha256sum < "$DBF")" = "$(sha256sum < "$BK")" ]
+        fi
+    done
+    pm_install "$REAL" > /dev/null 2>&1
+    check "release installed again" [ "$(pm_state)" = "$V_REAL installed" ]
+    rm -f "$BK" "$DBF".newer-* "$DBF-wal" "$DBF-shm" "$DBF.migration.json"
+    cp -p "$W/db.save" "$DBF"
+fi
+
+# ---------------------------------------------------------------------------------------------
 t_case failed-upgrade-preinst
 pm_downgrade "$PREV" > /dev/null 2>&1
 check "starting point: previous version installed" [ "$(pm_state)" = "$V_PREV installed" ]
@@ -599,12 +670,14 @@ t_case active-job-guard
 JB=$W/many
 mkdir -p "$JB"
 ( cd "$JB" && i=0 && while [ "$i" -lt 400 ]; do mkdir "d$i"; j=0; while [ "$j" -lt 150 ]; do : > "d$i/f$j"; j=$((j + 1)); done; i=$((i + 1)); done )
-imv scan --format json --full "$JB" > /dev/null 2>&1 &
+# Without the library of fakeroot: a stopped process that holds its lock would block every other command.
+env -u LD_PRELOAD imv scan --format json --full "$JB" > /dev/null 2>&1 &
 jpid=$!
+JOB_LIMIT=300
 stopped=0
 k=0
 while [ $k -lt 200 ]; do
-    if [ "$(readlink "/proc/$jpid/exe" 2>/dev/null)" = "$R/usr/bin/imvscan" ]; then kill -STOP "$jpid" && stopped=1; break; fi
+    if [ "$(readlink "/proc/$jpid/exe" 2>/dev/null)" = "$R/usr/bin/imvscan" ]; then t_hold "$jpid" "$JOB_LIMIT" "$W/job-late" && stopped=1; break; fi
     kill -0 "$jpid" 2>/dev/null || break
     k=$((k + 1))
 done
@@ -621,23 +694,31 @@ if [ "$stopped" -eq 1 ]; then
     imvscan_purge_plan=$(purge_helper --plan 2>/dev/null | sed -n 's/^plan digest: //p')
     rc=0; purge_helper --apply --confirm "$imvscan_purge_plan" > "$W/pdj" 2>&1 || rc=$?
     check_rc "purge-data refused while a scan runs" 3 "$rc"
-    kill -CONT "$jpid"
-    rc=0; wait "$jpid" || rc=$?
+    rc=0; t_release "$jpid" || rc=$?
+    check_not "no command waited for the stopped scan (limit $JOB_LIMIT seconds)" [ -e "$W/job-late" ]
     check "the scan finished normally after the refusals (exit $rc)" [ "$rc" -le 1 ]
 else
     wait "$jpid" 2>/dev/null
     t_precond "could not catch a running scan to hold it; guard not exercised"
 fi
+jpid=''
 rm -rf "$JB"
 
 # ---------------------------------------------------------------------------------------------
 t_case remove
+check "the timer is still switched on after the upgrades, downgrades and reinstallations" timer_on
 snap "$W/snap8"
 rc=0; pm_remove > "$W/rm" 2>&1 || rc=$?
 check_rc "remove" 0 "$rc"
 st=$(pm_state)
 if [ "$FMT" = deb ]; then check "dpkg keeps the record for a purge ($st)" [ "$st" = "$V_REAL config-files" ]; else check "package absent ($st)" [ "$st" = absent ]; fi
 check_not "program removed" [ -e "$R/usr/bin/imvscan" ]
+check_not "updater removed" [ -e "$R/usr/bin/imvscan-update" ]
+check "no timer or service of ours is left" timer_gone
+if [ "$FMT" = rpm ]; then check "the message names the directories that are kept" file_has "$W/rm" 'kept in: /etc/imvscan /var/lib/imvscan\.'; fi
+check "the removal says what is kept" file_has "$W/rm" 'removed; your settings and data are kept in: /etc/imvscan /var/lib/imvscan\. To delete them for good: rm -rf /etc/imvscan /var/lib/imvscan$'
+check "the removal says that own scheduled scans stay" file_has "$W/rm" 'scans that you scheduled yourself, for example with cron, are not removed'
+check_not "the message names no program of the removed package" file_has "$W/rm" 'imvscan-purge-data|/usr/(bin|libexec)/imvscan'
 check_not "package data removed" [ -e "$R/usr/share/imvscan" ]
 check_not "runtime directory removed" [ -e "$R/run/imvscan" ]
 snap "$W/snap9"
@@ -647,6 +728,7 @@ no_side_files "after the removal"
 t_case reinstall-after-remove
 rc=0; pm_install "$REAL" > "$W/ri" 2>&1 || rc=$?
 check_rc "install again" 0 "$rc"
+check "after a removal and a new installation the timer is off" timer_gone
 snap "$W/snap10"
 check "configuration, data, signatures and history found again unchanged" same_snap "$W/snap8" "$W/snap10"
 check "B still current" [ "$(cur)" = "$GB" ]
@@ -659,6 +741,7 @@ t_case purge
 if [ "$FMT" = deb ]; then
     for d in "$R"/usr/share/imvscan/signatures/*/; do rm -f "$ETC/feeds.d/$(basename "$d").toml"; done
     snap "$W/snap11"
+    timer_switch_on
     rc=0; pm_purge > "$W/pg" 2>&1 || rc=$?
     check_rc "dpkg --purge" 0 "$rc"
     check "package fully gone" [ "$(pm_state)" = absent ]
@@ -667,7 +750,8 @@ if [ "$FMT" = deb ]; then
     check "non-empty administrator directories kept (conf.d, rules.d, secrets.d)" [ -f "$ETC/conf.d/10-pkgtest.toml" -a -f "$ETC/rules.d/pkgtest-a.yar" -a -f "$ETC/secrets.d/pkgtest.cred" ]
     check "secrets.d still 0700" [ "$(mode_of "$ETC/secrets.d")" = 700 ]
     check "operational data kept by the package purge (package purge keeps data)" [ -f "$DBF" -a -d "$VAR/signatures/generations/$GB" ]
-    check "purge prints where the data is and how to delete it" file_has "$W/pg" 'operational data kept in /var/lib/imvscan'
+    check "purge prints where the data is and how to delete it" file_has "$W/pg" 'kept in: /etc/imvscan /var/lib/imvscan\. To delete them for good: rm -rf /etc/imvscan /var/lib/imvscan$'
+    check "the purge leaves no timer or service of ours" timer_gone
     rc=0; pm_install "$REAL" > "$W/ri2" 2>&1 || rc=$?
     check_rc "install after purge" 0 "$rc"
     check "data found again after purge + install" [ "$(cur)" = "$GB" ]
@@ -688,19 +772,26 @@ check_rc "apply with a wrong digest refused" 3 "$rc"
 rc=0; purge_helper --apply --confirm "$D1" > "$W/pa1" 2>&1 || rc=$?
 check_rc "apply refused when the data changed since the plan" 3 "$rc"
 check "nothing deleted by the refused applies" [ -f "$DBF" ]
-D2=$(purge_helper --plan | sed -n 's/^plan digest: //p')
-rc=0; purge_helper --apply --confirm "$D2" > "$W/pa2" 2>&1 || rc=$?
-check_rc "apply with the fresh plan" 0 "$rc"
-check_not "operational data deleted" [ -e "$VAR" ]
-check "configuration untouched" [ -f "$ETC/conf.d/10-pkgtest.toml" ]
-D3=$(purge_helper --plan --config | sed -n 's/^plan digest: //p')
-rc=0; purge_helper --apply --confirm "$D3" --config > "$W/pa3" 2>&1 || rc=$?
-check_rc "explicit configuration purge (--config)" 0 "$rc"
-check_not "/etc/imvscan deleted" [ -e "$ETC" ]
+if [ "$REAL_ROOT" -eq 1 ]; then
+    D2=$(purge_helper --plan | sed -n 's/^plan digest: //p')
+    rc=0; purge_helper --apply --confirm "$D2" > "$W/pa2" 2>&1 || rc=$?
+    check_rc "apply with the fresh plan" 0 "$rc"
+    check_not "operational data deleted" [ -e "$VAR" ]
+    check "configuration untouched" [ -f "$ETC/conf.d/10-pkgtest.toml" ]
+    D3=$(purge_helper --plan --config | sed -n 's/^plan digest: //p')
+    rc=0; purge_helper --apply --confirm "$D3" --config > "$W/pa3" 2>&1 || rc=$?
+    check_rc "explicit configuration purge (--config)" 0 "$rc"
+    check_not "/etc/imvscan deleted" [ -e "$ETC" ]
+else
+    # Generations are read-only. Fakeroot does not give the right to delete below such a directory, real root has it.
+    t_notexec "apply with the fresh plan, with and without --config: needs real root (read-only directories of the generations)"
+    chmod -R u+w "$VAR"
+    rm -rf "$ETC" "$VAR"
+fi
 rc=0
 if [ "$FMT" = deb ]; then pm_purge > "$W/fin" 2>&1 || rc=$?; else pm_remove > "$W/fin" 2>&1 || rc=$?; fi
 check_rc "final package removal" 0 "$rc"
-left=$(for p in "$R/usr/bin/imvscan" "$R/usr/share/imvscan" "$R/usr/libexec/imvscan" "$R/usr/share/doc/imvscan" "$ETC" "$VAR" "$R/run/imvscan"; do [ -e "$p" ] && echo "$p"; done)
+left=$(for p in "$R/usr/bin/imvscan" "$R/usr/bin/imvscan-update" "$R/usr/share/imvscan" "$R/usr/libexec/imvscan" "$R/usr/share/doc/imvscan" "$ETC" "$VAR" "$R/run/imvscan"; do [ -e "$p" ] && echo "$p"; done)
 check "system clean after explicit purge${left:+: $left}" [ -z "$left" ]
 
 # ---------------------------------------------------------------------------------------------

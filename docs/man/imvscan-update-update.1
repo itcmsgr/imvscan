@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-update-update 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-update\-update \- Get new files and put them into use
+.SH SYNOPSIS
+\fBimvscan\-update update\fR [\fB\-\-accept\-fewer\fR] [\fB\-\-root\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPROVIDER\fR] 
+.SH DESCRIPTION
+Get new files and put them into use
+.SH OPTIONS
+.TP
+\fB\-\-accept\-fewer\fR
+Take the new files once although more than half of the rules are gone
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Use DIR instead of the system directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIPROVIDER\fR]
+Provider id; without it, every provider that is set up

@@ -17,6 +17,9 @@ does not change, move or delete a scanned file.
 
 ## Principles
 
+- **Standalone.** iMVScan is a malware scanning engine of its own, with optional support for signatures of third parties. It does
+  not need ClamAV, FreshClam or another security program, and it does not start them or change their settings. It is written in Rust and uses
+  open-source libraries, for example YARA-X for YARA rules; [the notices](../THIRD_PARTY_NOTICES.md) list them.
 - **No network and no other programs during a scan.** Scanning works offline.
 - **Coverage is separate from the verdict.** The report says what was found and, separately, what was not examined. An
   incomplete scan is never shown as clean.
@@ -31,4 +34,4 @@ Archives are not unpacked. There is no real-time protection and no cleaning of i
 
 - [Exit codes](reference/exit-codes.md), [commands](reference/cli.md), [configuration](reference/config.md)
 - [Compatibility matrix](compat/COMPATIBILITY_MATRIX.md)
-- [Signature providers](feeds/PROVIDERS.md)
+- [Signature providers](feeds/PROVIDERS.md) and [bring your own license](feeds/byol/README.md)

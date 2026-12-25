@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:baseline-list:2",
+  "title": "imvscan baseline list output",
+  "description": "JSON written to stdout by `imvscan baseline list`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "baselines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/baseline_view"
+      }
+    }
+  },
+  "required": [
+    "baselines"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "baseline_view": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "seal": {
+          "type": "string"
+        },
+        "file": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "path_hex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseline": {
+          "type": "object",
+          "properties": {
+            "directory": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "path_hex": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "engine_version": {
+              "type": "string"
+            },
+            "generation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scan_id": {
+              "type": "string"
+            },
+            "result": {
+              "type": "string"
+            },
+            "entries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "directories": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "links": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "other": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "incomplete_entries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files_detected": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files_suspicious": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "directory",
+            "created_at",
+            "engine_version",
+            "generation",
+            "scan_id",
+            "result",
+            "entries",
+            "files",
+            "directories",
+            "links",
+            "other",
+            "incomplete_entries",
+            "files_detected",
+            "files_suspicious"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "seal",
+        "file",
+        "size_bytes",
+        "problem"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

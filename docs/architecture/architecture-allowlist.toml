@@ -48,7 +48,7 @@ justification = "Each worker opens its own read-only connection via state::Db::o
 [[allow]]
 rule = "FSW-001"
 path = "src/platform/mod.rs"
-justification = "write_atomic: temp file (create_new, 0640) + fsync + rename + directory fsync; lock_exclusive: opens/creates a 0640 lock file (metrics/.lock, O_NOFOLLOW) for a short flock, never writes to it; ensure_dir: application directories created component by component (mkdirat relative to a checked descriptor, never through a symlink); set_tree_mode: fchmod on descriptors opened without following, only below a managed directory and only on entries the process user owns (PERM-001); AppDir::set_mode_if_created: fchmod only of a directory this call created"
+justification = "write_atomic: temp file (create_new, 0640) + fsync + rename + directory fsync; lock_exclusive: opens/creates a 0640 lock file (metrics/.lock, locks/known-keys.lock, O_NOFOLLOW) for a short flock, never writes to it; try_lock_exclusive: opens/creates a 0640 lock file (locks/reader.lock, O_NOFOLLOW) without waiting, its holder (governor::admission) writes who it is into the locked file and empties it on release; ensure_dir: application directories created component by component (mkdirat relative to a checked descriptor, never through a symlink); set_tree_mode: fchmod on descriptors opened without following, only below a managed directory and only on entries the process user owns (PERM-001); AppDir::set_mode_if_created: fchmod only of a directory this call created"
 [[allow]]
 rule = "FSW-001"
 path = "src/scanjob.rs"
@@ -60,8 +60,13 @@ justification = "Metrics snapshot (imvscan.prom, snapshot.json) via write_atomic
 [[allow]]
 rule = "FSW-001"
 path = "src/main.rs"
-match = "write_atomic"
-justification = "write_report_file, the one writer of a file that the operator names, via write_atomic: `scan --output FILE` and `report html --output FILE`"
+match = "write_operator_file"
+justification = "write_report_file, the one writer of a file that the operator names, via platform::write_operator_file (write_atomic with the mode of an existing file; refuses links and devices): `scan --output FILE` and `report html --output FILE`"
+[[allow]]
+rule = "FSW-001"
+path = "src/selftest.rs"
+match = "fs::create_dir_all\\(d\\)|platform::write_atomic\\(&p, data\\)"
+justification = "imvscan selftest: writes its harmless test files (create_dir_all, platform::write_atomic) only below its own private temporary directory, which is removed at the end; never in a directory of the installation or of the operator"
 [[allow]]
 rule = "FSW-001"
 path = "src/state/mod.rs"
@@ -72,8 +77,42 @@ path = "src/state/migrate.rs"
 justification = "Schema migration (ADR-059 rev.): <db>.lock (0600, O_NOFOLLOW, flock only, never written); backup <db>.v<N>-<UTC>Z.bak created exclusively (0600, O_NOFOLLOW) and filled by SQLite VACUUM INTO, fsynced, removed if it does not verify; status file <db>.migration.json via platform::write_atomic; retention removes only migration backups of this database (name pattern) in the state directory. REVIEW: new writer (owner)"
 [[allow]]
 rule = "FSW-001"
+path = "src/state/baseline.rs"
+justification = "Local integrity baselines, only in Paths.baselines (0700): .lock (flock only); a new baseline is built under the hidden name .NAME.new (create_new, 0600), fsynced and renamed to its final name, never over an existing one; `baseline delete NAME` removes the file of that baseline; leftovers of a killed creation are removed under the lock. REVIEW: new writer (owner)"
+[[allow]]
+rule = "FSW-001"
 path = "src/generation/mod.rs"
 justification = "Signature authority: staging, immutable generations, `current` symlink swap, signatures.lock; all under the flock"
+[[allow]]
+rule = "FSW-001"
+path = "src/ruleset/mod.rs"
+match = "DirBuilder::new\\(\\)\\.mode\\(0o750\\)|OpenOptions::new\\(\\)\\.write\\(true\\)\\.create_new\\(true\\)|fs::rename\\(&staging, &target\\)|fs::remove_dir_all\\((&target|&staging|e\\.path\\(\\))\\)"
+justification = "Installation of a downloaded rule set after its checks: private staging directory below Paths.rule_sets, every file created exclusively (0640) and synced, then one rename; removes only staging directories (one run at a time), a damaged directory of the same version and older versions there"
+[[allow]]
+rule = "FSW-001"
+path = "src/ruleset/known.rs"
+match = "write_atomic\\(&f, &text\\)"
+justification = "Known revocations and statements of the release key, Paths.rule_sets/known-keys.json (0640): one file, only added to, written with write_atomic under a short flock of locks/known-keys.lock; no other lock is taken while it is held. REVIEW: new writer (owner)"
+[[allow]]
+rule = "FSW-001"
+path = "src/feeds/download.rs"
+justification = "Private directory feeds/PROVIDER/incoming of one download (0700, files 0600, created exclusively) under the flock of the provider directory, and validators.json via write_atomic"
+[[allow]]
+rule = "FSW-001"
+path = "imvscan-update/src/key.rs"
+justification = "The key file of a provider in secrets.d: new file 0600, created exclusively, renamed over the old one; removal on request of the administrator"
+[[allow]]
+rule = "FSW-001"
+path = "imvscan-update/src/rules.rs"
+justification = "The downloaded archive of the free rule set: new file 0600 below rule-sets/, its name removed before the download, so that nothing is left behind"
+[[allow]]
+rule = "FSW-001"
+path = "imvscan-update/src/settings.rs"
+justification = "The settings file of a provider in feeds.d on request of the administrator: new file, read back before, renamed over the old one"
+[[allow]]
+rule = "FSW-001"
+path = "src/generation/retention.rs"
+justification = "Retention: moves old generations out of generations/ into staging/ and removes them, under the flock of the signature authority; a generation that a scan reads is locked and stays"
 [[allow]]
 rule = "FSW-001"
 path = "src/feeds/mod.rs"
@@ -82,13 +121,18 @@ justification = "Local feed import: unique staging dir + rename into an immutabl
 # --- Environment, global state, panic boundaries ---------------------------------------------
 [[allow]]
 rule = "ENV-001"
+path = "src/main.rs"
+match = "std::env::args_os\\(\\)"
+justification = "The command line, no variable of the environment: the program and --root as they were typed, to name commands the same way, and the command whose short help is shown"
+[[allow]]
+rule = "ENV-001"
 path = "src/platform/paths.rs"
 justification = "PathResolver: IMVSCAN_ROOT, HOME, XDG_* and the working directory for a relative --root"
 [[allow]]
 rule = "ENV-001"
 path = "src/platform/failure.rs"
-match = "IMVSCAN_FAULT"
-justification = "Test-only fault injection; #[cfg(debug_assertions)], compiled out of release builds"
+match = "IMVSCAN_FAULT|IMVSCAN_TEST_RELEASE_KEY"
+justification = "Test-only fault injection and release key; #[cfg(debug_assertions)], compiled out of release builds"
 [[allow]]
 rule = "GLOB-001"
 path = "src/platform/failure.rs"
@@ -110,5 +154,10 @@ justification = "wasmtime panics when executable memory is refused (JIT under MD
 [[allow]]
 rule = "GLOB-001"
 path = "src/output.rs"
-match = "OnceLock|STDOUT_LOSS"
-justification = "CLI output sink: first stdout delivery failure (closed pipe or write error), set once, read by main() to map the exit code; binary-only, never library state"
+match = "OnceLock|STDOUT_LOSS|NAMED|SHOWN|TEXT|USED"
+justification = "CLI output sink: first stdout delivery failure (closed pipe or write error), set once, read by main() to map the exit code; whether the product line was printed, set once; whether text or anything else went to stdout, set once, for the last line that says how the program was started; and whether a progress line is on the terminal, so that only a shown one is erased. Binary-only, never library state"
+[[allow]]
+rule = "GLOB-001"
+path = "imvscan-update/src/output.rs"
+match = "NAMED"
+justification = "The same for imvscan-update: whether the product line was printed, set once; binary-only"

@@ -77,6 +77,34 @@ pub fn fault_point(name: &str) {
 #[inline(always)]
 pub fn fault_point(_: &str) {}
 
+/// Test-only: free and total bytes of every file system, from `IMVSCAN_FAULT=space:FREE:TOTAL`, so that a
+/// full disk can be tested without one. Debug builds only; always None in release.
+#[cfg(debug_assertions)]
+pub fn fault_space() -> Option<(u64, u64)> {
+    let v = std::env::var("IMVSCAN_FAULT").ok()?;
+    let (free, total) = v.strip_prefix("space:")?.split_once(':')?;
+    Some((free.parse().ok()?, total.parse().ok()?))
+}
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub fn fault_space() -> Option<(u64, u64)> {
+    None
+}
+
+/// Another release key for tests of the whole program: `IMVSCAN_TEST_RELEASE_KEY` names a directory with
+/// `fingerprint` and `release-key.asc`. Debug builds only: a release build trusts its own key alone.
+#[cfg(debug_assertions)]
+pub fn test_release_key() -> Option<(String, String)> {
+    let dir = std::path::PathBuf::from(std::env::var_os("IMVSCAN_TEST_RELEASE_KEY")?);
+    let read = |name: &str| super::read_regular_text(&dir.join(name), true, 64 << 10).ok();
+    Some((read("fingerprint")?.trim().to_string(), read("release-key.asc")?))
+}
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub fn test_release_key() -> Option<(String, String)> {
+    None
+}
+
 /// Test-only fault injection without a panic: `true` when `IMVSCAN_FAULT` is `error:<name>`,
 /// so the caller takes its ordinary error path. Debug builds only; always `false` in release.
 #[cfg(debug_assertions)]

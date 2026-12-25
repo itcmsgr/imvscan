@@ -55,7 +55,7 @@ use crate::state::Db;
 pub const METRICS_SCHEMA_VERSION: u32 = 2;
 
 /// Bounded label values (format check and tests).
-pub const RESULT_VALUES: &[&str] = &["clean", "detected", "incomplete"];
+pub const RESULT_VALUES: &[&str] = &["clean", "detected", "suspicious", "test_file", "incomplete"];
 pub const OUTCOME_VALUES: &[&str] = &["completed", "interrupted", "failed"];
 /// Incomplete reasons (label `reason`): the fixed set of the scan report.
 pub const REASON_VALUES: &[&str] = crate::model::INCOMPLETE_REASONS;
@@ -92,8 +92,8 @@ const fn d(
 
 use Kind::{Counter, Gauge};
 
-/// Published families (implemented capabilities only). The candidate catalog for
-/// future capabilities is HLD-AMD-002 §15.2.
+/// Published families (implemented capabilities only): a family that
+/// is only planned is not listed.
 pub const REGISTRY: &[Def] = &[
     d(
         "imvscan_scans_completed_total",
@@ -101,7 +101,7 @@ pub const REGISTRY: &[Def] = &[
         "",
         &["result"],
         "counters",
-        "Scan jobs that completed, by security result (clean, detected, incomplete). A detection is a finding, not a failure.",
+        "Scan jobs that completed, by security result (clean: no malware rule matched, nothing suspicious, no file incomplete; detected; suspicious: no malware rule matched, strong finding of the PHP analysis; test_file: only the EICAR test file was found; incomplete). A finding is not a failure.",
     ),
     d(
         "imvscan_scan_jobs_total",
@@ -117,7 +117,15 @@ pub const REGISTRY: &[Def] = &[
         "",
         &[],
         "counters",
-        "Scan jobs whose process ended without any record (killed, power loss), recovered as interrupted; same value as imvscan_scan_jobs_total with outcome interrupted.",
+        "Scan jobs that ended before every file was reached: stopped by a signal such as Ctrl-C, ended by the time limit, killed or lost with the power; same value as imvscan_scan_jobs_total with outcome interrupted.",
+    ),
+    d(
+        "imvscan_interrupted_detections_total",
+        Counter,
+        "",
+        &[],
+        "counters",
+        "Files with findings that were saved by scans which then ended without a report (killed, power loss, failed). Not part of imvscan_files_detected_total.",
     ),
     d("imvscan_files_scanned_total", Counter, "", &[], "counters", "Files evaluated by completed scans (fresh or from cache)."),
     d("imvscan_files_cache_hit_total", Counter, "", &[], "counters", "Files whose cached result was reused without reading them."),
@@ -147,6 +155,30 @@ pub const REGISTRY: &[Def] = &[
         "Containers whose members were not unpacked in completed scans (outer bytes scanned; not incomplete).",
     ),
     d("imvscan_files_detected_total", Counter, "", &[], "counters", "Files with at least one detection in completed scans."),
+    d(
+        "imvscan_test_files_total",
+        Counter,
+        "",
+        &[],
+        "counters",
+        "EICAR test files found by completed scans. Harmless; never part of the detected files, the findings or a provider.",
+    ),
+    d(
+        "imvscan_files_suspicious_total",
+        Counter,
+        "",
+        &[],
+        "counters",
+        "Files with a strong finding of the PHP analysis and no rule match in completed scans; never part of the detected files. Scans without the analysis add nothing.",
+    ),
+    d(
+        "imvscan_files_other_findings_total",
+        Counter,
+        "",
+        &[],
+        "counters",
+        "Files with findings that are not malware (rules for possibly unwanted programs, vulnerable versions or spam) in completed scans. A file can also be a detected or suspicious one.",
+    ),
     d("imvscan_findings_total", Counter, "", &[], "counters", "Rule matches reported by completed scans."),
     d("imvscan_read_bytes_total", Counter, "bytes", &[], "counters", "Bytes read from disk by completed scans."),
     d(
@@ -155,7 +187,7 @@ pub const REGISTRY: &[Def] = &[
         "seconds",
         &[],
         "scans",
-        "Completion time of the most recent completed scan (Unix time).",
+        "Completion time of the most recent completed scan (Unix time). Absent when it is not known.",
     ),
     d(
         "imvscan_last_successful_scan_timestamp_seconds",
@@ -163,7 +195,7 @@ pub const REGISTRY: &[Def] = &[
         "seconds",
         &[],
         "scans",
-        "Completion time of the most recent completed scan with complete file coverage: clean or detected, no file incomplete (Unix time).",
+        "Completion time of the most recent completed scan with complete file coverage: no file incomplete, whatever was found (Unix time).",
     ),
     d(
         "imvscan_last_scan_complete",
@@ -171,7 +203,7 @@ pub const REGISTRY: &[Def] = &[
         "",
         &[],
         "scans",
-        "1 if the most recent finished scan job completed with complete coverage (clean or detected, no file incomplete), 0 otherwise (incomplete files, interrupted or failed).",
+        "1 if the most recent finished scan job completed with complete coverage (no file incomplete, whatever was found), 0 otherwise (incomplete files, interrupted or failed).",
     ),
     d(
         "imvscan_last_scan_job_failed",
@@ -181,7 +213,14 @@ pub const REGISTRY: &[Def] = &[
         "scans",
         "1 if the most recent finished scan job failed (configuration or internal error after it began), 0 otherwise.",
     ),
-    d("imvscan_last_scan_duration_seconds", Gauge, "seconds", &[], "scans", "Wall time of the most recent completed scan."),
+    d(
+        "imvscan_last_scan_duration_seconds",
+        Gauge,
+        "seconds",
+        &[],
+        "scans",
+        "Wall time of the most recent completed scan. Absent when it is not known.",
+    ),
     d("imvscan_last_scan_peak_memory_bytes", Gauge, "bytes", &[], "scans", "Peak RSS of the most recent completed scan."),
     d("imvscan_last_scan_files_discovered", Gauge, "", &[], "scans", "Files discovered by the most recent completed scan."),
     d("imvscan_last_scan_files_cache_hit", Gauge, "", &[], "scans", "Cached results reused by the most recent completed scan."),
@@ -218,7 +257,38 @@ pub const REGISTRY: &[Def] = &[
         "scans",
         "1 if the most recent completed scan has a previous comparable scan (same roots and scan policy) to compare incomplete reasons with, 0 otherwise (NO_BASELINE: first scan of these roots, or the scan policy changed).",
     ),
-    d("imvscan_last_scan_files_detected", Gauge, "", &[], "scans", "Files with detections in the most recent completed scan."),
+    d(
+        "imvscan_last_scan_files_detected",
+        Gauge,
+        "",
+        &[],
+        "scans",
+        "Files with detections in the most recent completed scan, or in a scan that ended early if that found more and no later scan has covered its start paths.",
+    ),
+    d(
+        "imvscan_last_scan_test_files",
+        Gauge,
+        "",
+        &[],
+        "scans",
+        "EICAR test files in the most recent completed scan (harmless, not detected files). Absent for a record of an older version.",
+    ),
+    d(
+        "imvscan_last_scan_files_suspicious",
+        Gauge,
+        "",
+        &[],
+        "scans",
+        "Files with a strong finding of the PHP analysis and no rule match in the most recent completed scan, or in a scan that ended early if that found more and no later scan has covered its start paths. Absent when the number is not known (analysis off, or a record of an older version).",
+    ),
+    d(
+        "imvscan_last_scan_files_other_findings",
+        Gauge,
+        "",
+        &[],
+        "scans",
+        "Files with findings that are not malware in the most recent completed scan. Absent when the number is not known (a record of an older version).",
+    ),
     d("imvscan_last_scan_read_bytes", Gauge, "bytes", &[], "scans", "Bytes read by the most recent completed scan."),
     d(
         "imvscan_signatures_active",
@@ -243,7 +313,7 @@ pub const REGISTRY: &[Def] = &[
         "seconds",
         &[],
         "generation manifest",
-        "Creation time of the active generation (Unix time).",
+        "Creation time of the active generation (Unix time). Absent when it is not known.",
     ),
     d(
         "imvscan_signatures_generation_load_memory_bytes",
@@ -293,7 +363,7 @@ pub const REGISTRY: &[Def] = &[
         "seconds",
         &[],
         "snapshot",
-        "Time this snapshot was published (detect stale exports).",
+        "Time this snapshot was published (detect stale exports). Absent when it is not known.",
     ),
 ];
 
@@ -357,6 +427,15 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// A point in time or a duration that is not known has no sample: 0 would be read as 1970, or as "took no time".
+    fn put_known(&mut self, name: &str, value: Option<f64>) {
+        if let Some(v) = value {
+            self.put(name, &[], v);
+        }
+    }
+}
+
 /// Build the snapshot from canonical records. `db` = None when state is disabled
 /// (only generation metrics are published then).
 pub fn build(paths: &Paths, db: Option<&Db>, now: &str) -> Snapshot {
@@ -375,7 +454,7 @@ pub fn build(paths: &Paths, db: Option<&Db>, now: &str) -> Snapshot {
         b.put("imvscan_state_migration_failed", &[], if mig == "MIGRATION_FAILED" { 1.0 } else { 0.0 });
     }
     build_generation(&mut b, paths);
-    b.put("imvscan_metrics_snapshot_timestamp_seconds", &[], parse_rfc3339(now).unwrap_or(0) as f64);
+    b.put_known("imvscan_metrics_snapshot_timestamp_seconds", parse_rfc3339(now).map(|t| t as f64));
     let families = REGISTRY.iter().filter_map(|d| b.fams.remove(d.name).map(|samples| Family { def: d.clone(), samples })).collect();
     Snapshot { schema_version: METRICS_SCHEMA_VERSION, generated_at: now.to_string(), state_sequence: seq, state_epoch: epoch, families }
 }
@@ -385,12 +464,17 @@ fn build_db(b: &mut Builder, db: &Db) -> (i64, (i64, i64)) {
     {
         if let Ok(c) = db.counters() {
             let g = |k: &str| *c.get(k).unwrap_or(&0) as f64;
-            for (label, key) in
-                [("clean", "scans_clean_total"), ("detected", "scans_detected_total"), ("incomplete", "scans_incomplete_total")]
-            {
+            for (label, key) in [
+                ("clean", "scans_clean_total"),
+                ("detected", "scans_detected_total"),
+                ("test_file", "scans_test_file_total"),
+                ("suspicious", "scans_suspicious_total"),
+                ("incomplete", "scans_incomplete_total"),
+            ] {
                 b.put("imvscan_scans_completed_total", &[("result", label)], g(key));
             }
             b.put("imvscan_scans_interrupted_total", &[], g("scans_interrupted_total"));
+            b.put("imvscan_interrupted_detections_total", &[], g(crate::state::stream::SAVED_COUNTER));
             b.put("imvscan_files_scanned_total", &[], g("files_scanned_total"));
             b.put("imvscan_files_cache_hit_total", &[], g("files_cache_hit_total"));
             b.put("imvscan_files_hash_reevaluated_total", &[], g("files_hash_reevaluated_total"));
@@ -404,6 +488,9 @@ fn build_db(b: &mut Builder, db: &Db) -> (i64, (i64, i64)) {
             }
             b.put("imvscan_files_not_unpacked_total", &[], g("files_not_unpacked_total"));
             b.put("imvscan_files_detected_total", &[], g("files_detected_total"));
+            b.put("imvscan_test_files_total", &[], g("files_test_total"));
+            b.put("imvscan_files_suspicious_total", &[], g("files_suspicious_total"));
+            b.put("imvscan_files_other_findings_total", &[], g("files_other_findings_total"));
             b.put("imvscan_findings_total", &[], g("findings_total"));
             b.put("imvscan_read_bytes_total", &[], g("bytes_read_total"));
             for (label, key) in [("completed", "scans_total"), ("interrupted", "scans_interrupted_total"), ("failed", "scans_failed_total")]
@@ -418,17 +505,35 @@ fn build_db(b: &mut Builder, db: &Db) -> (i64, (i64, i64)) {
             b.put("imvscan_last_scan_complete", &[], if ok { 1.0 } else { 0.0 });
             b.put("imvscan_last_scan_job_failed", &[], if last.status == "failed" { 1.0 } else { 0.0 });
         }
-        if let Ok(Some(s)) = db.last_scan(true) {
-            let ts = s.completed_at.as_deref().and_then(parse_rfc3339).unwrap_or(0) as f64;
-            b.put("imvscan_last_scan_timestamp_seconds", &[], ts);
-            b.put("imvscan_last_scan_duration_seconds", &[], s.wall_ms.unwrap_or(0) as f64 / 1000.0);
+        // What a scan that ended early found counts until a later scan has looked at the same paths again.
+        let early = db.uncovered_findings().unwrap_or_default();
+        let most = |f: fn(&crate::state::early::Uncovered) -> i64| early.iter().map(f).max().unwrap_or(0);
+        let (detected, suspicious) = (most(|u| u.detected), most(|u| u.suspicious));
+        let done = db.last_scan(true).ok().flatten();
+        if done.is_some() || detected > 0 {
+            let n = done.as_ref().and_then(|s| s.files_detected).unwrap_or(0);
+            b.put("imvscan_last_scan_files_detected", &[], n.max(detected) as f64);
+        }
+        match done.as_ref().and_then(|s| s.files_suspicious) {
+            Some(n) => b.put("imvscan_last_scan_files_suspicious", &[], n.max(suspicious) as f64),
+            None if suspicious > 0 => b.put("imvscan_last_scan_files_suspicious", &[], suspicious as f64),
+            None => {}
+        }
+        if let Some(s) = done {
+            b.put_known("imvscan_last_scan_timestamp_seconds", s.completed_at.as_deref().and_then(parse_rfc3339).map(|t| t as f64));
+            b.put_known("imvscan_last_scan_duration_seconds", s.wall_ms.map(|ms| ms as f64 / 1000.0));
             if let Some(p) = s.peak_rss_bytes {
                 b.put("imvscan_last_scan_peak_memory_bytes", &[], p as f64);
             }
             b.put("imvscan_last_scan_files_discovered", &[], s.files_discovered.unwrap_or(0) as f64);
             b.put("imvscan_last_scan_files_cache_hit", &[], s.files_cache_hit.unwrap_or(0) as f64);
             b.put("imvscan_last_scan_files_incomplete", &[], s.files_incomplete.unwrap_or(0) as f64);
-            b.put("imvscan_last_scan_files_detected", &[], s.files_detected.unwrap_or(0) as f64);
+            if let Some(n) = s.files_test {
+                b.put("imvscan_last_scan_test_files", &[], n as f64);
+            }
+            if let Some(n) = s.files_other_findings {
+                b.put("imvscan_last_scan_files_other_findings", &[], n as f64);
+            }
             // Per-reason figures only for records that carry them (schema v4).
             if let Some(cur) = &s.incomplete_by_reason {
                 let prev = db.previous_comparable_scan(&s).ok().flatten().and_then(|p| p.incomplete_by_reason);
@@ -468,15 +573,18 @@ fn build_generation(b: &mut Builder, paths: &Paths) {
     if let Ok(Some(id)) = crate::generation::current(paths)
         && let Ok(m) = crate::generation::read_manifest(paths, &id)
     {
+        let now = crate::generation::eligibility::check(paths, &m);
         if let Some(bp) = m.coverage.get("by_provider").and_then(|v| v.as_object()) {
             for (prov, g) in bp {
                 let v = |k: &str| g.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as f64;
-                b.put("imvscan_signatures_active", &[("provider", prov)], v("rules_active"));
+                // Rules that a scan does not use are not active.
+                let used = now.allows(prov) && m.sources.iter().any(|s| s.provider == *prov);
+                b.put("imvscan_signatures_active", &[("provider", prov)], if used { v("rules_active") } else { 0.0 });
                 b.put("imvscan_signatures_unsupported", &[("provider", prov)], v("rules_unsupported"));
                 b.put("imvscan_signatures_suppressed", &[("provider", prov)], v("rules_suppressed"));
             }
         }
-        b.put("imvscan_signatures_generation_timestamp_seconds", &[], parse_rfc3339(&m.created_at).unwrap_or(0) as f64);
+        b.put_known("imvscan_signatures_generation_timestamp_seconds", parse_rfc3339(&m.created_at).map(|t| t as f64));
         b.put("imvscan_signatures_generation_load_memory_bytes", &[], m.load_peak_rss_bytes as f64);
     }
 }

@@ -159,6 +159,8 @@ stage_tests() { # ip artifacts
     vm_put "$1" "$2" /var/tmp/imvscan-lab-in
     vm_put "$1" "$tests" /var/tmp/imvscan-lab-in
     vm_put "$1" "$pkgdir/rpm-build.sh" /var/tmp/imvscan-lab-in
+    # lifecycle.sh runs the steps that this document describes.
+    vm_put "$1" "$(dirname "$pkgdir")/docs/operations/DATABASE_MIGRATION.md" /var/tmp/imvscan-lab-in
 }
 
 run() { # env artifacts
@@ -174,7 +176,7 @@ run() { # env artifacts
     stage_tests "$ip" "$art"
     a=/var/tmp/imvscan-lab-in/$(basename "$art")
     r1=0; T=3600 vm "$ip" "sudo sh /var/tmp/imvscan-lab-in/tests/lab/inside.sh pre-reboot $a" > "$out/pre-reboot.log" 2>&1 || r1=$?
-    T=120 vm "$ip" "sudo cat /var/tmp/imvscan-lab/lifecycle.log /var/tmp/imvscan-lab/diskfull.log" > "$out/suites.log" 2>&1 || true
+    T=120 vm "$ip" "sudo cat /var/tmp/imvscan-lab/lifecycle.log /var/tmp/imvscan-lab/diskfull.log /var/tmp/imvscan-lab/isolated-scan.log" > "$out/suites.log" 2>&1 || true
     T=30 vm "$ip" "sudo systemctl reboot" > /dev/null 2>&1 || true
     sleep 20
     ip=$(vm_ip "$name") || { echo "TIMEOUT $name: no SSH after reboot" | tee -a "$out/verdict"; destroy "$name"; return 4; }

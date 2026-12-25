@@ -27,9 +27,13 @@ use serde_json::Value;
 
 use super::compare::Comparison;
 use super::escape::html;
-use super::operator::{Facts, Head, detected, groups_of_report, overview, owner_text, rule_metadata_text, view_text};
+use super::operator::{
+    Facts, Head, detected, groups_of_report, made_by_text, overview, owner_text, rule_metadata_text, suspicion_text, suspicious, view_text,
+};
+use super::other::{ABOUT, HEADING, class_label, entries, status};
+use crate::generation::eligibility::provider_name;
 
-/// Detected files shown on the page.
+/// Detected files shown on the page, and suspicious files.
 pub const FILES_HTML_MAX: usize = 1000;
 /// Rules shown per file, and files per category of the comparison.
 const LIST_HTML_MAX: usize = 100;
@@ -40,12 +44,12 @@ const STYLE: &str = "body{font:15px/1.5 sans-serif;max-width:70em;margin:2em aut
     th{width:11em;font-weight:600}h3,td,li{overflow-wrap:anywhere}ul{margin:0;padding-left:1.2em}code{font-family:monospace}";
 
 /// A table row with an escaped value.
-fn row(s: &mut String, label: &str, value: impl Display) {
+pub(super) fn row(s: &mut String, label: &str, value: impl Display) {
     let _ = writeln!(s, "<tr><th>{label}</th><td>{}</td></tr>", html(&value.to_string()));
 }
 
 /// A table row with a list of escaped values.
-fn rows(s: &mut String, label: &str, values: &[String], none: &str) {
+pub(super) fn rows(s: &mut String, label: &str, values: &[String], none: &str) {
     if values.is_empty() {
         return row(s, label, none);
     }
@@ -53,24 +57,14 @@ fn rows(s: &mut String, label: &str, values: &[String], none: &str) {
     let _ = writeln!(s, "<tr><th>{label}</th><td><ul>{items}</ul></td></tr>");
 }
 
-fn file_section(s: &mut String, f: &Value) {
-    let text = |k: &str, none: &str| f[k].as_str().unwrap_or(none).to_string();
-    let _ = writeln!(s, "<h3><code>{}</code></h3>\n<table>", html(&text("path", "")));
-    if f["path_lossy"] == true {
-        row(s, "Path", "not valid UTF-8; the replacement characters mark bytes that cannot be shown");
-    }
-    row(s, "Size", f["size"].as_u64().map_or("not recorded".to_string(), |n| format!("{n} bytes")));
-    row(s, "Owner", owner_text(f));
-    row(s, "Modified", text("modified_at", "not recorded"));
-    row(s, "SHA-256", text("sha256", "not computed"));
-    if f["coverage"] == "PARTIAL" {
-        row(s, "Note", "This file was not fully checked; other rules may match too");
-    }
-    let rules = f["findings"].as_array().map(Vec::as_slice).unwrap_or_default();
+/// Matched rules as list items, bounded. With their class if they are not for malware.
+fn rule_items(rules: &Value, other: bool) -> Vec<String> {
+    let rules = rules.as_array().map(Vec::as_slice).unwrap_or_default();
     let mut v: Vec<String> = Vec::new();
     for x in rules.iter().take(LIST_HTML_MAX) {
         let t = |k: &str| x[k].as_str().unwrap_or("unknown");
-        let mut l = format!("{} (provider {}, {} rule){}", t("rule_id"), t("provider"), t("engine"), view_text(x));
+        let class = if other { format!("{}: ", class_label(x)) } else { String::new() };
+        let mut l = format!("{class}{} (provider {}, {} rule){}", t("rule_id"), t("provider"), t("engine"), view_text(x));
         if let Some(a) = x["author"].as_str() {
             let _ = write!(l, ", rule author: {a}");
         }
@@ -81,9 +75,43 @@ fn file_section(s: &mut String, f: &Value) {
         v.push(l);
     }
     if rules.len() > LIST_HTML_MAX {
-        v.push(format!("{} more not shown", rules.len() - LIST_HTML_MAX));
+        let rest = &rules[LIST_HTML_MAX..];
+        v.push(format!("{} more not shown ({})", rest.len(), made_by_text(rest)));
     }
-    rows(s, "Matched rules", &v, "none");
+    v
+}
+
+/// `other`: the file is listed for its other findings.
+fn file_section(s: &mut String, f: &Value, other: bool) {
+    let text = |k: &str, none: &str| f[k].as_str().unwrap_or(none).to_string();
+    let _ = writeln!(s, "<h3><code>{}</code></h3>\n<table>", html(&text("path", "")));
+    if f["path_lossy"] == true {
+        row(s, "Path", "not valid UTF-8; the replacement characters mark bytes that cannot be shown");
+    }
+    if other {
+        row(s, "Status", status(f));
+    }
+    row(s, "Size", f["size"].as_u64().map_or("not recorded".to_string(), |n| format!("{n} bytes")));
+    row(s, "Owner", owner_text(f));
+    row(s, "Modified", text("modified_at", "not recorded"));
+    row(s, "SHA-256", text("sha256", "not computed"));
+    if f["coverage"] == "PARTIAL" {
+        row(s, "Note", "This file was not fully checked; there may be more");
+    }
+    if other {
+        rows(s, "Matched rules", &rule_items(&f["other_findings"], true), "none");
+        s.push_str("</table>\n");
+        return;
+    }
+    rows(s, "Matched rules", &rule_items(&f["findings"], false), "none");
+    let strong = f["suspicious"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !strong.is_empty() {
+        let mut v: Vec<String> = strong.iter().take(LIST_HTML_MAX).map(suspicion_text).collect();
+        if strong.len() > LIST_HTML_MAX {
+            v.push(format!("{} more not shown", strong.len() - LIST_HTML_MAX));
+        }
+        rows(s, "Suspicious code", &v, "none");
+    }
     s.push_str("</table>\n");
 }
 
@@ -114,6 +142,13 @@ fn duplicate_section(s: &mut String, d: &Value) {
     for g in groups.iter().take(LIST_HTML_MAX) {
         let space = g["recoverable_bytes"].as_u64().map_or("physical sharing unknown".to_string(), |n| format!("{n} bytes recoverable"));
         let mut l = vec![format!("{} bytes each, {space}, SHA-256 {}", bytes(&g["size"]), g["sha256"].as_str().unwrap_or("unknown"))];
+        if n(&g["copies_detected"]) + n(&g["copies_suspicious"]) > 0 {
+            l.push(format!("Review: {} of these copies detected, {} suspicious", n(&g["copies_detected"]), n(&g["copies_suspicious"])));
+        }
+        if n(&g["sites_total"]) > 1 {
+            let sites: Vec<String> = list(&g["sites"]).iter().map(|x| format!("{}: {}", n(&x["copies"]), name(x))).collect();
+            l.push(format!("In {} sites (copies: site): {}", n(&g["sites_total"]), sites.join(", ")));
+        }
         for c in list(&g["copies"]) {
             l.extend(
                 list(&c["paths"])
@@ -142,20 +177,28 @@ fn duplicate_section(s: &mut String, d: &Value) {
     s.push_str("</table>\n");
 }
 
-/// The page for report `v` and its comparison with the previous scan.
-pub fn page(v: &Value, compared: &Comparison) -> String {
+/// The page for report `v` and its comparison with the previous scan. `alerts`: what other scans found, that this one does not show.
+pub fn page(v: &Value, compared: &Comparison, alerts: &[Vec<String>]) -> String {
     let (h, o) = (Head::from_report(v), overview(&Facts::from_report(v)));
     let id = html(v["scan_id"].as_str().unwrap_or("unknown"));
+    let product = html(&format!("{} ({})", super::product_line(), super::build_identity().short()));
     let mut s = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>iMVScan report {id}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n\
-         <h1>iMVScan report {id}</h1>\n<h2>Summary</h2>\n<table>\n"
+         <p>{product}</p>\n<h1>iMVScan report {id}</h1>\n<h2>Summary</h2>\n<table>\n"
     );
-    row(&mut s, "Result", format!("{}  [{}, exit {}]", o.headline, h.result, h.exit_code));
+    for a in alerts {
+        rows(&mut s, "ALERT", a, "");
+    }
+    row(&mut s, "Result", format!("{}  [{}, exit {}]", o.headline, super::result_word(h.result), h.exit_code));
+    for (label, value) in h.numbers() {
+        row(&mut s, label, value);
+    }
     row(&mut s, "Scanned", h.roots.join(", "));
-    row(&mut s, "Files checked", h.files_scanned);
+    row(&mut s, "Files", h.files_text());
     row(&mut s, "Time", format!("{} to {}", h.started_at, h.completed_at));
+    rows(&mut s, "Statements", &o.statements.iter().map(|x| x.text.clone()).collect::<Vec<_>>(), "not recorded");
     rows(&mut s, "Needs attention", &o.attention.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), "nothing");
     rows(&mut s, "Not checked", &o.not_checked.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), "nothing was left out");
     if let Some(d) = &o.duplicates {
@@ -169,8 +212,14 @@ pub fn page(v: &Value, compared: &Comparison) -> String {
     for r in compared.remarks() {
         row(&mut s, "Note", r);
     }
+    if let Some(t) = compared.test_files_line() {
+        row(&mut s, "Test files", t);
+    }
     if let Some(c) = &compared.changes {
-        for (label, f) in [("New", &c.new), ("Still present", &c.still_present), ("Gone", &c.gone), ("Not verified", &c.not_verified)] {
+        for (label, f) in c.lists() {
+            if f.count == 0 && ["Suspicious", "Class", "Other"].iter().any(|l| label.starts_with(l)) {
+                continue;
+            }
             let mut l: Vec<String> = f.files.iter().take(LIST_HTML_MAX).map(|x| format!("{}{}", x.path, x.remark())).collect();
             if f.count > LIST_HTML_MAX as u64 {
                 l.push(format!("{} more not shown", f.count - LIST_HTML_MAX as u64));
@@ -195,12 +244,67 @@ pub fn page(v: &Value, compared: &Comparison) -> String {
     let total = detected(v).count();
     let _ = writeln!(s, "<h2>Detected files ({total})</h2>");
     for f in detected(v).take(FILES_HTML_MAX) {
-        file_section(&mut s, f);
+        file_section(&mut s, f, false);
     }
     if total > FILES_HTML_MAX {
-        let _ = writeln!(s, "<p>Not shown: {} more detected files. The JSON report lists every file.</p>", total - FILES_HTML_MAX);
+        let rest = detected(v).skip(FILES_HTML_MAX).flat_map(|f| f["findings"].as_array().into_iter().flatten());
+        let _ = writeln!(
+            s,
+            "<p>Not shown: {} more detected files ({}). The JSON report lists every file.</p>",
+            total - FILES_HTML_MAX,
+            html(&made_by_text(rest))
+        );
     }
 
+    let total = suspicious(v).count();
+    if total > 0 {
+        let _ = writeln!(
+            s,
+            "<h2>Suspicious files ({total})</h2>\n<p>No malware rule matched these files. The PHP analysis found code that runs data from outside or hidden data.</p>"
+        );
+    }
+    for f in suspicious(v).take(FILES_HTML_MAX) {
+        file_section(&mut s, f, false);
+    }
+    if total > FILES_HTML_MAX {
+        let _ = writeln!(s, "<p>Not shown: {} more suspicious files. The JSON report lists every file.</p>", total - FILES_HTML_MAX);
+    }
+
+    let total = entries(v).count();
+    if total > 0 {
+        let _ = writeln!(s, "<h2>{HEADING} ({total})</h2>\n<p>{}</p>", html(ABOUT));
+    }
+    for f in entries(v).take(FILES_HTML_MAX) {
+        file_section(&mut s, f, true);
+    }
+    if total > FILES_HTML_MAX {
+        let rest = entries(v).skip(FILES_HTML_MAX).flat_map(|f| f["other_findings"].as_array().into_iter().flatten());
+        let _ = writeln!(
+            s,
+            "<p>Not shown: {} more files with other findings ({}). The JSON report lists every file.</p>",
+            total - FILES_HTML_MAX,
+            html(&made_by_text(rest))
+        );
+    }
+
+    let tests = super::operator::test_files(v).count();
+    if tests > 0 {
+        let label = crate::model::TEST_FILE_LABEL;
+        let _ = writeln!(s, "<h2>{label} ({tests})</h2>\n<p>Harmless test files, not counted as detected.</p>\n<table>");
+        for f in super::operator::test_files(v).take(LIST_HTML_MAX) {
+            let more = super::operator::recognised_by_text(f);
+            let _ = writeln!(s, "<tr><th>{label}</th><td><code>{}</code>{}</td></tr>", html(f["path"].as_str().unwrap_or("")), html(&more));
+        }
+        if tests > LIST_HTML_MAX {
+            row(&mut s, "Not shown", format!("{} more", tests - LIST_HTML_MAX));
+        }
+        s.push_str("</table>\n");
+    }
+
+    super::baseline::section(&mut s, &v["baseline_integrity"]);
+    super::cms_integrity::section(&mut s, &v["cms_integrity"]);
+    super::observations::section(&mut s, &v["observations"]);
+    super::php_analysis::section(&mut s, &v["php_analysis"]);
     duplicate_section(&mut s, &v["duplicates"]);
     s.push_str("<h2>Signatures</h2>\n<table>\n");
     row(&mut s, "Generation", v["options"]["generation"].as_str().unwrap_or("not recorded"));
@@ -213,8 +317,20 @@ pub fn page(v: &Value, compared: &Comparison) -> String {
         let line = format!("version {version}, {} of {} received rules active", p["rules_active"], p["rules_received"]);
         let _ = writeln!(s, "<tr><th>{}</th><td>{}</td></tr>", html(t("provider")), html(&line));
     }
+    let list = |k: &str| v["signatures"][k].as_array().into_iter().flatten();
+    let about = |p: &Value, k: &str| {
+        let reasons: Vec<&str> = p[k].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        format!("{}: {}", provider_name(p["provider"].as_str().unwrap_or_default()), reasons.join("; "))
+    };
+    for (label, key) in [("Not used", "not_used"), ("Not in the generation", "excluded_providers")] {
+        list(key).for_each(|p| row(&mut s, label, about(p, "reasons")));
+    }
+    for w in list("warnings") {
+        let t = |k: &str| w[k].as_str().unwrap_or_default();
+        row(&mut s, "Warning", format!("{}: {}", t("provider"), t("text")));
+    }
     s.push_str("</table>\n");
     let engine = html(v["build"]["engine_version"].as_str().unwrap_or("unknown"));
-    let _ = writeln!(s, "<p>iMVScan {engine}. Report only: no file was changed, moved or deleted.</p>\n</body>\n</html>");
+    let _ = writeln!(s, "<p>Scanned with iMVScan {engine}. Report only: no file was changed, moved or deleted.</p>\n</body>\n</html>");
     s
 }

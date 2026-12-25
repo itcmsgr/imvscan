@@ -119,7 +119,7 @@ fn shipped_provider_definitions_load_and_only_the_bundled_ones_are_eligible() {
     let (code, v, err) = r.run(&["feeds", "list"]);
     assert_eq!(code, 0, "{err}");
     let ps = v["providers"].as_array().unwrap();
-    assert_eq!(ps.len(), 12);
+    assert_eq!(ps.len(), 13);
     for p in ps {
         let bundled = SOURCES.contains(&p["id"].as_str().unwrap());
         assert_eq!(p["eligible"], bundled, "{}", p["id"]);
@@ -138,7 +138,9 @@ fn import_requires_eligibility_then_compile_activate_scan() {
     let incoming = r.p("incoming");
     let (code, _, err) = r.run(&["feeds", "import", "synth-test", incoming.to_str().unwrap()]);
     assert_eq!(code, 3);
-    assert!(err.contains("not enabled") && err.contains("authorization status 'none'"), "{err}");
+    // One reason: what follows from the missing file is not listed as if it were another.
+    assert!(err.contains("not enabled by administrator: there is no settings file") && err.contains("feeds.d/synth-test.toml"), "{err}");
+    assert!(!err.contains("authorization") && !err.contains("compilation"), "{err}");
 
     authorize(&r, "2099-12-31");
     let (code, v, err) = r.run(&["feeds", "import", "synth-test", incoming.to_str().unwrap()]);
@@ -269,15 +271,16 @@ fn no_generation_is_a_config_error_and_registry_is_strict() {
     r.w("tree/x", b"x");
     let (code, _, err) = r.scan(&[]);
     assert_eq!(code, 3);
-    assert!(err.contains("no active signature generation"), "{err}");
+    assert!(err.contains("there are no active rules"), "{err}");
     r.w("usr/share/imvscan/feeds/synth-test.toml", (SYNTH_DEF.to_string() + "\n[extra]\nunknown = 1\n").as_bytes());
     let (code, _, err) = r.run(&["feeds", "list"]);
     assert_eq!(code, 3, "unknown keys are rejected: {err}");
     r.w("usr/share/imvscan/feeds/synth-test.toml", SYNTH_DEF.as_bytes());
     r.w("etc/imvscan/feeds.d/ghost.toml", b"[feed]\nenabled = true\n");
+    // Settings without a definition are named, and concern no other provider.
     let (code, _, err) = r.run(&["feeds", "list"]);
-    assert_eq!(code, 3);
-    assert!(err.contains("no provider definition 'ghost'"), "{err}");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("ghost is left out: no definition of this provider") && err.contains("feeds.d/ghost.toml"), "{err}");
 }
 
 #[test]
@@ -495,6 +498,81 @@ fn an_automatic_compile_does_not_activate_edited_own_rules() {
     }
 }
 
+/// Before the first scan nothing is broken: exit 0, the state and the next command. Everything that is
+/// really missing or damaged stays a failure, also on a system that never ran a scan.
+#[test]
+fn doctor_tells_a_first_start_from_a_damaged_installation() {
+    let doctor = |r: &Root| {
+        let (c, v, e) = r.run(&["doctor", "--json"]);
+        assert!(v.is_object(), "{e}");
+        (c, v["state"].as_str().unwrap().to_string(), v)
+    };
+    let level = |v: &Value, name: &str| {
+        let ck = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == name);
+        ck.unwrap_or_else(|| panic!("{name}: {v:#}"))["level"].as_str().unwrap().to_string()
+    };
+    let r = day0("dr-first");
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str(), v["status"].as_str()), (0, "INITIALIZATION_REQUIRED", Some("ok")), "{v:#}");
+    assert_eq!(v["next_step"], "imvscan scan <directory>");
+    // The program of this test is not at the place of a package; nothing is claimed about its files.
+    let files = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == "package_files").unwrap();
+    assert!(files["level"] == "info" && files["detail"].as_str().unwrap().starts_with("NOT APPLICABLE: "), "{files}");
+    assert!(v["checks"].as_array().unwrap().iter().all(|c| c["level"] == "ok" || c["level"] == "info"), "{v:#}");
+    assert!(!r.p("var").exists(), "doctor created something");
+    let (_, text, _) = r.text(&["doctor"]);
+    assert!(
+        text.contains("\nDoctor     : INITIALIZATION REQUIRED (nothing is broken")
+            && text.contains("\nNext step  : ")
+            && text.contains(" scan <directory>"),
+        "{text}"
+    );
+    // Monitoring still sees that nothing was scanned.
+    assert_eq!(r.run(&["report", "health", "--json"]).0, 3);
+
+    // The rules are active, as after a package installation, and no scan has run.
+    assert_eq!(r.run(&["signatures", "compile", "--if-needed"]).0, 0);
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str(), level(&v, "signature_generation").as_str()), (0, "INITIALIZATION_REQUIRED", "ok"), "{v:#}");
+    // The activation is gone although generations are there: that is damage, not a first start.
+    let current = r.p("var/lib/imvscan/signatures/current");
+    let to = fs::read_link(&current).unwrap();
+    fs::remove_file(&current).unwrap();
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str(), level(&v, "signature_generation").as_str()), (3, "FAILURE", "fail"), "{v:#}");
+    std::os::unix::fs::symlink(to, &current).unwrap();
+
+    // After the first scan: ready, whatever it found.
+    assert_eq!(r.scan(&[]).0, 1);
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str()), (0, "READY"), "{v:#}");
+    // Records that existed and are gone from the list: the counters know that scans ran.
+    let db = r.p("var/lib/imvscan/db/state.sqlite");
+    rusqlite::Connection::open(&db).unwrap().execute("DELETE FROM scans", []).unwrap();
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str(), level(&v, "last_scan").as_str()), (0, "WARNING", "warn"), "{v:#}");
+
+    // Never scanned, and the first scan would be refused.
+    let r = day0("dr-altered");
+    let rule = fs::read_dir(r.p("usr/share/imvscan/signatures/signature-base")).unwrap().map(|e| e.unwrap().path());
+    let rule = rule.filter(|p| p.extension().is_some_and(|x| x == "yar")).min().unwrap();
+    let mut b = fs::read(&rule).unwrap();
+    b.push(b' ');
+    fs::write(&rule, b).unwrap();
+    assert_eq!(r.scan(&[]).0, 3, "test premise");
+    let (c, state, v) = doctor(&r);
+    assert_eq!((c, state.as_str(), level(&v, "signature_generation").as_str()), (3, "FAILURE", "fail"), "{v:#}");
+    let r = day0("dr-norules");
+    fs::remove_dir_all(r.p("usr/share/imvscan/signatures")).unwrap();
+    let (c, state, _) = doctor(&r);
+    assert_eq!((c, state.as_str()), (3, "FAILURE"));
+    // Another failure keeps the state a failure.
+    let r = day0("dr-config");
+    r.w("etc/imvscan/imvscan.toml", b"[scan]\nno_such_key = 1\n");
+    let (c, state, _) = doctor(&r);
+    assert_eq!((c, state.as_str()), (3, "FAILURE"));
+}
+
 #[test]
 fn altered_bundled_rule_is_refused() {
     let r = day0("tamper");
@@ -520,7 +598,7 @@ fn administrator_can_turn_the_bundled_rules_off() {
     assert_eq!((code, &v["needed"]), (0, &Value::Bool(false)));
     let (code, _, err) = r.scan(&[]);
     assert_eq!(code, 3);
-    assert!(err.contains("no active signature generation"), "{err}");
+    assert!(err.contains("there are no active rules"), "{err}");
 }
 
 /// Harmless file that contains what the only rule of a rule file with byte patterns looks for:
@@ -635,26 +713,89 @@ fn the_rule_compiler_reads_every_declared_rule() {
     assert_eq!(v["summary"]["rules_not_executed"], 0);
 }
 
+/// How long a scan waits for the rules that another process prepares.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const STILL_PREPARING: &str = "another iMVScan process is still preparing the rules; this scan did not start and has no result. Wait until that process has finished, then scan again";
+
+/// One scan: exit code, time from its own start to its own end, stderr.
+type Ended = (Option<i32>, std::time::Duration, String);
+
+/// What several first scans at once may end with: every one has the rules. Only one that itself waited the
+/// full time may have given up, and only with that message; and at least one has succeeded.
+fn first_scans_ended_well(done: &[Ended]) -> Result<(), String> {
+    for (code, took, e) in done {
+        let gave_up = *code == Some(3) && *took >= WAIT && e.contains(STILL_PREPARING);
+        if *code != Some(1) && !gave_up {
+            return Err(format!("{code:?} after {took:?}: {e}"));
+        }
+    }
+    if done.iter().any(|(c, ..)| *c == Some(1)) { Ok(()) } else { Err(format!("none succeeded: {done:?}")) }
+}
+
+#[test]
+fn a_first_scan_may_give_up_only_after_the_full_wait_and_never_all_of_them() {
+    let s = std::time::Duration::from_secs;
+    let good = || (Some(1), s(5), String::new());
+    let ended = |code, took, e: &str| (Some(code), s(took), e.to_string());
+    assert!(first_scans_ended_well(&[good(), good(), good()]).is_ok());
+    assert!(first_scans_ended_well(&[good(), ended(3, 121, STILL_PREPARING), good()]).is_ok());
+    for bad in
+        [ended(3, 119, STILL_PREPARING), ended(3, 5, "other"), ended(3, 121, "other"), ended(0, 5, ""), ended(4, 121, STILL_PREPARING)]
+    {
+        assert!(first_scans_ended_well(&[good(), bad.clone(), good()]).is_err(), "{bad:?}");
+    }
+    assert!(first_scans_ended_well(&[ended(3, 121, STILL_PREPARING), ended(3, 121, STILL_PREPARING)]).is_err());
+    assert!(first_scans_ended_well(&[]).is_err());
+}
+
 #[test]
 fn concurrent_first_scans_all_get_the_rules() {
     let r = day0("parallel");
-    let tree = r.p("tree");
-    let run = || {
-        Command::new(env!("CARGO_BIN_EXE_imvscan"))
-            .arg("--root")
-            .arg(&r.0)
-            .args(["scan", "--all", "--format", "json"])
-            .arg(&tree)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
+    let scan = || -> Ended {
+        let t0 = std::time::Instant::now();
+        let (code, _, e) = r.scan(&[]);
+        (Some(code), t0.elapsed(), e)
     };
-    for c in [run(), run(), run()] {
-        let o = c.wait_with_output().unwrap();
-        assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
-    }
+    let done: Vec<Ended> = std::thread::scope(|s| {
+        let running = [s.spawn(scan), s.spawn(scan), s.spawn(scan)];
+        running.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    first_scans_ended_well(&done).unwrap();
+    assert_eq!(scan().0, Some(1), "repeated");
     assert_eq!(r.run(&["signatures", "status"]).1["generations"].as_array().unwrap().len(), 1);
+}
+
+/// The lock is held for longer than a scan waits. Without rules there is no scan: exit 3, no report, and a message
+/// that names the right next step. With the rules of an earlier version the scan runs and says so.
+#[test]
+fn a_scan_that_waited_in_vain_for_the_rules_says_what_to_do() {
+    let hold = |r: &Root| {
+        fs::create_dir_all(r.p("run/imvscan/locks")).unwrap();
+        let f = fs::File::options().create(true).append(true).open(r.p("run/imvscan/locks/signatures.lock")).unwrap();
+        f.lock().unwrap();
+        f
+    };
+    let scan = |r: &Root| r.text(&["scan", "--all", "--format", "human", r.p("tree").to_str().unwrap()]);
+    let new = day0("held-new");
+    let old = day0("held-old");
+    assert_eq!(old.scan(&[]).0, 1);
+    compiled_by(&old, "000001", "0.1.0");
+    let held = [hold(&new), hold(&old)];
+    let t0 = std::time::Instant::now();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| scan(&new));
+        let b = s.spawn(|| scan(&old));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(t0.elapsed() >= WAIT);
+    let (code, out, err) = a;
+    assert_eq!((code, out.as_str()), (3, ""), "{err}");
+    assert!(err.contains(STILL_PREPARING) && !err.contains("signatures compile"), "{err}");
+    let (code, out, err) = b;
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("this scan uses the rules that are active now") && out.contains("DETECTED"), "{err}");
+    drop(held);
+    assert_eq!(new.scan(&[]).0, 1, "after the other process has finished");
 }
 
 #[test]
@@ -676,11 +817,14 @@ fn turning_the_bundled_rules_on_again_brings_them_back() {
     r.w("etc/imvscan/rules.d/local.ndb", format!("Local.Rule.1:0:*:{}\n", hex(b"LOCAL-RULE-MARKER")).as_bytes());
     let off = r.w("etc/imvscan/feeds.d/signature-base.toml", b"[feed]\nenabled = false\n");
     assert_eq!(r.run(&["signatures", "compile"]).0, 0);
-    assert_eq!(r.scan(&[]).0, 0, "the web shell is not matched while the rules are off");
+    let (code, v, err) = r.scan(&[]);
+    assert_eq!((code, &v["result"]), (1, &"SUSPICIOUS".into()), "{err}");
+    assert_eq!(v["counts"]["files_detected"], 0, "the web shell is not matched while the rules are off");
     fs::remove_file(off).unwrap();
     let (code, v, err) = r.run(&["signatures", "compile", "--if-needed"]);
     assert_eq!((code, &v["activated"]), (0, &Value::Bool(true)), "{err}");
-    assert_eq!(r.scan(&[]).0, 1);
+    let (code, v, _) = r.scan(&[]);
+    assert_eq!((code, &v["result"]), (1, &"DETECTED".into()));
 }
 
 #[test]

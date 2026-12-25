@@ -33,9 +33,34 @@ use crate::filesystem::reader::Digests;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Verdict {
+    /// A rule matched.
     Detected,
+    /// The official EICAR test file ([`FileResult::test_file`]) and no malware rule for anything else matched.
+    /// Harmless; never counted as detected.
+    TestFile,
+    /// No malware rule matched, and the native analysis has a strong finding ([`FileResult::suspicious`]).
+    /// Never counted as detected.
+    Suspicious,
     NoMatch,
     NotEvaluated,
+}
+
+/// The detection status of a file in words: every file has exactly one. It is derived from the
+/// verdict, the disposition and the coverage, whose machine values stay as they are. It is a
+/// dimension of its own: what a file is compared with (an official release, for example) never
+/// changes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DetectionStatus {
+    Detected,
+    Suspicious,
+    /// The EICAR test file and nothing else: harmless.
+    TestFile,
+    /// Fully checked, nothing found. Not a proof that the file is harmless.
+    NoDetection,
+    /// Left out, or not checked to its end, so nothing can be said about it.
+    NotScanned,
+    /// It could not be read.
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -104,10 +129,22 @@ pub enum Reason {
     /// Accompanies `HashIncomplete`: the zeros of the file's holes would have exceeded the
     /// sparse-file hole budget (based on the data actually read, never the declared size).
     SparseHoleBudget,
+    /// The time limit of the scan passed while this file was being read; with
+    /// `HashIncomplete`. Files that were not reached have no result: the scan is interrupted.
+    DeadlineReached,
+    /// Work on this file took longer than the limit for one file (elapsed time without the
+    /// time spent waiting for the resource governor).
+    StalledTimeout,
+    /// A limit of the work on one file or on the scan was reached (named by the detail, for
+    /// example `cpu_ms`): the file was not, or not completely, examined.
+    AdapterBudget(String),
     YaraError(String),
     /// The scan was stopped, or its deadline passed, while the content rules ran on this file: not
     /// all of them were applied.
     ContentIncomplete,
+    /// The analysis of the PHP code of this file did not reach its end; the detail names the limit
+    /// (`intel::php::LIMIT_NAMES`). What comes after that place was not looked at.
+    PhpAnalysisIncomplete(String),
     /// A container format (compressed stream or archive, named by its magic bytes) whose
     /// members were not unpacked; only the outer bytes were inspected. Alone it gives
     /// coverage NOT_UNPACKED, never PARTIAL, and never makes the scan INCOMPLETE.
@@ -160,8 +197,12 @@ impl Reason {
             Reason::MatchBudget => Some("match_budget"),
             Reason::HashIncomplete => Some("hash_incomplete"),
             Reason::SparseHoleBudget => Some("sparse_hole_budget"),
+            Reason::DeadlineReached => Some("deadline_reached"),
+            Reason::StalledTimeout => Some("stalled_timeout"),
+            Reason::AdapterBudget(_) => Some("adapter_budget"),
             Reason::YaraError(_) => Some("yara_error"),
             Reason::ContentIncomplete => Some("content_incomplete"),
+            Reason::PhpAnalysisIncomplete(_) => Some("php_analysis_incomplete"),
             Reason::ContainerNotUnpacked(_)
             | Reason::Symlink
             | Reason::NotRegularFile(_)
@@ -183,9 +224,67 @@ pub const INCOMPLETE_REASONS: &[&str] = &[
     "match_budget",
     "hash_incomplete",
     "sparse_hole_budget",
+    "deadline_reached",
+    "stalled_timeout",
+    "adapter_budget",
     "yara_error",
     "content_incomplete",
+    "php_analysis_incomplete",
 ];
+
+/// What a match of a rule means. It comes only from the definition of the provider: the category of the rule's database,
+/// and in a database for malware the provider's own word in the name of the rule (`rule_names`). Anything that is not
+/// known there counts as malware, so a gap hides nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingClass {
+    #[default]
+    Malware,
+    Pua,
+    Vulnerability,
+    /// One database with both kinds of rules, which it does not tell apart.
+    PuaOrVulnerability,
+    Spam,
+}
+
+impl FindingClass {
+    /// The classes that are no detection ([`FileResult::other_findings`]).
+    pub const OTHER: [FindingClass; 4] =
+        [FindingClass::Pua, FindingClass::Vulnerability, FindingClass::PuaOrVulnerability, FindingClass::Spam];
+
+    pub fn of_category(category: Option<&str>) -> Self {
+        Self::OTHER.into_iter().find(|c| Some(c.name()) == category).unwrap_or_default()
+    }
+
+    pub const ALL: [FindingClass; 5] =
+        [FindingClass::Malware, FindingClass::Pua, FindingClass::Vulnerability, FindingClass::PuaOrVulnerability, FindingClass::Spam];
+
+    /// For machines: the value in JSON and the category of a database.
+    pub fn name(self) -> &'static str {
+        match self {
+            FindingClass::Malware => "malware",
+            FindingClass::Pua => "pua",
+            FindingClass::Vulnerability => "vulnerability",
+            FindingClass::PuaOrVulnerability => "pua_or_vulnerability",
+            FindingClass::Spam => "spam",
+        }
+    }
+
+    /// For people.
+    pub fn label(self) -> &'static str {
+        match self {
+            FindingClass::Malware => "malware",
+            FindingClass::Pua => "possibly unwanted program",
+            FindingClass::Vulnerability => "vulnerable version",
+            FindingClass::PuaOrVulnerability => "possibly unwanted program or vulnerable version",
+            FindingClass::Spam => "spam",
+        }
+    }
+
+    pub fn is_malware(&self) -> bool {
+        *self == FindingClass::Malware
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Finding {
@@ -205,13 +304,45 @@ pub struct Finding {
     /// Set if the rule matched a normalised view and not the bytes of the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_view: Option<ContentView>,
+    /// Written only if it is not malware.
+    #[serde(default, skip_serializing_if = "FindingClass::is_malware")]
+    pub class: FindingClass,
 }
 
 /// Metadata keys of a rule that are reported with its finding.
 pub const RULE_METADATA_KEYS: &[&str] = &["confidence", "score", "severity"];
 
-/// What an administrator needs to know about a detected file. Only detected files have it: the
-/// digests of other files are never reported.
+/// The kind of native evidence behind a SUSPICIOUS file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// Data from outside is followed through the PHP code to a place that runs it.
+    PhpDataFlow,
+}
+
+impl Evidence {
+    /// For people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Evidence::PhpDataFlow => "PHP data flow",
+        }
+    }
+}
+
+/// One strong finding of the native analysis. It is no rule match and names no known malware.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Suspicion {
+    pub evidence: Evidence,
+    pub structure: crate::intel::php::Structure,
+    pub line: u64,
+    /// Line where the data comes from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u64>,
+    pub reason: &'static str,
+}
+
+/// What an administrator needs to know about a detected or suspicious file. Only these files have
+/// it: the digests of other files are never reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileDetails {
     pub owner: Owner,
@@ -247,7 +378,17 @@ pub struct FileResult {
     pub reasons: Vec<Reason>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
-    /// Present for detected files only (fields `owner`, `modified_at`, `sha256` of the file).
+    /// Matches of rules that are not for malware. They change neither the verdict nor the exit code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_findings: Vec<Finding>,
+    /// Set for the official EICAR test file, also when another rule matched and the file is detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_file: Option<Box<TestFile>>,
+    /// Strong findings of the native analysis. A file with a rule match has them too, as further
+    /// evidence, and stays DETECTED.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suspicious: Vec<Suspicion>,
+    /// Present for detected and suspicious files and files with other findings only (fields `owner`, `modified_at`, `sha256` of the file).
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<FileDetails>>,
     #[serde(skip)]
@@ -261,6 +402,12 @@ pub struct FileResult {
     /// New cache record to store (COMPLETE results of a fresh scan only).
     #[serde(skip)]
     pub cache_put: Option<Box<CacheRecord>>,
+    /// What was observed about the place and the name of the file (`--observations`).
+    #[serde(skip)]
+    pub context: crate::intel::context::Context,
+    /// What was found in the PHP code of the file. Set with [`FileResult::set_php`].
+    #[serde(skip)]
+    pub php: crate::intel::php::Php,
     /// Raw path bytes (cache key; also correct for non-UTF-8 names).
     #[serde(skip)]
     pub path_bytes: Vec<u8>,
@@ -268,6 +415,33 @@ pub struct FileResult {
     /// file. Never set for an empty file: it has no content that such rules could miss.
     #[serde(skip)]
     pub view_missing: bool,
+}
+
+/// What an analysis that needs every path keeps of a result: the CMS comparison and the duplicates.
+#[derive(Debug, Clone)]
+pub struct FileEntry {
+    pub path_bytes: Vec<u8>,
+    pub size: u64,
+    pub disposition: Disposition,
+    pub status: DetectionStatus,
+    pub reasons: Vec<Reason>,
+}
+
+impl FileEntry {
+    pub fn of(r: &FileResult) -> Self {
+        FileEntry {
+            path_bytes: r.path_bytes.clone(),
+            size: r.size,
+            disposition: r.disposition,
+            status: r.detection_status(),
+            reasons: r.reasons.clone(),
+        }
+    }
+
+    /// See [`FileResult::needs_review`].
+    pub fn needs_review(&self) -> bool {
+        matches!(self.status, DetectionStatus::Detected | DetectionStatus::Suspicious)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -298,6 +472,8 @@ pub struct CacheRecord {
     /// Container format of a NOT_UNPACKED result (deterministic for the same identity and
     /// fingerprints, so it is cached with the result).
     pub not_unpacked: Option<String>,
+    /// Result of the PHP analysis; None if it did not run.
+    pub php: Option<crate::intel::php::Stored>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -312,6 +488,36 @@ pub struct Inspected {
     pub hole_zeros: u64,
 }
 
+/// A harmless file that exists to test scanners. It is content, never a rule match: no provider gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestFile {
+    pub name: &'static str,
+    /// Rules that name this same test file. They are not findings and not counted for their provider.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recognised_by: Vec<Finding>,
+}
+
+/// Name of the EICAR test file in every output.
+pub const EICAR: &str = "EICAR";
+/// What people read for it.
+pub const TEST_FILE_LABEL: &str = "TEST FILE - EICAR";
+
+/// The 68 characters of the EICAR test file, made at run time: neither the source nor the program
+/// may contain them in one piece, or other scanners report them.
+pub fn eicar_text() -> [u8; 68] {
+    // Every byte is stored with its lowest bit inverted.
+    const STORED: &[u8; 68] = br##"Y4N Q$A@QZ5]Q[Y45)Q_(6BB(6|%DHB@S,RU@OE@SE,@OUHWHSTR,UDRU,GHMD %I*I+"##;
+    std::hint::black_box(STORED).map(|b| b ^ 1)
+}
+
+/// Whether `content` is the official EICAR test file: it starts with the 68 characters, is at most
+/// 128 bytes long, and only space, tab, LF, CR and Ctrl-Z follow (definition of eicar.org).
+pub fn is_eicar(content: &[u8]) -> bool {
+    (68..=128).contains(&content.len())
+        && content[..68] == eicar_text()
+        && content[68..].iter().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x1a))
+}
+
 /// Lower-case hexadecimal.
 pub fn hex(b: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -322,7 +528,8 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 impl FileResult {
-    /// Build a result and enforce the Annex A combination rules.
+    /// Build a result and enforce the Annex A combination rules. `findings` are the matches of all
+    /// rules; only those for malware make the file DETECTED.
     /// (Single constructor on purpose: every result goes through the same invariant check.)
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -339,6 +546,7 @@ impl FileResult {
         findings.dedup();
         reasons.sort();
         reasons.dedup();
+        let (findings, other_findings): (Vec<_>, Vec<_>) = findings.into_iter().partition(|f| f.class.is_malware());
         let detected = !findings.is_empty();
         // Only reasons that count as incomplete make a scanned file PARTIAL; an unpacked
         // container alone is NOT_UNPACKED (its outer bytes were fully scanned).
@@ -370,14 +578,83 @@ impl FileResult {
             coverage,
             reasons,
             findings,
+            other_findings,
+            test_file: None,
+            suspicious: Vec::new(),
             details: None,
             bytes_read,
             inspected: Inspected::default(),
             cache: CacheUse::None,
             cache_put: None,
+            context: Default::default(),
+            php: Default::default(),
             path_bytes: Vec::new(),
             view_missing: false,
         }
+    }
+
+    /// Mark this file as the EICAR test file. Its content is known to the last byte, so a rule with
+    /// EICAR in its name recognised the same thing: it is listed there and is no finding. Any other
+    /// rule match stays a finding, and the file stays detected.
+    pub fn set_eicar(&mut self) {
+        let names_it = |f: &Finding| f.rule_name.to_ascii_lowercase().contains("eicar");
+        let (mut same, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.findings).into_iter().partition(names_it);
+        self.findings = rest;
+        // The class of such a rule does not matter; an other finding of another rule stays one.
+        let (also, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.other_findings).into_iter().partition(names_it);
+        self.other_findings = rest;
+        same.extend(also);
+        if self.findings.is_empty() && self.suspicious.is_empty() {
+            self.verdict = Verdict::TestFile;
+        }
+        self.test_file = Some(Box::new(TestFile { name: EICAR, recognised_by: same }));
+    }
+
+    /// Attach the result of the PHP analysis. A strong finding makes the file SUSPICIOUS, whatever
+    /// its coverage; a rule match keeps precedence.
+    pub fn set_php(&mut self, php: crate::intel::php::Php) {
+        self.suspicious = php.suspicions();
+        if !self.suspicious.is_empty() && self.verdict != Verdict::Detected && self.disposition != Disposition::Skipped {
+            self.verdict = Verdict::Suspicious;
+        }
+        self.php = php;
+    }
+
+    pub fn detection_status(&self) -> DetectionStatus {
+        match (self.verdict, self.disposition) {
+            (Verdict::Detected, _) => DetectionStatus::Detected,
+            (Verdict::Suspicious, _) => DetectionStatus::Suspicious,
+            (Verdict::TestFile, _) => DetectionStatus::TestFile,
+            (Verdict::NoMatch, _) => DetectionStatus::NoDetection,
+            (Verdict::NotEvaluated, Disposition::Error) => DetectionStatus::Error,
+            (Verdict::NotEvaluated, _) => DetectionStatus::NotScanned,
+        }
+    }
+
+    /// Someone has to look at this file: a rule matched or the analysis has a strong finding.
+    pub fn needs_review(&self) -> bool {
+        matches!(self.verdict, Verdict::Detected | Verdict::Suspicious)
+    }
+
+    /// Listed in the report with its details: to review, or with other findings.
+    pub fn is_reported(&self) -> bool {
+        self.needs_review() || !self.other_findings.is_empty()
+    }
+
+    /// The scan report can name this file or say something about it. Every other result is one of a number
+    /// of files there.
+    pub fn is_named(&self) -> bool {
+        use crate::intel::{context::Context, php::Php};
+        self.is_reported()
+            || self.test_file.is_some()
+            || self.is_incomplete()
+            || matches!(self.context, Context::Observed(_))
+            || matches!(self.php, Php::Found(_))
+    }
+
+    /// The matches of all rules, as given to [`FileResult::new`].
+    pub fn all_findings(&self) -> Vec<Finding> {
+        self.findings.iter().chain(&self.other_findings).cloned().collect()
     }
 
     /// Attach the exact path.
@@ -386,7 +663,7 @@ impl FileResult {
         self.path_hex = self.path_lossy.then(|| hex(bytes));
     }
 
-    /// True if this file counts against completeness (exit code 2 when nothing detected).
+    /// True if this file counts against completeness (exit code 2 when nothing is detected or suspicious).
     /// NOT_UNPACKED (a container that was not unpacked) is a separate category, not incompleteness.
     pub fn is_incomplete(&self) -> bool {
         self.disposition == Disposition::Error || (self.disposition == Disposition::Scanned && self.coverage == Coverage::Partial)

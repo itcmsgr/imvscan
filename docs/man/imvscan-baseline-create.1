@@ -1,0 +1,48 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-baseline-create 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-baseline\-create \- Scan a directory and record its files, directories and links as a new baseline
+.SH SYNOPSIS
+\fBimvscan baseline create\fR [\fB\-\-cross\-mounts\fR] [\fB\-\-root\fR] [\fB\-\-format\fR] [\fB\-\-user\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> <\fIDIRECTORY\fR> 
+.SH DESCRIPTION
+Scan a directory and record its files, directories and links as a new baseline.
+.PP
+The exit code is that of the scan; 4 if the baseline could not be written and there is no file to review. Files that are detected are part of the baseline and are named in it. A scan that is stopped leaves no baseline. A name that is in use is refused (exit code 3): a baseline is never replaced.
+.SH OPTIONS
+.TP
+\fB\-\-cross\-mounts\fR
+Descend into other mounted filesystems; use the same for the comparison (config: scan.cross_mounts)
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-format\fR \fI<FORMAT>\fR
+Report format, as for `imvscan scan`
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+json
+.IP \(bu 2
+human
+.RE
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-\-output\fR \fI<FILE>\fR
+Write the report to this file, as for `imvscan scan`
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fINAME\fR>
+Name of the new baseline: letters, digits, `.`, `_` and `\-`
+.TP
+<\fIDIRECTORY\fR>
+The directory, for example of one site
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.3.0)

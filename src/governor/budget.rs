@@ -14,6 +14,7 @@
 // meta:mutates="none"
 //
 // Assisted-by: Claude Code (Anthropic) — job budget, carve accounting and unit tests
+// Assisted-by: Claude Code (Anthropic) — job deadline, stall limit, worker permits and time accounting
 // =============================================================================
 //! The job budget (docs/design/contracts/BUDGET.md §6–§7).
 //!
@@ -25,16 +26,23 @@
 //! parent and the unused reservation is returned. Charges are stop points: a requested
 //! stop refuses further charges.
 //!
-//! This slice provides the types and the accounting; the engine does not charge through
-//! them yet (the scan job's counters stay the source of the report in this release).
+//! The engine opens one [`ObjectBudget`] per scanned file, records in it what the file cost
+//! and takes a [`WorkerPermit`] for it. The job deadline has no timer: every stop poll
+//! ([`JobBudget::stop_reason`]) compares the job's clock with the deadline and, once it has
+//! passed, records [`StopReason::Deadline`] in the job's one token.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::Duration;
 
 use serde::Serialize;
 
 use super::class::JobClass;
+use super::clock::Clock;
+use super::permits::{Permits, WorkerPermit};
 use super::policy::LimitPolicy;
+use super::reasons::ReasonCode;
+use crate::model::Reason;
 use crate::platform::{CancelToken, StopReason};
 
 /// Everything the job accounts. Byte and count counters are exact; time counters are
@@ -128,6 +136,16 @@ impl Exhausted {
         }
     }
 
+    /// [`Exhausted::file_reason`] as the reason of a file result.
+    pub fn reason(&self) -> Reason {
+        match self.file_reason() {
+            "match_budget" => Reason::MatchBudget,
+            "sparse_hole_budget" => Reason::SparseHoleBudget,
+            "stalled_timeout" => Reason::StalledTimeout,
+            _ => Reason::AdapterBudget(self.detail().to_string()),
+        }
+    }
+
     /// Detail naming the limit that fired.
     pub fn detail(&self) -> &'static str {
         match self {
@@ -145,6 +163,18 @@ pub enum Refusal {
     Exhausted(Exhausted),
     /// The job is stopping; no new work.
     Stopped(StopReason),
+}
+
+impl Refusal {
+    /// The reason that says why a file's work was cut short, in addition to what is missing.
+    /// `None` for a stop by the caller: the job itself is then reported as interrupted.
+    pub fn file_reason(&self) -> Option<Reason> {
+        match self {
+            Refusal::Exhausted(e) => Some(e.reason()),
+            Refusal::Stopped(StopReason::Deadline) => Some(Reason::DeadlineReached),
+            Refusal::Stopped(_) => None,
+        }
+    }
 }
 
 /// Dynamic grants of the job, decided by the governor. Under `manual` they are the
@@ -177,6 +207,32 @@ pub struct Usage {
     pub processing_ms: u64,
     pub elapsed_ms: u64,
     pub max_depth: u32,
+}
+
+/// What the scan report says about the resources of its job (`resources`). The times are
+/// separate quantities (see [`Counter`]); none of them is a part or the sum of others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResourceReport {
+    /// Worker threads.
+    pub workers: usize,
+    /// Time limit of the scan in seconds; null = none.
+    pub max_duration_s: Option<u64>,
+    /// How this scan was coordinated with others.
+    pub coordination: super::admission::Coordination,
+    /// Time spent waiting for the start. The scan and its time limit begin after it.
+    pub admission_wait_ms: u64,
+    /// Time from the start of the job to the end of the scan phase.
+    pub elapsed_ms: u64,
+    /// Elapsed processing time, added up over all files (workers run at the same time).
+    pub processing_ms: u64,
+    /// Time that workers waited for the resource governor, added up over all workers.
+    pub governor_wait_ms: u64,
+    /// CPU time of the job; null when the kernel does not tell.
+    pub cpu_ms: Option<u64>,
+    /// Why the job had to wait, if it did. Waiting changes the duration, never the result.
+    pub wait_reasons: Vec<ReasonCode>,
+    /// The fixed limits of the job ([`LimitPolicy::canonical`]).
+    pub limits: String,
 }
 
 #[derive(Debug, Default)]
@@ -220,6 +276,12 @@ impl Account {
             }
             _ => Err(Exhausted::Counter { counter: c, limit, scope: self.scope }),
         }
+    }
+
+    /// Account `n` units of work that was already done: never refused.
+    fn record(&self, c: Counter, n: u64) {
+        let used = &mut self.lock().used[c.idx()];
+        *used = used.saturating_add(n);
     }
 
     /// Reserve up to `want[i]` per limited counter; unlimited parent counters reserve
@@ -272,8 +334,12 @@ struct Inner {
     policy: Arc<LimitPolicy>,
     grants: Grants,
     cancel: CancelToken,
-    started: Instant,
+    clock: Clock,
+    started: Duration,
+    permits: Permits,
     root: Account,
+    /// Time already recorded that does not fill a millisecond yet, per time counter (ns).
+    part_ns: [AtomicU64; N],
 }
 
 /// The one coordinated budget of a job. Cheap to clone; clones share the accounting.
@@ -291,7 +357,15 @@ fn unlimited() -> [u64; N] {
 }
 
 impl JobBudget {
-    pub(super) fn new(class: JobClass, policy: LimitPolicy, grants: Grants, cancel: CancelToken) -> Self {
+    /// The budget of a reading job in `manual` mode: the workers and limits of `cfg` as given.
+    pub fn manual(cfg: &crate::config::Config, cancel: CancelToken) -> Self {
+        let workers = cfg.scan.workers.max(1);
+        let grants = Grants { workers, inflight_reads: None, read_rate_bytes_per_s: None, memory_bytes: None };
+        Self::new(JobClass::Reader, LimitPolicy::from_config(cfg), grants, cancel, Clock::default())
+    }
+
+    /// The job starts now: its deadline counts from this call.
+    pub(super) fn new(class: JobClass, policy: LimitPolicy, grants: Grants, cancel: CancelToken, clock: Clock) -> Self {
         let mut limit = unlimited();
         if let Some(v) = policy.job.decoded_bytes {
             limit[Counter::DecodedBytes.idx()] = v;
@@ -302,10 +376,13 @@ impl JobBudget {
         JobBudget(Arc::new(Inner {
             class,
             policy: Arc::new(policy),
+            permits: Permits::new(grants.workers),
             grants,
             cancel,
-            started: Instant::now(),
+            started: clock.now(),
+            clock,
             root: Account::new(limit, Scope::Job),
+            part_ns: Default::default(),
         }))
     }
 
@@ -331,8 +408,68 @@ impl JobBudget {
         self.0.cancel.request_stop(reason)
     }
 
+    /// Why the job must stop, if it must. Every stop poll comes here. A passed deadline is
+    /// first recorded in the token, so what stops the work is always what the job reports.
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        if self.0.cancel.requested().is_none() && self.deadline_passed() {
+            self.stop(StopReason::Deadline);
+        }
+        self.0.cancel.stop_reason()
+    }
+
+    fn deadline_passed(&self) -> bool {
+        self.0.policy.job.max_duration_s.is_some_and(|s| self.elapsed() >= Duration::from_secs(s))
+    }
+
+    /// Time since the job started.
+    pub fn elapsed(&self) -> Duration {
+        self.0.clock.now().saturating_sub(self.0.started)
+    }
+
     fn stopped(&self) -> Result<(), Refusal> {
-        self.0.cancel.stop_reason().map_or(Ok(()), |r| Err(Refusal::Stopped(r)))
+        self.stop_reason().map_or(Ok(()), |r| Err(Refusal::Stopped(r)))
+    }
+
+    /// The permit that a worker holds while it processes one file. Waits while all permits
+    /// are taken; the wait is governor wait and counts in no limit of a file. An error means
+    /// that the job stops: the file is not started.
+    pub fn worker_permit(&self) -> Result<WorkerPermit<'_>, StopReason> {
+        if let Some(r) = self.stop_reason() {
+            return Err(r);
+        }
+        if let Some(p) = self.0.permits.try_take() {
+            return Ok(p);
+        }
+        let from = self.0.clock.now();
+        let permit = self.0.permits.wait(|| self.stop_reason().is_some());
+        self.record_time(Counter::GovernorWaitMs, self.0.clock.now().saturating_sub(from));
+        permit.ok_or_else(|| self.stop_reason().unwrap_or(StopReason::Deadline))
+    }
+
+    /// Let `n` workers run from now on, at least one and at most the pool of
+    /// [`Grants::workers`]. Changes the speed only. Returns the value in force. `manual`
+    /// mode never calls it.
+    pub fn set_worker_permits(&self, n: usize) -> usize {
+        self.0.permits.set_limit(n)
+    }
+
+    /// Workers that may run now, and those that do.
+    pub fn worker_permits(&self) -> (usize, usize) {
+        (self.0.permits.limit(), self.0.permits.in_use())
+    }
+
+    /// Account `n` units of work that was already done. Unlike [`JobBudget::charge`] it
+    /// is never refused: a stopped job still says what it used.
+    pub fn record(&self, c: Counter, n: u64) {
+        self.0.root.record(c, n);
+    }
+
+    /// [`JobBudget::record`] for a time counter; parts of a millisecond add up.
+    pub fn record_time(&self, c: Counter, d: Duration) {
+        const MS: u64 = 1_000_000;
+        let d = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX / 2);
+        let before = self.0.part_ns[c.idx()].fetch_add(d, Ordering::Relaxed);
+        self.record(c, before.wrapping_add(d) / MS - before / MS);
     }
 
     /// Charge `n` units of `c` to the job.
@@ -344,17 +481,58 @@ impl JobBudget {
     /// Carve the budget of one outer object (a scanned file) at depth 0.
     pub fn carve_object(&self) -> Result<ObjectBudget<'_>, Refusal> {
         self.stopped()?;
-        ObjectBudget::carve_from(&self.0.root, &self.0.cancel, &self.0.policy, 0)
+        self.open_object().map_err(Refusal::Exhausted)
+    }
+
+    /// [`JobBudget::carve_object`] for a file that a worker has already started: a stop that
+    /// arrives now is seen by the file's own polls, so the file still gets a result.
+    pub fn open_object(&self) -> Result<ObjectBudget<'_>, Exhausted> {
+        ObjectBudget::carve_from(&self.0.root, self, 0)
     }
 
     pub fn usage(&self) -> Usage {
         let (used, _, depth) = self.0.root.snapshot();
-        usage(&used, depth, self.0.started.elapsed().as_millis() as u64)
+        usage(&used, depth, self.elapsed().as_millis() as u64)
+    }
+
+    /// The resources of the job so far. `cpu_ms` is `None` if it could not be read: unknown
+    /// is never reported as zero.
+    pub fn report(&self, admitted: &super::admission::Admitted, cpu_ms: Option<u64>) -> ResourceReport {
+        let u = self.usage();
+        let waits = [(admitted.waited.is_zero(), ReasonCode::AdmissionDeferred), (u.governor_wait_ms == 0, ReasonCode::GovernorWait)];
+        ResourceReport {
+            workers: self.grants().workers,
+            max_duration_s: self.policy().job.max_duration_s,
+            coordination: admitted.coordination,
+            admission_wait_ms: admitted.waited.as_millis() as u64,
+            elapsed_ms: u.elapsed_ms,
+            processing_ms: u.processing_ms,
+            governor_wait_ms: u.governor_wait_ms,
+            cpu_ms,
+            wait_reasons: waits.into_iter().filter(|(none, _)| !none).map(|(_, code)| code).collect(),
+            limits: self.policy().canonical(),
+        }
     }
 
     /// Units reserved by live object budgets (0 once every carved budget is dropped).
     pub fn reserved(&self, c: Counter) -> u64 {
         self.0.root.snapshot().1[c.idx()]
+    }
+}
+
+/// Asks whether work on one file has to end early. Work whose length depends on the content
+/// asks this between blocks, never once per file. It asks the job, so a passed deadline is
+/// recorded in the job's token first. The default never stops (matching outside a scan).
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Option<JobBudget>);
+
+impl Stop {
+    pub fn of(job: &JobBudget) -> Self {
+        Stop(Some(job.clone()))
+    }
+
+    pub fn requested(&self) -> bool {
+        self.0.as_ref().is_some_and(|j| j.stop_reason().is_some())
     }
 }
 
@@ -382,11 +560,11 @@ fn usage(used: &[u64; N], max_depth: u32, elapsed_ms: u64) -> Usage {
 /// usage to the parent and returns the unused reservation (also on unwinding).
 pub struct ObjectBudget<'p> {
     parent: &'p Account,
-    cancel: &'p CancelToken,
-    policy: &'p LimitPolicy,
+    job: &'p JobBudget,
     account: Account,
     granted: [u64; N],
     depth: u32,
+    opened: Duration,
 }
 
 impl std::fmt::Debug for ObjectBudget<'_> {
@@ -396,9 +574,10 @@ impl std::fmt::Debug for ObjectBudget<'_> {
 }
 
 impl<'p> ObjectBudget<'p> {
-    fn carve_from(parent: &'p Account, cancel: &'p CancelToken, policy: &'p LimitPolicy, depth: u32) -> Result<Self, Refusal> {
+    fn carve_from(parent: &'p Account, job: &'p JobBudget, depth: u32) -> Result<Self, Exhausted> {
+        let policy = job.policy();
         if depth > policy.object.max_depth {
-            return Err(Refusal::Exhausted(Exhausted::Depth { limit: policy.object.max_depth }));
+            return Err(Exhausted::Depth { limit: policy.object.max_depth });
         }
         let mut want = unlimited();
         // Nested objects share the outer object's limits: only the outermost object
@@ -412,14 +591,40 @@ impl<'p> ObjectBudget<'p> {
         if let Some(s) = policy.object.stall_timeout_s {
             want[Counter::ProcessingMs.idx()] = s.saturating_mul(1000);
         }
-        let granted = parent.reserve(&want).map_err(Refusal::Exhausted)?;
+        let granted = parent.reserve(&want)?;
         let mut limit = granted;
         for c in Counter::ALL {
             if want[c.idx()] == u64::MAX {
                 limit[c.idx()] = u64::MAX;
             }
         }
-        Ok(ObjectBudget { parent, cancel, policy, account: Account::new(limit, Scope::Object), granted, depth })
+        Ok(ObjectBudget { parent, job, account: Account::new(limit, Scope::Object), granted, depth, opened: job.0.clock.now() })
+    }
+
+    /// Stop point inside the work on one file: refused once the job must stop or the file
+    /// has been worked on for longer than the stall limit.
+    pub fn poll(&self) -> Result<(), Refusal> {
+        self.job.stopped()?;
+        self.check_stall().map_err(Refusal::Exhausted)
+    }
+
+    /// The stall limit alone: elapsed processing time since the file was opened. A worker
+    /// has its permit by then, so governor wait is never part of it.
+    pub fn check_stall(&self) -> Result<(), Exhausted> {
+        let Some(s) = self.job.policy().object.stall_timeout_s else { return Ok(()) };
+        if self.processing() <= Duration::from_secs(s) {
+            return Ok(());
+        }
+        Err(Exhausted::Counter { counter: Counter::ProcessingMs, limit: s.saturating_mul(1000), scope: self.account.scope })
+    }
+
+    fn processing(&self) -> Duration {
+        self.job.0.clock.now().saturating_sub(self.opened)
+    }
+
+    /// Account `n` units of work that was already done (see [`JobBudget::record`]).
+    pub fn record(&self, c: Counter, n: u64) {
+        self.account.record(c, n);
     }
 
     pub fn depth(&self) -> u32 {
@@ -428,29 +633,25 @@ impl<'p> ObjectBudget<'p> {
 
     /// Charge `n` units of `c` to this object.
     pub fn charge(&self, c: Counter, n: u64) -> Result<(), Refusal> {
-        if let Some(r) = self.cancel.stop_reason() {
-            return Err(Refusal::Stopped(r));
-        }
+        self.job.stopped()?;
         self.account.charge(c, n).map_err(Refusal::Exhausted)
     }
 
     /// Carve the budget of a member nested in this object (depth + 1).
     pub fn carve(&self) -> Result<ObjectBudget<'_>, Refusal> {
-        if let Some(r) = self.cancel.stop_reason() {
-            return Err(Refusal::Stopped(r));
-        }
-        ObjectBudget::carve_from(&self.account, self.cancel, self.policy, self.depth + 1)
+        self.job.stopped()?;
+        ObjectBudget::carve_from(&self.account, self.job, self.depth + 1).map_err(Refusal::Exhausted)
     }
 
     /// Check one decoder allocation before it is made (never sized from a declared size).
     pub fn check_alloc(&self, bytes: u64) -> Result<(), Exhausted> {
-        let limit = self.policy.object.decoder_alloc_bytes;
+        let limit = self.job.policy().object.decoder_alloc_bytes;
         if bytes > limit { Err(Exhausted::Allocation { limit }) } else { Ok(()) }
     }
 
     /// Check the decompression ratio after `decoded` bytes from `input` bytes.
     pub fn check_ratio(&self, input: u64, decoded: u64) -> Result<(), Exhausted> {
-        let r = self.policy.object.ratio;
+        let r = self.job.policy().object.ratio;
         if decoded <= r.after_bytes {
             return Ok(());
         }
@@ -467,6 +668,10 @@ impl Drop for ObjectBudget<'_> {
     fn drop(&mut self) {
         let (used, _, depth) = self.account.snapshot();
         self.parent.settle(&self.granted, &used, depth.max(self.depth));
+        // Members are worked on inside the time of the outermost object.
+        if self.depth == 0 {
+            self.job.record_time(Counter::ProcessingMs, self.processing());
+        }
     }
 }
 
@@ -474,10 +679,15 @@ impl Drop for ObjectBudget<'_> {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::governor::clock::FakeClock;
 
     fn budget(policy: LimitPolicy) -> JobBudget {
+        fake(policy, &FakeClock::new())
+    }
+
+    fn fake(policy: LimitPolicy, clock: &FakeClock) -> JobBudget {
         let grants = Grants { workers: 2, inflight_reads: None, read_rate_bytes_per_s: None, memory_bytes: None };
-        JobBudget::new(JobClass::Reader, policy, grants, CancelToken::new())
+        JobBudget::new(JobClass::Reader, policy, grants, CancelToken::new(), clock.clock())
     }
 
     fn policy() -> LimitPolicy {
@@ -486,6 +696,22 @@ mod tests {
         p.object.max_entries = 10;
         p.job.decoded_bytes = Some(250);
         p
+    }
+
+    #[test]
+    fn work_on_content_sees_every_stop_of_the_job_and_a_deadline_is_recorded() {
+        let mut p = policy();
+        p.job.max_duration_s = Some(5);
+        let clock = FakeClock::new();
+        let b = fake(p, &clock);
+        let stop = Stop::of(&b);
+        assert!(!stop.requested() && !Stop::default().requested());
+        clock.advance(Duration::from_secs(5));
+        assert!(stop.requested());
+        assert_eq!(b.cancel().stop_reason(), Some(StopReason::Deadline), "the token has it");
+        let b = budget(policy());
+        b.cancel().request(15);
+        assert!(Stop::of(&b).requested());
     }
 
     #[test]
@@ -582,6 +808,136 @@ mod tests {
         let o = b.carve_object();
         let Ok(o) = o.as_ref() else { unreachable!() };
         assert_eq!(o.charge(Counter::ProcessingMs, u64::MAX / 2), Ok(()));
+    }
+
+    #[test]
+    fn the_deadline_is_recorded_in_the_one_token_by_the_first_poll_after_it() {
+        let clock = FakeClock::new();
+        clock.advance(Duration::from_secs(1000)); // Only time since the job started counts.
+        let mut p = policy();
+        p.job.max_duration_s = Some(60);
+        let b = fake(p, &clock);
+        clock.advance(Duration::from_millis(59_999));
+        assert_eq!(b.stop_reason(), None);
+        assert!(b.worker_permit().is_ok());
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(b.cancel().stop_reason(), None, "nobody has looked yet");
+        assert_eq!(b.stop_reason(), Some(StopReason::Deadline));
+        assert_eq!(b.cancel().stop_reason(), Some(StopReason::Deadline), "what stops the job is what it reports");
+        assert_eq!(b.worker_permit().err(), Some(StopReason::Deadline));
+        assert_eq!(b.usage().elapsed_ms, 60_000);
+    }
+
+    #[test]
+    fn a_signal_before_the_deadline_stays_the_reason_and_no_deadline_never_stops() {
+        let clock = FakeClock::new();
+        let mut p = policy();
+        p.job.max_duration_s = Some(1);
+        let b = fake(p, &clock);
+        b.cancel().request(15);
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(b.stop_reason(), Some(StopReason::Caller(15)));
+        let free = fake(policy(), &clock);
+        clock.advance(Duration::from_secs(u64::from(u32::MAX)));
+        assert_eq!(free.stop_reason(), None);
+    }
+
+    #[test]
+    fn governor_wait_is_recorded_and_never_part_of_processing_time() {
+        let clock = FakeClock::new();
+        let mut p = policy();
+        p.object.stall_timeout_s = Some(1);
+        let b = fake(p, &clock);
+        assert_eq!(b.set_worker_permits(1), 1);
+        let held = b.worker_permit().ok();
+        assert_eq!(b.worker_permits(), (1, 1));
+        std::thread::scope(|s| {
+            // Every look at the clock while waiting takes ten seconds.
+            clock.step_per_reading(Duration::from_secs(10));
+            let t = s.spawn(|| {
+                let permit = b.worker_permit();
+                clock.step_per_reading(Duration::ZERO);
+                let o = b.open_object();
+                permit.is_ok() && o.is_ok_and(|o| o.poll().is_ok())
+            });
+            std::thread::sleep(Duration::from_millis(5));
+            drop(held);
+            assert!(t.join().unwrap_or(false), "a file that waited has its full processing time left");
+        });
+        let u = b.usage();
+        assert_eq!(u.processing_ms, 0);
+        assert_eq!(b.worker_permits(), (1, 0));
+    }
+
+    #[test]
+    fn a_worker_that_waits_sees_the_deadline_and_its_wait_is_recorded() {
+        let clock = FakeClock::new();
+        let mut p = policy();
+        p.job.max_duration_s = Some(60);
+        let b = fake(p, &clock);
+        b.set_worker_permits(1);
+        let held = b.worker_permit();
+        assert!(held.is_ok());
+        clock.step_per_reading(Duration::from_secs(20));
+        assert_eq!(b.worker_permit().err(), Some(StopReason::Deadline), "no permit ever comes free");
+        clock.step_per_reading(Duration::ZERO);
+        assert!(b.usage().governor_wait_ms >= 40_000, "{:?}", b.usage());
+        assert_eq!(b.usage().processing_ms, 0);
+    }
+
+    #[test]
+    fn a_stalled_file_is_refused_with_its_own_reason_and_the_job_goes_on() {
+        let clock = FakeClock::new();
+        let mut p = policy();
+        p.object.stall_timeout_s = Some(2);
+        let b = fake(p, &clock);
+        {
+            let o = b.open_object();
+            let Ok(o) = o.as_ref() else { unreachable!() };
+            clock.advance(Duration::from_secs(2));
+            assert_eq!(o.poll(), Ok(()));
+            clock.advance(Duration::from_nanos(1));
+            let Err(r) = o.poll() else { unreachable!() };
+            assert_eq!(r.file_reason(), Some(Reason::StalledTimeout));
+        }
+        assert_eq!(b.stop_reason(), None);
+        assert_eq!(b.open_object().map(|o| o.poll()), Ok(Ok(())), "the next file starts at zero");
+        assert_eq!(b.usage().processing_ms, 2000);
+    }
+
+    #[test]
+    fn parts_of_a_millisecond_add_up_and_recording_survives_a_stop() {
+        let clock = FakeClock::new();
+        let b = fake(policy(), &clock);
+        for _ in 0..2500 {
+            let o = b.open_object();
+            clock.advance(Duration::from_micros(1));
+            drop(o);
+        }
+        assert_eq!(b.usage().processing_ms, 2, "2500 files of one microsecond");
+        b.stop(StopReason::Deadline);
+        let o = b.open_object();
+        if let Ok(o) = &o {
+            assert_eq!(o.poll(), Err(Refusal::Stopped(StopReason::Deadline)));
+            o.record(Counter::BytesRead, 7);
+        }
+        drop(o);
+        assert_eq!(b.usage().bytes_read, 7);
+    }
+
+    #[test]
+    fn a_refusal_names_the_reason_of_the_file() {
+        for e in [
+            Exhausted::Counter { counter: Counter::MatchWork, limit: 1, scope: Scope::Object },
+            Exhausted::Counter { counter: Counter::HoleBytes, limit: 1, scope: Scope::Object },
+            Exhausted::Counter { counter: Counter::ProcessingMs, limit: 1, scope: Scope::Object },
+            Exhausted::Counter { counter: Counter::CpuMs, limit: 1, scope: Scope::Object },
+            Exhausted::Depth { limit: 1 },
+        ] {
+            assert_eq!(e.reason().incomplete_key(), Some(e.file_reason()), "{e:?}");
+        }
+        assert_eq!(Refusal::Stopped(StopReason::Deadline).file_reason(), Some(Reason::DeadlineReached));
+        assert_eq!(Refusal::Stopped(StopReason::Caller(15)).file_reason(), None);
     }
 
     #[test]

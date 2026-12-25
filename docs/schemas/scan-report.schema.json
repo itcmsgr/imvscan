@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:scan-report:0.6",
+  "$id": "urn:imvscan:schema:scan-report:0.7",
   "title": "imvscan scan --format json; report show output",
   "description": "JSON written to stdout by `imvscan scan --format json; report show`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "type": "object",
   "properties": {
     "schema_version": {
-      "const": "0.6"
+      "const": "0.7"
     },
     "scan_id": {
       "type": "string"
@@ -28,6 +28,12 @@
       }
     },
     "roots_given": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missing_paths": {
       "type": "array",
       "items": {
         "type": "string"
@@ -94,6 +100,9 @@
         },
         "full": {
           "type": "boolean"
+        },
+        "php_analysis": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -131,7 +140,8 @@
         0,
         1,
         2,
-        4
+        4,
+        5
       ]
     },
     "files": {
@@ -158,12 +168,131 @@
         "code": {
           "type": "integer",
           "minimum": 0
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "cancelled",
+            "deadline",
+            "memory_abort",
+            "pause_bound",
+            "disk_floor"
+          ]
         }
       },
       "required": [
         "code"
       ],
       "additionalProperties": false
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "workers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_duration_s": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coordination": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "shared",
+                "exclusive",
+                "none"
+              ]
+            },
+            "cause": {
+              "type": "string",
+              "enum": [
+                "topology_unresolved",
+                "lock_dir_not_tmpfs",
+                "ledger_unusable",
+                "live_job_without_entry",
+                "boottime_unavailable",
+                "insufficient_telemetry",
+                "administrator_exclusive",
+                "not_implemented"
+              ]
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        "admission_wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "processing_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "governor_wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cpu_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wait_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "ADMISSION_DEFERRED",
+              "GOVERNOR_WAIT"
+            ]
+          }
+        },
+        "limits": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workers",
+        "max_duration_s",
+        "coordination",
+        "admission_wait_ms",
+        "elapsed_ms",
+        "processing_ms",
+        "governor_wait_ms",
+        "cpu_ms",
+        "wait_reasons",
+        "limits"
+      ],
+      "additionalProperties": false
+    },
+    "baseline_integrity": {
+      "$ref": "#/$defs/baseline_integrity"
+    },
+    "cms_integrity": {
+      "$ref": "#/$defs/cms_integrity"
     },
     "duplicates": {
       "$ref": "#/$defs/duplicates"
@@ -191,7 +320,8 @@
                   "not_checked",
                   "container_not_unpacked",
                   "normalized_view_missing",
-                  "not_known"
+                  "not_known",
+                  "provider_not_used"
                 ]
               }
             },
@@ -213,6 +343,12 @@
         "omitted"
       ],
       "additionalProperties": false
+    },
+    "observations": {
+      "$ref": "#/$defs/observations"
+    },
+    "php_analysis": {
+      "$ref": "#/$defs/php_analysis"
     },
     "scope_coverage": {
       "$ref": "#/$defs/scope_coverage"
@@ -307,6 +443,1250 @@
       ],
       "additionalProperties": false
     },
+    "baseline_integrity": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "created",
+            "not_created",
+            "compared"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "seal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "directory": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "path_hex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "directories": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "links": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unexpected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverifiable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_reached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verified_to_review": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "type",
+                    "content",
+                    "target",
+                    "mode",
+                    "owner",
+                    "group"
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "changed_during_scan",
+                  "permission_denied",
+                  "io_error",
+                  "not_read_completely",
+                  "directory_not_listed",
+                  "directory_not_in_baseline",
+                  "mount_changed",
+                  "not_in_baseline"
+                ]
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              },
+              "same_content_as": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "before": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              },
+              "now": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "integrity"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "verified_to_review_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified_listed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "type",
+                    "content",
+                    "target",
+                    "mode",
+                    "owner",
+                    "group"
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "changed_during_scan",
+                  "permission_denied",
+                  "io_error",
+                  "not_read_completely",
+                  "directory_not_listed",
+                  "directory_not_in_baseline",
+                  "mount_changed",
+                  "not_in_baseline"
+                ]
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              },
+              "same_content_as": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "before": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              },
+              "now": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "integrity"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unexpected_listed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "type",
+                    "content",
+                    "target",
+                    "mode",
+                    "owner",
+                    "group"
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "changed_during_scan",
+                  "permission_denied",
+                  "io_error",
+                  "not_read_completely",
+                  "directory_not_listed",
+                  "directory_not_in_baseline",
+                  "mount_changed",
+                  "not_in_baseline"
+                ]
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              },
+              "same_content_as": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "before": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              },
+              "now": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "integrity"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "missing_listed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "type",
+                    "content",
+                    "target",
+                    "mode",
+                    "owner",
+                    "group"
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "changed_during_scan",
+                  "permission_denied",
+                  "io_error",
+                  "not_read_completely",
+                  "directory_not_listed",
+                  "directory_not_in_baseline",
+                  "mount_changed",
+                  "not_in_baseline"
+                ]
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              },
+              "same_content_as": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "before": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              },
+              "now": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "integrity"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unverifiable_listed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "type",
+                    "content",
+                    "target",
+                    "mode",
+                    "owner",
+                    "group"
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "changed_during_scan",
+                  "permission_denied",
+                  "io_error",
+                  "not_read_completely",
+                  "directory_not_listed",
+                  "directory_not_in_baseline",
+                  "mount_changed",
+                  "not_in_baseline"
+                ]
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              },
+              "same_content_as": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "before": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              },
+              "now": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory",
+                      "link",
+                      "other"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "uid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "gid": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified_at": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "path_hex": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "kind",
+                  "mode",
+                  "uid",
+                  "gid",
+                  "modified_at"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "integrity"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "detected_when_created": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "detection": {
+                "type": "string",
+                "enum": [
+                  "DETECTED",
+                  "SUSPICIOUS",
+                  "TEST_FILE",
+                  "NO_DETECTION",
+                  "NOT_SCANNED",
+                  "ERROR"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "detection"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "detected_when_created_total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "note",
+        "action",
+        "name",
+        "seal",
+        "directory",
+        "created_at",
+        "entries",
+        "files",
+        "directories",
+        "links",
+        "other",
+        "incomplete_entries",
+        "complete",
+        "problem",
+        "verified",
+        "modified",
+        "unexpected",
+        "missing",
+        "unverifiable",
+        "not_reached",
+        "verified_to_review",
+        "verified_to_review_total",
+        "modified_listed",
+        "unexpected_listed",
+        "missing_listed",
+        "unverifiable_listed",
+        "detected_when_created",
+        "detected_when_created_total"
+      ],
+      "additionalProperties": false
+    },
     "build": {
       "type": "object",
       "properties": {
@@ -340,6 +1720,1666 @@
       ],
       "additionalProperties": false
     },
+    "cms_integrity": {
+      "type": "object",
+      "properties": {
+        "files_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_unexpected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_unverifiable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "note": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "used",
+                  "not_needed",
+                  "unusable"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "directory",
+                  "checksum_list"
+                ]
+              },
+              "application": {
+                "type": "string",
+                "enum": [
+                  "wordpress",
+                  "joomla",
+                  "drupal",
+                  "prestashop"
+                ]
+              },
+              "version": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "hash": {
+                "type": "string",
+                "enum": [
+                  "md5",
+                  "sha256"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "store": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "path_hex": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "publisher_names": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "plugin",
+                  "theme"
+                ]
+              },
+              "date": {
+                "type": "string"
+              },
+              "names": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "age_days": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "old": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "date",
+              "names",
+              "age_days",
+              "old"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "applications_found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_unverifiable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_without_reference": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications_not_compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unassigned_php_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "php_files_not_compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packages_found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packages_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packages_modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packages_unverifiable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applications": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "files_verified": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files_modified": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files_missing": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files_unexpected": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files_unverifiable": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "application": {
+                "type": "string",
+                "enum": [
+                  "wordpress",
+                  "joomla",
+                  "drupal",
+                  "prestashop"
+                ]
+              },
+              "version": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "integrity": {
+                "type": "string",
+                "enum": [
+                  "VERIFIED",
+                  "MODIFIED",
+                  "UNEXPECTED",
+                  "MISSING",
+                  "UNVERIFIABLE"
+                ]
+              },
+              "integrity_gap": {
+                "type": "string",
+                "enum": [
+                  "incomplete",
+                  "no_reference",
+                  "not_compared"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "reference": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "path_hex": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              "probable_cause": {
+                "type": "string"
+              },
+              "hash": {
+                "type": "string",
+                "enum": [
+                  "md5",
+                  "sha256"
+                ]
+              },
+              "verified_to_review_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "verified_to_review": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFIED",
+                        "MODIFIED",
+                        "UNEXPECTED",
+                        "MISSING",
+                        "UNVERIFIABLE"
+                      ]
+                    },
+                    "detection": {
+                      "type": "string",
+                      "enum": [
+                        "DETECTED",
+                        "SUSPICIOUS",
+                        "TEST_FILE",
+                        "NO_DETECTION",
+                        "NOT_SCANNED",
+                        "ERROR"
+                      ]
+                    },
+                    "remark": {
+                      "type": "string",
+                      "enum": [
+                        "settings_file",
+                        "drop_in"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "symbolic_link",
+                        "not_a_regular_file",
+                        "other_file_system",
+                        "permission_denied",
+                        "changed_while_read",
+                        "not_read_completely",
+                        "stopped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "integrity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "modified": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFIED",
+                        "MODIFIED",
+                        "UNEXPECTED",
+                        "MISSING",
+                        "UNVERIFIABLE"
+                      ]
+                    },
+                    "detection": {
+                      "type": "string",
+                      "enum": [
+                        "DETECTED",
+                        "SUSPICIOUS",
+                        "TEST_FILE",
+                        "NO_DETECTION",
+                        "NOT_SCANNED",
+                        "ERROR"
+                      ]
+                    },
+                    "remark": {
+                      "type": "string",
+                      "enum": [
+                        "settings_file",
+                        "drop_in"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "symbolic_link",
+                        "not_a_regular_file",
+                        "other_file_system",
+                        "permission_denied",
+                        "changed_while_read",
+                        "not_read_completely",
+                        "stopped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "integrity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "missing": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFIED",
+                        "MODIFIED",
+                        "UNEXPECTED",
+                        "MISSING",
+                        "UNVERIFIABLE"
+                      ]
+                    },
+                    "detection": {
+                      "type": "string",
+                      "enum": [
+                        "DETECTED",
+                        "SUSPICIOUS",
+                        "TEST_FILE",
+                        "NO_DETECTION",
+                        "NOT_SCANNED",
+                        "ERROR"
+                      ]
+                    },
+                    "remark": {
+                      "type": "string",
+                      "enum": [
+                        "settings_file",
+                        "drop_in"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "symbolic_link",
+                        "not_a_regular_file",
+                        "other_file_system",
+                        "permission_denied",
+                        "changed_while_read",
+                        "not_read_completely",
+                        "stopped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "integrity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "unexpected": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFIED",
+                        "MODIFIED",
+                        "UNEXPECTED",
+                        "MISSING",
+                        "UNVERIFIABLE"
+                      ]
+                    },
+                    "detection": {
+                      "type": "string",
+                      "enum": [
+                        "DETECTED",
+                        "SUSPICIOUS",
+                        "TEST_FILE",
+                        "NO_DETECTION",
+                        "NOT_SCANNED",
+                        "ERROR"
+                      ]
+                    },
+                    "remark": {
+                      "type": "string",
+                      "enum": [
+                        "settings_file",
+                        "drop_in"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "symbolic_link",
+                        "not_a_regular_file",
+                        "other_file_system",
+                        "permission_denied",
+                        "changed_while_read",
+                        "not_read_completely",
+                        "stopped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "integrity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "unverifiable": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "VERIFIED",
+                        "MODIFIED",
+                        "UNEXPECTED",
+                        "MISSING",
+                        "UNVERIFIABLE"
+                      ]
+                    },
+                    "detection": {
+                      "type": "string",
+                      "enum": [
+                        "DETECTED",
+                        "SUSPICIOUS",
+                        "TEST_FILE",
+                        "NO_DETECTION",
+                        "NOT_SCANNED",
+                        "ERROR"
+                      ]
+                    },
+                    "remark": {
+                      "type": "string",
+                      "enum": [
+                        "settings_file",
+                        "drop_in"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "symbolic_link",
+                        "not_a_regular_file",
+                        "other_file_system",
+                        "permission_denied",
+                        "changed_while_read",
+                        "not_read_completely",
+                        "stopped"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "integrity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "unassigned_php": {
+                "type": "object",
+                "properties": {
+                  "complete": {
+                    "type": "boolean"
+                  },
+                  "php_files": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "detected": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "suspicious": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "web_root": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "type": "string",
+                          "enum": [
+                            "VERIFIED",
+                            "MODIFIED",
+                            "UNEXPECTED",
+                            "MISSING",
+                            "UNVERIFIABLE"
+                          ]
+                        },
+                        "detection": {
+                          "type": "string",
+                          "enum": [
+                            "DETECTED",
+                            "SUSPICIOUS",
+                            "TEST_FILE",
+                            "NO_DETECTION",
+                            "NOT_SCANNED",
+                            "ERROR"
+                          ]
+                        },
+                        "remark": {
+                          "type": "string",
+                          "enum": [
+                            "settings_file",
+                            "drop_in"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "symbolic_link",
+                            "not_a_regular_file",
+                            "other_file_system",
+                            "permission_denied",
+                            "changed_while_read",
+                            "not_read_completely",
+                            "stopped"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "integrity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "web_root_total": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "wp_content": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "type": "string",
+                          "enum": [
+                            "VERIFIED",
+                            "MODIFIED",
+                            "UNEXPECTED",
+                            "MISSING",
+                            "UNVERIFIABLE"
+                          ]
+                        },
+                        "detection": {
+                          "type": "string",
+                          "enum": [
+                            "DETECTED",
+                            "SUSPICIOUS",
+                            "TEST_FILE",
+                            "NO_DETECTION",
+                            "NOT_SCANNED",
+                            "ERROR"
+                          ]
+                        },
+                        "remark": {
+                          "type": "string",
+                          "enum": [
+                            "settings_file",
+                            "drop_in"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "symbolic_link",
+                            "not_a_regular_file",
+                            "other_file_system",
+                            "permission_denied",
+                            "changed_while_read",
+                            "not_read_completely",
+                            "stopped"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "integrity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "wp_content_total": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "must_use_plugins": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "type": "string",
+                          "enum": [
+                            "VERIFIED",
+                            "MODIFIED",
+                            "UNEXPECTED",
+                            "MISSING",
+                            "UNVERIFIABLE"
+                          ]
+                        },
+                        "detection": {
+                          "type": "string",
+                          "enum": [
+                            "DETECTED",
+                            "SUSPICIOUS",
+                            "TEST_FILE",
+                            "NO_DETECTION",
+                            "NOT_SCANNED",
+                            "ERROR"
+                          ]
+                        },
+                        "remark": {
+                          "type": "string",
+                          "enum": [
+                            "settings_file",
+                            "drop_in"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "symbolic_link",
+                            "not_a_regular_file",
+                            "other_file_system",
+                            "permission_denied",
+                            "changed_while_read",
+                            "not_read_completely",
+                            "stopped"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "integrity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "must_use_plugins_total": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "directories": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "files": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "php_files": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "packages": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "detected": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "suspicious": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "examples": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "files",
+                        "php_files",
+                        "detected",
+                        "suspicious",
+                        "examples"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "directories_total": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "php_verified": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "php_without_code": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "php_in_observed_places": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "php_in_packages": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "other_applications": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "not_examined": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "complete",
+                  "php_files",
+                  "detected",
+                  "suspicious",
+                  "web_root",
+                  "web_root_total",
+                  "wp_content",
+                  "wp_content_total",
+                  "must_use_plugins",
+                  "must_use_plugins_total",
+                  "directories",
+                  "directories_total",
+                  "php_verified",
+                  "php_without_code",
+                  "php_in_observed_places",
+                  "php_in_packages",
+                  "other_applications",
+                  "not_examined"
+                ],
+                "additionalProperties": false
+              },
+              "php_not_compared": {
+                "type": "object",
+                "properties": {
+                  "php_files": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "detected": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "suspicious": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "examples": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "type": "string",
+                          "enum": [
+                            "VERIFIED",
+                            "MODIFIED",
+                            "UNEXPECTED",
+                            "MISSING",
+                            "UNVERIFIABLE"
+                          ]
+                        },
+                        "detection": {
+                          "type": "string",
+                          "enum": [
+                            "DETECTED",
+                            "SUSPICIOUS",
+                            "TEST_FILE",
+                            "NO_DETECTION",
+                            "NOT_SCANNED",
+                            "ERROR"
+                          ]
+                        },
+                        "remark": {
+                          "type": "string",
+                          "enum": [
+                            "settings_file",
+                            "drop_in"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "symbolic_link",
+                            "not_a_regular_file",
+                            "other_file_system",
+                            "permission_denied",
+                            "changed_while_read",
+                            "not_read_completely",
+                            "stopped"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "integrity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "typical_files": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "typical_files_found": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "few_typical_files": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "php_files",
+                  "detected",
+                  "suspicious",
+                  "examples",
+                  "typical_files",
+                  "typical_files_found",
+                  "few_typical_files"
+                ],
+                "additionalProperties": false
+              },
+              "packages": {
+                "type": "object",
+                "properties": {
+                  "found": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "verified": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "modified": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unverifiable": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "listed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "path_hex": {
+                          "type": "string"
+                        },
+                        "files_verified": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "files_modified": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "files_missing": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "files_unexpected": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "files_unverifiable": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "plugin",
+                            "theme"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "type": "string",
+                          "enum": [
+                            "VERIFIED",
+                            "MODIFIED",
+                            "UNEXPECTED",
+                            "MISSING",
+                            "UNVERIFIABLE"
+                          ]
+                        },
+                        "integrity_gap": {
+                          "type": "string",
+                          "enum": [
+                            "incomplete",
+                            "no_reference",
+                            "not_compared"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "reference": {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string"
+                            },
+                            "path_hex": {
+                              "type": "string"
+                            },
+                            "source": {
+                              "type": "string",
+                              "enum": [
+                                "application_release",
+                                "publisher_list",
+                                "own_copy"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "source"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "hash": {
+                          "type": "string",
+                          "enum": [
+                            "md5",
+                            "sha256"
+                          ]
+                        },
+                        "name_in_publisher_list": {
+                          "type": "boolean"
+                        },
+                        "files": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "php_files": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "detected": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "suspicious": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "verified_to_review_total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "verified_to_review": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "modified": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "missing": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "unexpected": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "unverifiable": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "path_hex": {
+                                "type": "string"
+                              },
+                              "integrity": {
+                                "type": "string",
+                                "enum": [
+                                  "VERIFIED",
+                                  "MODIFIED",
+                                  "UNEXPECTED",
+                                  "MISSING",
+                                  "UNVERIFIABLE"
+                                ]
+                              },
+                              "detection": {
+                                "type": "string",
+                                "enum": [
+                                  "DETECTED",
+                                  "SUSPICIOUS",
+                                  "TEST_FILE",
+                                  "NO_DETECTION",
+                                  "NOT_SCANNED",
+                                  "ERROR"
+                                ]
+                              },
+                              "remark": {
+                                "type": "string",
+                                "enum": [
+                                  "settings_file",
+                                  "drop_in"
+                                ]
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "symbolic_link",
+                                  "not_a_regular_file",
+                                  "other_file_system",
+                                  "permission_denied",
+                                  "changed_while_read",
+                                  "not_read_completely",
+                                  "stopped"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "integrity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "files_verified",
+                        "files_modified",
+                        "files_missing",
+                        "files_unexpected",
+                        "files_unverifiable",
+                        "kind",
+                        "integrity",
+                        "files",
+                        "php_files",
+                        "detected",
+                        "suspicious",
+                        "verified_to_review_total",
+                        "verified_to_review",
+                        "modified",
+                        "missing",
+                        "unexpected",
+                        "unverifiable"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "found",
+                  "verified",
+                  "modified",
+                  "unverifiable",
+                  "listed"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "files_verified",
+              "files_modified",
+              "files_missing",
+              "files_unexpected",
+              "files_unverifiable",
+              "application",
+              "integrity",
+              "verified_to_review_total",
+              "verified_to_review",
+              "modified",
+              "missing",
+              "unexpected",
+              "unverifiable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "applications_omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files_verified",
+        "files_modified",
+        "files_missing",
+        "files_unexpected",
+        "files_unverifiable",
+        "note",
+        "complete",
+        "references",
+        "publisher_names",
+        "applications_found",
+        "applications_verified",
+        "applications_modified",
+        "applications_unverifiable",
+        "applications_incomplete",
+        "applications_without_reference",
+        "applications_not_compared",
+        "unassigned_php_files",
+        "php_files_not_compared",
+        "packages_found",
+        "packages_verified",
+        "packages_modified",
+        "packages_unverifiable",
+        "files_read",
+        "bytes_read",
+        "applications",
+        "applications_omitted"
+      ],
+      "additionalProperties": false
+    },
     "counts": {
       "type": "object",
       "properties": {
@@ -367,6 +3407,21 @@
           "type": "integer",
           "minimum": 0
         },
+        "files_suspicious": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_test": {
+          "type": "integer",
+          "minimum": 0
+        },
         "files_cache_hit": {
           "type": "integer",
           "minimum": 0
@@ -379,12 +3434,159 @@
           "type": "integer",
           "minimum": 0
         },
+        "other_findings": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "findings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "by_class": {
+              "type": "object",
+              "properties": {
+                "pua": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "findings": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                },
+                "vulnerability": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "findings": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                },
+                "pua_or_vulnerability": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "findings": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                },
+                "spam": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "findings": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "pua",
+                "vulnerability",
+                "pua_or_vulnerability",
+                "spam"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "files",
+            "findings",
+            "by_class"
+          ],
+          "additionalProperties": false
+        },
         "detections_by_provider": {
           "type": "object",
           "additionalProperties": {
             "type": "integer",
             "minimum": 0
           }
+        },
+        "detection_status": {
+          "type": "object",
+          "properties": {
+            "detected": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "suspicious": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "test_file": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "no_detection": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "not_scanned": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "detected",
+            "suspicious",
+            "no_detection",
+            "not_scanned",
+            "error"
+          ],
+          "additionalProperties": false
         },
         "by_verdict": {
           "type": "object",
@@ -442,11 +3644,27 @@
               "type": "integer",
               "minimum": 0
             },
+            "deadline_reached": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stalled_timeout": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "adapter_budget": {
+              "type": "integer",
+              "minimum": 0
+            },
             "yara_error": {
               "type": "integer",
               "minimum": 0
             },
             "content_incomplete": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php_analysis_incomplete": {
               "type": "integer",
               "minimum": 0
             }
@@ -533,6 +3751,12 @@
         },
         "container_paths_truncated": {
           "type": "boolean"
+        },
+        "providers_not_used": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -668,6 +3892,14 @@
           "type": "integer",
           "minimum": 0
         },
+        "groups_in_several_sites": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups_to_review": {
+          "type": "integer",
+          "minimum": 0
+        },
         "recoverable_bytes": {
           "type": "integer",
           "minimum": 0
@@ -742,6 +3974,49 @@
               },
               "physical_sharing_unknown": {
                 "type": "boolean"
+              },
+              "copies_detected": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "copies_suspicious": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sites_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sites": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "rule": {
+                      "type": "string",
+                      "enum": [
+                        "application",
+                        "directory"
+                      ]
+                    },
+                    "copies": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "rule",
+                    "copies"
+                  ],
+                  "additionalProperties": false
+                }
               },
               "copies": {
                 "type": "array",
@@ -872,6 +4147,25 @@
       ],
       "additionalProperties": false
     },
+    "excluded_provider": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
     "file_coverage": {
       "type": "string",
       "enum": [
@@ -921,6 +4215,21 @@
           "items": {
             "$ref": "#/$defs/finding"
           }
+        },
+        "other_findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "suspicious": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/suspicion"
+          }
+        },
+        "test_file": {
+          "$ref": "#/$defs/test_file"
         },
         "cache": {
           "type": "string",
@@ -1008,6 +4317,15 @@
           "enum": [
             "normalized_text",
             "normalized_html"
+          ]
+        },
+        "class": {
+          "type": "string",
+          "enum": [
+            "pua",
+            "vulnerability",
+            "pua_or_vulnerability",
+            "spam"
           ]
         }
       },
@@ -1105,11 +4423,431 @@
       ],
       "additionalProperties": false
     },
+    "not_used": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "settings_invalid",
+            "not_recorded"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules_not_used": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_generation": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "reasons",
+        "rules_not_used",
+        "in_generation"
+      ],
+      "additionalProperties": false
+    },
+    "observations": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "files_examined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_reused_from_cache": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_fully_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compiled_templates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_observed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "code_with_image_extension": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php_tag_in_image_file": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php_in_upload_directory": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php_in_image_directory": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php_in_cache_directory": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "code_with_image_extension",
+            "php_tag_in_image_file",
+            "php_in_upload_directory",
+            "php_in_image_directory",
+            "php_in_cache_directory"
+          ],
+          "additionalProperties": false
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "observations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "code_with_image_extension",
+                        "php_tag_in_image_file",
+                        "php_in_upload_directory",
+                        "php_in_image_directory",
+                        "php_in_cache_directory"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "detected": {
+                "type": "boolean"
+              },
+              "detected_in_same_directory": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "observations",
+              "detected",
+              "detected_in_same_directory"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "files_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "same_content": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "files": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sites": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "path_hex": {
+                      "type": "string"
+                    },
+                    "site": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "site",
+                    "files"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "sites_omitted": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "reason",
+              "files",
+              "sites",
+              "examples",
+              "sites_omitted"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "same_content_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detections_not_compared": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "note",
+        "complete",
+        "files_examined",
+        "files_reused_from_cache",
+        "files_not_fully_read",
+        "compiled_templates",
+        "files_observed",
+        "counts",
+        "files",
+        "files_omitted",
+        "same_content",
+        "same_content_omitted",
+        "files_not_compared",
+        "detections_not_compared"
+      ],
+      "additionalProperties": false
+    },
     "overview": {
       "type": "object",
       "properties": {
         "headline": {
           "type": "string"
+        },
+        "statements": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "scan_completion"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "complete",
+                      "stopped"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "detection_result"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "no_match",
+                      "test_file",
+                      "suspicious",
+                      "detected"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "detection_coverage"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "limited",
+                      "incomplete",
+                      "not_recorded"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "cms_integrity"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "not_requested",
+                      "incomplete",
+                      "no_application",
+                      "verified",
+                      "modified"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "provider_availability"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "complete",
+                      "limited",
+                      "incomplete",
+                      "not_recorded"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "const": "baseline_integrity"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "created",
+                      "not_created",
+                      "verified",
+                      "modified",
+                      "incomplete"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "state",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
         },
         "attention": {
           "type": "array",
@@ -1144,7 +4882,8 @@
                   "incomplete",
                   "policy",
                   "not_unpacked",
-                  "rules"
+                  "rules",
+                  "analysis"
                 ]
               },
               "count": {
@@ -1244,6 +4983,315 @@
       ],
       "additionalProperties": false
     },
+    "php_analysis": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "files_analysed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_without_php": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_by_limit": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "nesting": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "strings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "names": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "work": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "time": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stopped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unterminated": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "input",
+            "tokens",
+            "nesting",
+            "strings",
+            "names",
+            "work",
+            "time",
+            "stopped",
+            "unterminated"
+          ],
+          "additionalProperties": false
+        },
+        "documents_unterminated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_reused_from_cache": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_not_fully_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_observed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_with_suspicious": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_with_informational": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "request_data_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "request_data_reaches_include": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "request_value_called_as_function": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "decoded_data_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "remote_content_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "function_name_built_from_pieces": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "zip_content_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "variable_zip_content_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "phar_content_reaches_execution": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "encoded_path_reaches_include": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unusual_file_reaches_include": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "request_data_reaches_execution",
+            "request_data_reaches_include",
+            "request_value_called_as_function",
+            "decoded_data_reaches_execution",
+            "remote_content_reaches_execution",
+            "function_name_built_from_pieces",
+            "zip_content_reaches_execution",
+            "variable_zip_content_reaches_execution",
+            "phar_content_reaches_execution",
+            "encoded_path_reaches_include",
+            "unusual_file_reaches_include"
+          ],
+          "additionalProperties": false
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "observations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "line": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "structure": {
+                      "type": "string",
+                      "enum": [
+                        "request_data_reaches_execution",
+                        "request_data_reaches_include",
+                        "request_value_called_as_function",
+                        "decoded_data_reaches_execution",
+                        "remote_content_reaches_execution",
+                        "function_name_built_from_pieces",
+                        "zip_content_reaches_execution",
+                        "variable_zip_content_reaches_execution",
+                        "phar_content_reaches_execution",
+                        "encoded_path_reaches_include",
+                        "unusual_file_reaches_include"
+                      ]
+                    },
+                    "level": {
+                      "type": "string",
+                      "enum": [
+                        "suspicious",
+                        "informational"
+                      ]
+                    },
+                    "source_line": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "line",
+                    "structure",
+                    "level",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "observations_omitted": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "incomplete": {
+                "type": "boolean"
+              },
+              "detected": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "observations",
+              "observations_omitted",
+              "incomplete",
+              "detected"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "files_omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "path_hex": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "string",
+                "enum": [
+                  "input",
+                  "tokens",
+                  "nesting",
+                  "strings",
+                  "names",
+                  "work",
+                  "time",
+                  "stopped",
+                  "unterminated"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "limit",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "incomplete_files_omitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "note",
+        "complete",
+        "files_analysed",
+        "files_without_php",
+        "files_incomplete",
+        "incomplete_by_limit",
+        "documents_unterminated",
+        "files_reused_from_cache",
+        "files_not_fully_read",
+        "files_observed",
+        "files_with_suspicious",
+        "files_with_informational",
+        "counts",
+        "files",
+        "files_omitted",
+        "incomplete_files",
+        "incomplete_files_omitted"
+      ],
+      "additionalProperties": false
+    },
     "physical_copy": {
       "type": "object",
       "properties": {
@@ -1303,6 +5351,182 @@
       ],
       "additionalProperties": false
     },
+    "provider_state": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "used": {
+          "type": "boolean"
+        },
+        "licence": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "valid",
+                    "expired"
+                  ]
+                },
+                "valid_until": {
+                  "type": "string"
+                },
+                "days_left": {
+                  "type": "integer"
+                },
+                "renewal_notice": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "valid_until",
+                "days_left",
+                "renewal_notice"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "database": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "no_data",
+                "not_judged",
+                "fresh",
+                "stale"
+              ]
+            },
+            "imported_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "age_days": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_age_days": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "imported_at",
+            "age_days",
+            "max_age_days"
+          ],
+          "additionalProperties": false
+        },
+        "availability": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "settings_invalid",
+                "disabled",
+                "not_supported",
+                "no_data",
+                "not_compiled",
+                "no_active_rules",
+                "available"
+              ]
+            },
+            "rules_active": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "rules_active"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "provider",
+        "used",
+        "licence",
+        "database",
+        "availability"
+      ],
+      "additionalProperties": false
+    },
+    "provider_warning": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "expired_permitted",
+            "renewal_due",
+            "stale",
+            "no_data",
+            "not_compiled",
+            "no_active_rules",
+            "not_supported",
+            "left_out"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "text"
+      ],
+      "additionalProperties": false
+    },
     "reason": {
       "anyOf": [
         {
@@ -1315,6 +5539,8 @@
             "match_budget",
             "hash_incomplete",
             "sparse_hole_budget",
+            "deadline_reached",
+            "stalled_timeout",
             "content_incomplete",
             "symlink",
             "other_mount",
@@ -1342,6 +5568,30 @@
           },
           "required": [
             "yara_error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "adapter_budget": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "adapter_budget"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "php_analysis_incomplete": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "php_analysis_incomplete"
           ],
           "additionalProperties": false
         },
@@ -1388,6 +5638,8 @@
       "enum": [
         "COMPLETE_NO_MATCH",
         "DETECTED",
+        "SUSPICIOUS",
+        "TEST_FILE",
         "INCOMPLETE"
       ]
     },
@@ -1793,6 +6045,30 @@
             ],
             "additionalProperties": false
           }
+        },
+        "not_used": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/not_used"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider_warning"
+          }
+        },
+        "provider_states": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider_state"
+          }
+        },
+        "excluded_providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/excluded_provider"
+          }
         }
       },
       "required": [
@@ -1812,6 +6088,29 @@
           "$ref": "#/$defs/file_coverage"
         },
         "files_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_suspicious": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_to_review": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_other_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_test": {
           "type": "integer",
           "minimum": 0
         },
@@ -1852,6 +6151,7 @@
         "result",
         "file_coverage",
         "files_detected",
+        "files_test",
         "findings",
         "files_scanned",
         "files_incomplete",
@@ -1863,10 +6163,69 @@
       ],
       "additionalProperties": false
     },
+    "suspicion": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "type": "string",
+          "enum": [
+            "php_data_flow"
+          ]
+        },
+        "structure": {
+          "type": "string",
+          "enum": [
+            "request_data_reaches_execution",
+            "decoded_data_reaches_execution",
+            "remote_content_reaches_execution",
+            "zip_content_reaches_execution",
+            "encoded_path_reaches_include"
+          ]
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "structure",
+        "line",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "test_file": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "EICAR"
+        },
+        "recognised_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
     "verdict": {
       "type": "string",
       "enum": [
         "DETECTED",
+        "SUSPICIOUS",
+        "TEST_FILE",
         "NO_MATCH",
         "NOT_EVALUATED"
       ]

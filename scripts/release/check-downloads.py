@@ -28,6 +28,8 @@
       After publication, read-only and without credentials: "latest" is version X.Y.Z and no
       pre-release, the checksum list there has the digest that the owner approved, and every fixed
       name downloads with the digest in that list. --sums names another list (0.1.0 only).
+      From 0.3.0 on the list is signed: SHA256SUMS.asc is from the release key (packaging/signature.py). The one exception
+      is 0.3.0 itself, an unsigned Preview: there must be no SHA256SUMS.asc.
   check-downloads.py self-test
       Both checks accept a good case and refuse each fault (the second one against a local server).
 
@@ -41,6 +43,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -53,9 +56,12 @@ IMAGES_FILE = "packaging/tests/images.txt"
 MATRIX = "${{ fromJSON(needs.build.outputs.images) }}"
 SUMS = "SHA256SUMS"
 INSTALLER = "install.sh"
+FIRST_SIGNED = (0, 3, 0)
+UNSIGNED = "0.3.0"  # this version only: the owner decided to publish it as an unsigned Preview
 README = "README.md"
 # Documents for users: every file name in them is checked, not only the links.
-USER_DOCS = [README, "docs/operations/INSTALLATION.md", "packaging/files/README.portable.md"]
+USER_DOCS = [README, "docs/operations/INSTALLATION.md", "packaging/files/README.portable.md", "docs/operations/FIRST_SCAN.md",
+             "docs/operations/HOSTING_GUIDE.md"]
 # Container image of the lifecycle matrix -> name in the README table, package type.
 DISTRIBUTIONS = {"debian": ("Debian", ".deb"), "ubuntu": ("Ubuntu", ".deb"), "rockylinux": ("Rocky Linux", ".rpm"),
                  "rockylinux/rockylinux": ("Rocky Linux", ".rpm"), "almalinux": ("AlmaLinux", ".rpm"), "opensuse/leap": ("openSUSE Leap", ".rpm")}
@@ -90,7 +96,7 @@ def table(text):
 
 def doc_problems(texts, workflow, rows):
     fixed = {f for f, _ in rows}
-    made = fixed | {SUMS, INSTALLER}
+    made = fixed | {SUMS, SUMS + ".asc", INSTALLER}  # the signature is made by the owner (packaging/owner-sign.sh)
     bad = []
     for path, text in texts.items():
         for no, line in enumerate(text.splitlines(), 1):
@@ -219,7 +225,23 @@ class Site:
         return data, hops
 
 
-def published_problems(site, version, digest, sums_name, rows):
+def signature_problem(text, sig):
+    """Why the signature of the checksum list is not good, or None."""
+    sys.path.insert(0, "packaging")
+    import signature
+    with tempfile.TemporaryDirectory(prefix="imvscan-published.") as tmp:
+        paths = [os.path.join(tmp, n) for n in (SUMS, SUMS + ".asc")]
+        for p, d in zip(paths, (text, sig)):
+            with open(p, "wb") as fh:
+                fh.write(d)
+        try:
+            signature.verify(".", *paths)
+        except signature.Refused as e:
+            return str(e)
+    return None
+
+
+def published_problems(site, version, digest, sums_name, rows, signed=signature_problem):
     tag = "v" + version
     bad = []
 
@@ -258,6 +280,17 @@ def published_problems(site, version, digest, sums_name, rows):
     if hashlib.sha256(text).hexdigest() != digest:
         bad.append(f"{sums_name} is not the approved one: its digest is {hashlib.sha256(text).hexdigest()}")
         return bad  # its content proves nothing
+    if version == UNSIGNED:
+        try:
+            site.get(f"{site.web}/{REPO}/releases/latest/download/{sums_name}.asc")
+            bad.append(f"{sums_name}.asc is there, but {version} is an unsigned Preview")
+        except NotFound:
+            print(f"  note  {version} is an unsigned Preview: there is no {sums_name}.asc")
+    elif tuple(int(x) for x in version.split(".")) >= FIRST_SIGNED:
+        sig = fetch(sums_name + ".asc")
+        why = signed(text, sig) if sig is not None else None
+        if why:
+            bad.append(f"{sums_name}.asc: {why}")
     listed = {}
     for line in text.decode("utf-8", "replace").splitlines():
         m = re.fullmatch(r"([0-9a-f]{64}) [ *]([^\s/]+)", line)
@@ -287,8 +320,8 @@ def published_problems(site, version, digest, sums_name, rows):
 class Server:
     """A release site on the loopback interface; the tests change its fields."""
 
-    def __init__(self, rows):
-        self.version, self.pre, self.published = "9.8.7", False, ["v9.8.7"]
+    def __init__(self, rows, version="9.8.7"):
+        self.version, self.pre, self.published = version, False, ["v" + version]
         self.files = {INSTALLER: b"installer"}
         for i, (f, v) in enumerate(rows):
             self.files[f] = self.files[v.replace("@VERSION@", self.version)] = b"package %d" % i
@@ -296,8 +329,9 @@ class Server:
         self.code = 0
 
     def relist(self, drop=()):
-        self.files[SUMS] = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(self.files.items()) if n != SUMS and n not in drop).encode()
+        self.files[SUMS] = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(self.files.items()) if not n.startswith(SUMS) and n not in drop).encode()
         self.digest = hashlib.sha256(self.files[SUMS]).hexdigest()
+        self.files[SUMS + ".asc"] = b"signature of " + self.digest.encode()  # stands for the one that gpg checks
 
     def answer(self, path):
         """(code, content or new address)"""
@@ -396,12 +430,13 @@ def self_test():
     here = f"http://127.0.0.1:{httpd.server_port}"
     site = Site(here, here, direct=True)
 
-    def pub(name, reason, change=lambda s: None, version="9.8.7"):
-        s = state["server"] = Server(rows)
+    def pub(name, reason, change=lambda s: None, version="9.8.7", made="9.8.7"):
+        s = state["server"] = Server(rows, made)
         change(s)
         out, sys.stdout = sys.stdout, open(os.devnull, "w", encoding="utf-8")
         try:
-            bad = published_problems(site, version, s.digest, SUMS, rows)
+            bad = published_problems(site, version, s.digest, SUMS, rows,
+                                     lambda text, sig: None if sig.decode() == "signature of " + hashlib.sha256(text).hexdigest() else "wrong signature")
         except CannotRun as e:
             bad = [f"cannot run: {e}"]
         finally:
@@ -417,6 +452,13 @@ def self_test():
     pub("link leads to another version", "does not lead to v9.8.7", lambda s: s.published.append("v9.8.8"))
     pub("fixed name missing", f"{first}: 404", lambda s: s.files.pop(first))
     pub("checksum list missing", f"{SUMS}: 404", lambda s: s.files.pop(SUMS))
+    pub("signature missing", f"{SUMS}.asc: 404", lambda s: s.files.pop(SUMS + ".asc"))
+    for v in ("0.3.1", "0.4.0", "1.0.0"):
+        pub(f"signature missing in {v}", f"{SUMS}.asc: 404", lambda s: s.files.pop(SUMS + ".asc"), v, v)
+    pub("0.3.0 without a signature", None, lambda s: s.files.pop(SUMS + ".asc"), UNSIGNED, UNSIGNED)
+    pub("0.3.0 with a signature", "is an unsigned Preview", version=UNSIGNED, made=UNSIGNED)
+    pub("0.3.0 with a changed file", "approved is", lambda s: (s.files.pop(SUMS + ".asc"), s.files.update({first: b"other"})), UNSIGNED, UNSIGNED)
+    pub("signature of another list", f"{SUMS}.asc: wrong signature", lambda s: s.files.update({SUMS + ".asc": b"signature of 0"}))
     pub("installer missing", f"{INSTALLER}: 404", lambda s: s.files.pop(INSTALLER))
     pub("file changed after the approval", "approved is", lambda s: s.files.update({first: b"other"}))
     pub("list changed after the approval", "is not the approved one", lambda s: s.files.update({SUMS: s.files[SUMS] + b"\n"}))
@@ -424,6 +466,8 @@ def self_test():
     pub("versioned file not listed", "the same digest", lambda s: s.relist([rows[0][1].replace("@VERSION@", "9.8.7")]))
     pub("server error", "cannot run: HTTP 500", lambda s: setattr(s, "code", 500))
     pub("request limit", "limit for anonymous requests", lambda s: setattr(s, "code", 403))
+    why = signature_problem(b"list", b"no signature")
+    expect("signature check of this tree", [why] if why else [], "")
     httpd.shutdown()
     httpd.server_close()
     expect("no server", [r for r in [_refused(site)] if r], "cannot run")

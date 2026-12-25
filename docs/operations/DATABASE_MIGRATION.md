@@ -111,15 +111,17 @@ The JSON result is on stdout. Messages are on stderr, prefixed `imvscan:`, or
 
 An older binary refuses a newer schema. It cannot know about backups made by newer releases, so
 **restoring the database alone does not bring back the older binary**, and downgrading the
-package alone leaves a database it refuses. A rollback needs both:
+package first is not possible: the older package refuses the newer database and nothing changes. A rollback
+needs both, in this order. The test `packaging/tests/lifecycle.sh` takes the bold step names and the
+commands from this list and runs them in the order written here.
 
-1. Stop scans: disable the timer and wait for any running `imvscan scan`.
-2. Find the backup that matches the **older** release's schema. It is the `backup` path in
+1. **Stop scans.** Stop the scans that you scheduled yourself, for example in cron, and the timer for signature updates (`systemctl disable --now imvscan-update.timer`),
+   and wait for any running `imvscan`.
+2. **Find the backup.** Find the backup that matches the **older** release's schema. It is the `backup` path in
    `state.sqlite.migration.json` (the migration from that schema), or the newest
    `state.sqlite.v<OLD>-*Z.bak` in the state directory. A binary that refuses a newer schema
-   names the newest matching backup it finds.
-3. Downgrade the package to the older release.
-4. Restore the backup:
+   names the newest matching backup it finds, and so does a package that refuses it.
+3. **Restore the backup.** Run no command of the newer version that writes from here on, because it would migrate again:
 
    ```
    cd /var/lib/imvscan/db
@@ -128,7 +130,9 @@ package alone leaves a database it refuses. A rollback needs both:
    cp --preserve=mode,ownership state.sqlite.v<OLD>-<TS>Z.bak state.sqlite
    ```
 
-5. Verify with `imvscan db info` (`schema_version` = the older schema) and `imvscan db check`,
+4. **Install the older package.** Use the package manager, for example `dnf downgrade ./imvscan-<OLD VERSION>.x86_64.rpm`
+   or `apt-get install --allow-downgrades ./imvscan_<OLD VERSION>_amd64.deb`. 0.2.0 and older have no update timer.
+5. **Verify** with `imvscan db info` (`schema_version` = the older schema) and `imvscan db check`,
    then re-enable scans.
 
 Scans recorded after the migration are not in the backup. Their reports remain in the reports

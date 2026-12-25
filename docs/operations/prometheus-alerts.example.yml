@@ -18,9 +18,10 @@
 # Assisted-by: Claude Code (Anthropic) — migration and no-baseline alert rules
 # =============================================================================
 # EXAMPLE alert rules for iMVScan (not shipped, not installed by iMVScan). Copy into your
-# Prometheus rule files and adjust thresholds to your scan schedule. Assumes the
+# Prometheus rule files and adjust thresholds to your own scan jobs. Assumes the
 # node_exporter textfile collector exposes /var/lib/imvscan/metrics/imvscan.prom
-# (docs/operations/MONITORING.md). Thresholds assume one scheduled scan per day.
+# (docs/operations/MONITORING.md). Thresholds assume that you run one scan per day, for example with
+# cron: iMVScan itself schedules none. Its timer only updates signature files.
 #
 # Two alert classes, kept apart on purpose:
 #   category="operational"  the scanner did not do its job (no scan, failed, interrupted,
@@ -41,7 +42,7 @@ groups:
           category: operational
         annotations:
           summary: "iMVScan: no completed scan for more than 26 h on {{ $labels.instance }}"
-          description: "Last completed scan {{ $value | humanizeDuration }} ago. Check the scan timer and `imvscan report health`."
+          description: "Last completed scan {{ $value | humanizeDuration }} ago. Check your own scan job, for example in cron (iMVScan schedules no scan), and `imvscan report health`."
 
       - alert: ImvscanNeverScanned
         expr: absent(imvscan_last_scan_timestamp_seconds) and on() (imvscan_metrics_snapshot_timestamp_seconds > 0)
@@ -78,7 +79,7 @@ groups:
           summary: "iMVScan: {{ $value }} scan job(s) interrupted in the last 24 h"
           description: "A scan process ended without any record (killed, OOM, reboot). It is counted when the next job recovers it."
 
-      # Reason-aware incomplete coverage (OD-EXIT-01): exit 2 can be routine and stable (e.g. a
+      # Reason-aware incomplete coverage: exit 2 can be routine and stable (e.g. a
       # few files over the body-size limit); alert when a reason is new or its count grew
       # against the previous scan of the same roots and scan policy.
       - alert: ImvscanIncompleteReasonIncreased
@@ -177,6 +178,16 @@ groups:
           summary: "iMVScan: active signature generation is older than 7 days"
           description: "Generation created {{ $value | humanizeDuration }} ago. Import feeds and `imvscan signatures compile`."
 
+      - alert: ImvscanSignatureGenerationAgeUnknown
+        expr: count by (instance) (imvscan_signatures_active) unless on (instance) imvscan_signatures_generation_timestamp_seconds
+        for: 1h
+        labels:
+          severity: warning
+          category: operational
+        annotations:
+          summary: "iMVScan: age of the active signature generation is not known on {{ $labels.instance }}"
+          description: "The creation time cannot be read. Run `imvscan signatures verify` and `imvscan signatures compile`."
+
       - alert: ImvscanCountersReset
         expr: changes(imvscan_state_database_created_timestamp_seconds[1h]) > 0
         labels:
@@ -195,3 +206,12 @@ groups:
         annotations:
           summary: "iMVScan: malware detections on {{ $labels.instance }}"
           description: "{{ with query \"imvscan_last_scan_files_detected\" }}{{ . | first | value }}{{ end }} file(s) with detections in the latest scan. Review `imvscan report detections`. This is a security finding, not a scanner failure."
+
+      - alert: ImvscanSuspicious
+        expr: increase(imvscan_scans_completed_total{result="suspicious"}[1d]) > 0
+        labels:
+          severity: security
+          category: security
+        annotations:
+          summary: "iMVScan: suspicious PHP code on {{ $labels.instance }}"
+          description: "{{ with query \"imvscan_last_scan_files_suspicious\" }}{{ . | first | value }}{{ end }} file(s) in the latest scan run request data, decoded data or remote content as code. No rule matched. Review `imvscan report detections`."

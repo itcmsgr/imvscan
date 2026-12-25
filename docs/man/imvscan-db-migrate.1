@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-db-migrate 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-db-migrate 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-db\-migrate \- Migrate an older database schema to the current version (JSON)
 .SH SYNOPSIS
@@ -8,7 +8,7 @@ imvscan\-db\-migrate \- Migrate an older database schema to the current version 
 .SH DESCRIPTION
 Migrate an older database schema to the current version (JSON).
 .PP
-Migration is automatic: the first writing command (e.g. `scan`) that opens an older database migrates it. This command is the explicit maintenance and recovery path, and the entry point for package scripts (`\-\-if\-needed`). It waits for running scan jobs (up to \-\-lock\-timeout), checks free space, writes a consistent backup next to the database (`state.sqlite.v<OLD>\-<UTC>Z.bak`, mode 0600; the newest 5 are kept), migrates in one transaction and validates the result (schema version, quick_check, row counts) before committing. Exit 0: migrated, or nothing to do (with \-\-if\-needed also when no database exists); 3: refused, database unchanged (newer schema than this build, damaged or foreign file, or still in use after \-\-lock\-timeout); 4: the migration failed and was rolled back, database unchanged, the message names the kept backup. Rollback after an upgrade = package downgrade AND restoring the matching backup (the database alone does not bring back the older binary).
+Migration is automatic: the first writing command (e.g. `scan`) that opens an older database migrates it. This command is the explicit maintenance and recovery path, and the entry point for package scripts (`\-\-if\-needed`). It waits for running scan jobs (up to \-\-lock\-timeout), checks free space, writes a consistent backup next to the database (`state.sqlite.v<OLD>\-<UTC>Z.bak`, mode 0600; the newest 5 are kept), migrates in one transaction and validates the result (schema version, quick_check, row counts) before committing. Exit 0: migrated, or nothing to do (with \-\-if\-needed also when no database exists); 3: refused, database unchanged (newer schema than this build, damaged or foreign file, or still in use after \-\-lock\-timeout); 4: the migration failed and was rolled back, database unchanged, the message names the kept backup. Rollback after an upgrade, in this order: stop scans and the timer; move `state.sqlite` away and delete `state.sqlite\-wal` and `state.sqlite\-shm`; copy the matching backup to `state.sqlite`; install the older package. It refuses a newer database, so the backup comes first. Between the last two steps run no command of the newer version that writes: it would migrate again.
 .SH OPTIONS
 .TP
 \fB\-\-if\-needed\fR

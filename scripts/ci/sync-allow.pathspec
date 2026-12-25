@@ -16,6 +16,7 @@ CONTRIBUTING.md
 AI_ASSISTED_DEVELOPMENT.md
 THIRD_PARTY_NOTICES.md
 CREDITS.md
+FREE_RULE_CREDITS.md
 SECURITY.md
 THIRD_PARTY_LICENSES.txt
 packaging/licenses/*
@@ -55,8 +56,10 @@ docs/man/**
 docs/completions/**
 docs/schemas/**
 docs/compat/**
+docs/community/**
 docs/operations/**
 docs/releases/**
+docs/samples/**
 docs/architecture/ARCHITECTURE_INVENTORY.md
 docs/architecture/architecture-allowlist.toml
 docs/architecture/baseline/**

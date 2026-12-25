@@ -12,24 +12,30 @@ needs at least one PASS, no FAIL and nothing inconclusive (`lib.sh`, self-tested
 | `static.sh --artifacts DIR` | nothing (dpkg-deb; rpm for the RPM part) | build host, CI build and rpm jobs |
 | `portable.sh --artifacts DIR` | nothing | build host, CI build job |
 | `lifecycle.sh --artifacts DIR` | root on a disposable system | CI containers: the fifteen images in `images.txt`; lab VMs |
-| `upgrade-release.sh run --published DIR --artifacts DIR` | root on a disposable system | CI containers, the same fifteen images. The older package is the published 0.1.0 (`fetch DIR` downloads it; the digests are fixed in `published.tsv`), with an unedited and with an edited `imvscan.toml` |
+| `upgrade-release.sh run --published DIR --artifacts DIR` | root on a disposable system | CI containers, the same fifteen images. The older packages are the published 0.1.0 and 0.2.0 (`fetch DIR` downloads them; the digests are fixed in `published.tsv`), with an unedited and with an edited `imvscan.toml` |
+| `rules.sh --artifacts DIR --rules RULES` | root on a disposable system | CI containers, the same fifteen images: imvscan-rules beside the program. `rules-release.py packages RULES` makes two versions, signed with a throwaway key |
+| `fakeroot rules.sh ... --root R` | fakeroot, dpkg (DEB only) | build host (dependencies NOT_EXECUTED) |
+| `make release-rehearsal` | gpg, dpkg-deb; rpmbuild if there | build host, CI build job: the steps of a rules release with a throwaway key |
 | `fakeroot upgrade-release.sh run ... --root R` | fakeroot, dpkg (DEB only) | build host |
 | `installer.sh` | nothing | `make packaging-check` (build host, CI): apt, dnf and zypper as stub programs |
 | `fakeroot installer.sh --artifacts DIR --root R` | fakeroot, dpkg (DEB only) | build host |
 | `installer.sh --artifacts DIR --system` | root on a disposable system | CI containers: Rocky 9, Alma 10, Debian 12, Ubuntu 24.04, openSUSE Leap 15.6 |
 | `fakeroot lifecycle.sh --artifacts DIR --root R` | fakeroot, dpkg (DEB only) | build host (dpkg --root, chroot-less scripts; ownership NOT_EXECUTED) |
 | `diskfull.sh --artifacts DIR` | root + small `/var/lib/imvscan` file system | CI (docker `--tmpfs`), lab VMs (mounts its own tmpfs) |
+| `isolated-scan.sh --artifacts DIR` | root that may create mount and network namespaces | CI (a container of its own with CAP_SYS_ADMIN, without the AppArmor profile of Docker), lab VMs. The scanned tree is mounted read-only and there is no route |
 | `repro.sh` | cargo-zigbuild, zig | build host, CI weekly / on demand |
 | `lab/lab.sh run el9\|el10\|u24 DIR` | KVM lab host, lab key | operator machine (below) |
 
 `lifecycle.sh` cases: prerequisites (kernel floor refusal via `setarch --uname-2.6`), fresh
 install (inventory = manifest, modes, owners, nothing enabled, truthful not-ready health), empty
 environment (`env -i`), signature lifecycle with synthetic rules (compile, activate, verify,
-failed update, SIGKILL-interrupted update, rollback), reinstall (configuration, secrets, data,
+failed update, SIGKILL-interrupted update, rollback), the timer (off stays off, on stays on, removal and purge
+leave none; systemd itself is asked where it runs, `static.sh` uses a stand-in), reinstall (configuration, secrets, data,
 generations and history byte-identical; deleted package file restored), downgrade with the same
 schema, upgrade from the previous experimental build (its `imvscan.toml` kept, no question, nothing beside it,
 history unchanged), automatic migration (backup, refusal while the database is in use, failure visible, retry), downgrade over a newer
-schema (refused by the package and by the binary), failed upgrade in preinst and in postinst
+schema (refused by the package and by the binary), rollback with the steps and commands of `DATABASE_MIGRATION.md` in the
+order of that document, and refused in the other order, failed upgrade in preinst and in postinst
 with recovery, active-job guard, remove, reinstall after remove, purge, explicit purge-data; the transition of `imvscan.toml` from a package
 that registers it to one that does not (edited, unedited and own file; upgrade, downgrade, remove, purge); a
 file shipped by the previous build and dropped by the release is removed on upgrade; the
@@ -37,6 +43,16 @@ distribution front-end (apt-get, dnf, zypper; repositories disabled, dependencie
 the installed system) installs, upgrades unattended with an edited `imvscan.toml` and no --force-conf*
 option, keeps an immutable administrator file (PRECONDITION where chattr +i is not permitted),
 and removes.
+
+`rules.sh` cases: dependencies of both packages, the rules without the program (refused), the program alone, install, upgrade
+(one source comes, one goes), the program again, a changed rule file, downgrade, removal of the program first (refused),
+removal, both in one operation, the front-end of the distribution. The program does not know the throwaway key, so after every
+step its own rules must still be active, verify and scan. A set that the program accepts is not tested here yet.
+
+`rules-release.py`, rehearsal: a clone of HEAD gets a throwaway key; then the commands of a real release run in it, with the
+signing script of the owner. `prepare` and `rules` are `make release-rehearsal`. `program WORK DIR` does the same for the
+program, with packages that `packaging/build.sh --final` built from `WORK/tree`. The files come back over HTTP from this host.
+Nothing is published.
 
 ## Lab VMs (SELinux Enforcing on EL9 and EL10, AppArmor on Ubuntu 24.04, reboot)
 

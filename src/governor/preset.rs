@@ -123,6 +123,11 @@ impl Ceilings {
         Ceilings { memory_mib: (cfg.limits.memory_budget_mib > 0).then_some(cfg.limits.memory_budget_mib), ..Ceilings::default() }
     }
 
+    /// Whether a job that is estimated to need `bytes` stays within the memory ceiling, if any.
+    pub fn admits_memory(&self, bytes: u64) -> bool {
+        self.memory_mib.is_none_or(|mib| bytes <= mib.saturating_mul(1 << 20))
+    }
+
     /// `want` bounded by the worker ceiling, if any.
     pub fn bound_workers(&self, want: usize) -> usize {
         self.workers.map_or(want, |c| want.min(c))
@@ -182,6 +187,7 @@ mod tests {
         cfg.scan.workers = 7;
         let c = Ceilings::from_config(&cfg);
         assert_eq!(c.memory_mib, Some(768));
+        assert!(c.admits_memory(768 << 20) && !c.admits_memory((768 << 20) + 1) && Ceilings::default().admits_memory(u64::MAX));
         assert_eq!(c.workers, None, "scan.workers is the manual count, never a ceiling");
         assert_eq!(c.bound_workers(9), 9);
         assert_eq!(Ceilings { workers: Some(4), ..c }.bound_workers(9), 4);

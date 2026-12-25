@@ -190,7 +190,7 @@ fn severity_confidence_and_score_come_from_the_rule_or_are_absent() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn the_human_report_starts_with_a_plain_summary_and_shows_each_file_once() {
+fn the_human_report_ends_with_a_plain_summary_and_shows_each_file_once() {
     let r = Root::setup("plain");
     r.w("etc/imvscan/rules.d/second.ndb", format!("Test.Second:0:*:{}\n", hex(b"OPERATOR-REPORT")).as_bytes());
     r.compile();
@@ -201,13 +201,17 @@ fn the_human_report_starts_with_a_plain_summary_and_shows_each_file_once() {
     let args = ["scan", "--format", "human", "--max-body-size", "1024", &r.s("tree")];
     let out = r.text(&args, 1);
     let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("no {s:?} in:\n{out}"));
-    assert!(at("\nSUMMARY\n") < at("\nDETECTED   : ") && at("\nDETECTED   : ") < at("\nDETAILS\n"), "{out}");
-    let plain = &out[at("SUMMARY\n")..at("\nDETAILS\n")];
+    assert!(at("\nDETAILS\n") < at("\nDETECTED   : ") && at("\nDETECTED   : ") < at("\nSUMMARY\n"), "{out}");
+    let plain = &out[at("\nDETECTED   : ")..];
+    assert!(
+        at("\n  Saved as        : SCAN-") < at("\n  Result          : ") && at("\n  Result          : ") < at("\n  Next step       : "),
+        "{out}"
+    );
     for want in [
-        format!("  Scanned         : {}  (3 files checked)\n", r.s("tree")),
-        "  Result          : Suspicious content found: 1 file matched at least one rule.  [DETECTED, exit 1]\n".into(),
-        "  Needs attention : 1 file to review (2 rule matches)\n                  : 1 file not fully checked\n".into(),
-        "  Not checked     : 1 file larger than the size limit: the content rules were not applied\n".into(),
+        format!("  Scanned         : {}\n  Files           : 3 files found: 2 fully checked, 1 not fully checked\n", r.s("tree")),
+        "  Result          : Rules matched in 1 file.  [DETECTED, exit 1]\n".into(),
+        "  Needs attention : 1 file detected (2 rule matches)\n                  : 1 file not fully checked\n".into(),
+        format!("  Not checked     : 1 file larger than the size limit: the content rules were not applied: {}\n", r.s("tree/big.bin")),
         "                  : 1 symbolic link not followed\n".into(),
         "                  : 1 archive or compressed file: the files inside were not checked\n".into(),
         "  Next step       : Review each detected file.".into(),
@@ -228,10 +232,12 @@ fn the_human_report_starts_with_a_plain_summary_and_shows_each_file_once() {
     assert_eq!(codes(&v, "attention"), ["files_detected", "files_incomplete"]);
     assert_eq!(codes(&v, "not_checked"), ["size_limit", "symlink", "container_not_unpacked"]);
     assert_eq!(codes(&v, "next_steps"), ["review_files", "raise_size_limit"]);
+    let text = v["overview"]["next_steps"][1]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("scan.max_body_size") && text.contains(&format!("{} is 64 MiB", 64 << 20)), "{text}");
     let latest = r.json(&["report", "latest", "--json"], 0);
     assert_eq!((&latest["overview"], &latest["detection_groups"]), (&v["overview"], &v["detection_groups"]));
     let text = r.text(&["report", "latest"], 0);
-    assert!(text.starts_with("SUMMARY\n") && text.contains("1 file larger than the size limit"), "{text}");
+    assert!(text.contains("\nSUMMARY\n") && text.contains("1 file larger than the size limit"), "{text}");
 }
 
 #[test]
@@ -474,6 +480,116 @@ fn a_file_that_was_not_checked_is_never_reported_as_gone() {
 // HTML page: self-contained, static, every value escaped
 // ---------------------------------------------------------------------------------------------
 
+/// A wrong path is named, not counted as "1 file not fully checked". Nothing to scan at all: exit 3 before
+/// the scan, no report and no record.
+#[test]
+fn a_path_that_does_not_exist_is_named() {
+    let r = Root::setup("nopath");
+    let codes = |v: &Value, k: &str| -> Vec<String> {
+        v["overview"][k].as_array().unwrap().iter().map(|x| x["code"].as_str().unwrap().to_string()).collect()
+    };
+    r.w("tree/ok.txt", b"plain");
+    symlink("nowhere", r.p("dangling")).unwrap();
+    let (tree, gone) = (r.s("tree"), r.s("no-such-dir"));
+    // None exists.
+    for given in [vec![gone.clone()], vec![r.s("dangling")], vec![gone.clone(), r.s("tree/ok.txt/below")]] {
+        let mut a = vec!["scan"];
+        a.extend(given.iter().map(String::as_str));
+        let (c, o, e) = r.raw(&a);
+        let start = if given.len() == 1 { "imvscan: this path does not exist: " } else { "imvscan: these paths do not exist: " };
+        // Behind it only how the program was started.
+        let e = e.split("\n\nIn these commands ").next().unwrap().trim_end();
+        assert_eq!((c, o.as_str(), e), (3, "", format!("{start}{}", given.join(", ")).as_str()));
+    }
+    let (c, _, e) = r.raw(&["report", "list", "--json"]);
+    assert!(c == 3 && e.contains("There is no scan yet"), "a refused scan left a record: {e}");
+
+    // One of two: the scan runs, is incomplete, and names the path everywhere.
+    let v = r.json(&["scan", &tree, &gone], 2);
+    let named = format!("does not exist: {gone}");
+    assert_eq!(
+        (&v["result"], &v["missing_paths"], &v["counts"]["files_scanned"]),
+        (&"INCOMPLETE".into(), &serde_json::json!([gone]), &1.into())
+    );
+    let o = &v["overview"];
+    assert!(o["headline"].as_str().unwrap().contains(&named), "{o:#}");
+    assert_eq!(codes(&v, "attention"), ["path_missing"], "not one more incomplete file: {o:#}");
+    assert!(o["statements"].to_string().contains("Detection coverage: incomplete (1 given path missing"), "{o:#}");
+    assert_eq!(codes(&v, "not_checked"), ["path_missing"], "{o:#}");
+    assert_eq!(codes(&v, "next_steps"), ["correct_paths"], "{o:#}");
+    let (c, text, e) = r.raw(&["scan", "--format", "human", &tree, &gone]);
+    assert!(c == 2 && text.contains(&named) && e.contains(&named) && !text.contains("1 file not fully checked"), "{text} {e}");
+    assert!(r.text(&["report", "latest"], 0).contains(&named));
+    assert!(r.text(&["report", "html"], 0).contains(&named));
+    // A detection keeps exit 1 and does not hide the wrong path.
+    r.bad("tree/bad.php");
+    let v = r.json(&["scan", &tree, &gone], 1);
+    assert_eq!((&v["result"], codes(&v, "attention")), (&"DETECTED".into(), vec!["files_detected".to_string(), "path_missing".into()]));
+
+    // The paths of the configuration, as doctor sees them.
+    let roots = |r: &Root| {
+        let (c, o, _) = r.raw(&["doctor", "--json"]);
+        let v: Value = serde_json::from_str(&o).unwrap();
+        let ck = v["checks"].as_array().unwrap().iter().find(|c| c["check"] == "scan_roots").unwrap().clone();
+        (c, ck["level"].as_str().unwrap().to_string(), ck["detail"].as_str().unwrap().contains(&named))
+    };
+    r.w("etc/imvscan/imvscan.toml", format!("[scan]\nroots = [\"{tree}\", \"{gone}\"]\n").as_bytes());
+    assert_eq!(roots(&r), (0, "warn".into(), true));
+    r.w("etc/imvscan/imvscan.toml", format!("[scan]\nroots = [\"{gone}\"]\n").as_bytes());
+    assert_eq!(roots(&r), (3, "fail".into(), true));
+    assert_eq!(r.raw(&["scan"]).0, 3);
+}
+
+/// `report html --output` and `scan --output`: private file, an existing one replaced without new rights, and
+/// nothing else than a regular file is touched.
+#[test]
+fn a_report_file_is_private_and_replaces_nothing_but_a_file() {
+    let r = Root::setup("outfile");
+    let bad = r.bad("tree/bad.php");
+    r.json(&["scan", &r.s("tree")], 1);
+    let mode = |rel: &str| fs::symlink_metadata(r.p(rel)).unwrap().permissions().mode() & 0o7777;
+    let html = |rel: &str| r.raw(&["report", "html", "--output", &r.s(rel)]);
+    fs::create_dir_all(r.p("out")).unwrap();
+    // New: no right for others, whatever the umask of the test is.
+    assert_eq!(html("out/new.html").0, 0);
+    assert_eq!(mode("out/new.html") & !0o640, 0, "{:o}", mode("out/new.html"));
+    assert!(fs::read_to_string(r.p("out/new.html")).unwrap().ends_with("</html>\n"));
+    // Existing: replaced; a wider mode is narrowed, a narrower one stays.
+    for (old, max) in [(0o666, 0o640), (0o600, 0o600), (0o400, 0o400)] {
+        r.w("out/old.html", b"old");
+        fs::set_permissions(r.p("out/old.html"), fs::Permissions::from_mode(old)).unwrap();
+        let (c, _, e) = html("out/old.html");
+        assert_eq!((c, mode("out/old.html") & !max), (0, 0), "{old:o}: {e}");
+        assert!(fs::read_to_string(r.p("out/old.html")).unwrap().starts_with("<!DOCTYPE html>"));
+        fs::remove_file(r.p("out/old.html")).unwrap();
+    }
+    // A link, also a dangling one, a directory and a device-like object are refused and stay as they are. The scan
+    // is refused before it starts.
+    r.w("out/target", b"mine");
+    symlink("target", r.p("out/link")).unwrap();
+    symlink("nowhere", r.p("out/dangling")).unwrap();
+    fs::create_dir(r.p("out/dir")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(r.p("out/socket")).unwrap();
+    let ino = |rel: &str| fs::symlink_metadata(r.p(rel)).unwrap().ino();
+    let scans = || r.json(&["report", "list", "--json"], 0)["scans"].as_array().unwrap().len();
+    let n = scans();
+    for name in ["out/link", "out/dangling", "out/dir", "out/socket"] {
+        let i = ino(name);
+        for args in [vec!["report", "html", "--output"], vec!["scan", bad.to_str().unwrap(), "--output"]] {
+            let to = r.s(name);
+            let (c, o, e) = r.raw(&[&args[..], &[to.as_str()]].concat());
+            assert_eq!((c, o.as_str()), (3, ""), "{name}: {e}");
+            assert!(e.contains("it was not changed"), "{e}");
+        }
+        assert_eq!(ino(name), i, "{name} was replaced");
+    }
+    assert_eq!(scans(), n, "a refused scan was recorded");
+    assert_eq!(fs::read(r.p("out/target")).unwrap(), b"mine");
+    let mut left: Vec<_> = fs::read_dir(r.p("out")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["dangling", "dir", "link", "new.html", "socket", "target"], "temporary files left");
+}
+
 #[test]
 fn the_html_page_is_static_self_contained_and_escapes_every_value() {
     let r = Root::new("html");
@@ -604,4 +720,95 @@ fn the_default_format_depends_only_on_a_terminal() {
             want(other_human, (code, fs::read_to_string(&out).unwrap()), "--output");
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a limit leaves out is still attributed: every provider and every rule author
+// ---------------------------------------------------------------------------------------------
+
+/// `n` body rules for the marker, then YARA rules of the provider synth-b and of two authors.
+fn many_aliases(tag: &str, n: usize) -> Root {
+    let r = Root::new(tag);
+    let def = "[provider]\nid = \"synth-b\"\nname = \"Synthetic\"\ncategory = \"community\"\nlicense_model = \"free\"\n[acquisition]\nmethod = \"local-import\"\n\
+               [compatibility]\nformats = [\"yara\"]\n[policy]\nauthorization_required = false\nredistribution = false\nallow_local_compilation = true\n\
+               [retention]\nexpiry_policy = \"none\"\n";
+    r.w("usr/share/imvscan/feeds/synth-b.toml", def.as_bytes());
+    r.w("etc/imvscan/feeds.d/synth-b.toml", b"[feed]\nenabled = true\n");
+    let yara = |name: &str, author: &str| {
+        let m = std::str::from_utf8(MARKER).unwrap();
+        format!("rule {name} {{ meta: author = \"{author}\" strings: $a = \"{m}\" condition: $a }}\n")
+    };
+    r.w("incoming/b.yar", (yara("B1", "Jane Example") + &yara("B2", "John <Sample>")).as_bytes());
+    assert_eq!(r.raw(&["feeds", "import", "synth-b", &r.s("incoming")]).0, 0);
+    let rules: String = (0..n).map(|i| format!("Alias.{i:04}:0:*:{}\n", hex(MARKER))).collect();
+    r.w("etc/imvscan/rules.d/local.ndb", rules.as_bytes());
+    r.compile();
+    r
+}
+
+#[test]
+fn the_text_report_names_every_provider_and_author_of_the_rules_it_leaves_out() {
+    let r = many_aliases("left-out", 11);
+    r.bad("tree/x.php");
+    let scan = r.text(&["scan", "--format", "human", &r.s("tree")], 1);
+    for text in [&scan, &r.text(&["report", "detections"], 0)] {
+        let line = text.lines().find(|l| l.contains("Not shown: 3 more rules")).unwrap_or_else(|| panic!("{text}"));
+        for want in ["local", "synth-b", "Jane Example", "John <Sample>"] {
+            assert!(line.contains(want), "{want}: {line}");
+        }
+        assert!(!text.contains("b.yar:B1"), "the limit still holds: {text}");
+    }
+    // Nothing left out: nothing said.
+    let r = many_aliases("all-shown", 1);
+    r.bad("tree/x.php");
+    let text = r.text(&["scan", "--format", "human", &r.s("tree")], 1);
+    assert!(!text.contains("Not shown: "), "{text}");
+}
+
+#[test]
+fn files_beyond_the_limit_are_attributed_too() {
+    let r = many_aliases("left-out-files", 1);
+    for i in 0..51 {
+        r.bad(&format!("tree/f{i:03}.php"));
+    }
+    // Only the last file is not shown, and only it has this rule.
+    r.w("etc/imvscan/rules.d/last.yar", b"rule Last { meta: author = \"Only Here\" strings: $a = \"last-file-only\" condition: $a }\n");
+    r.w("tree/f050.php", b"last-file-only");
+    r.compile();
+    let scan = r.text(&["scan", "--format", "human", &r.s("tree")], 1);
+    for text in [&scan, &r.text(&["report", "detections"], 0)] {
+        let (_, end) = text.split_once("NOT SHOWN").unwrap_or_else(|| panic!("{text}"));
+        let line = end.lines().take(2).collect::<String>();
+        assert!(line.contains("1 more detected file") && line.contains("Only Here") && line.contains("local"), "{line}");
+        assert!(!line.contains("synth-b"), "only what was left out: {line}");
+    }
+}
+
+#[test]
+fn the_html_page_names_every_provider_and_author_of_the_rules_it_leaves_out() {
+    let r = many_aliases("left-out-html", 101);
+    r.bad("tree/x.php");
+    r.raw(&["scan", &r.s("tree")]);
+    let page = r.text(&["report", "html"], 0);
+    let line = page.lines().find(|l| l.contains("3 more not shown")).unwrap_or_else(|| panic!("{page}"));
+    let end = line.split("3 more not shown").nth(1).unwrap();
+    for want in ["local", "synth-b", "Jane Example", "John &lt;Sample&gt;"] {
+        assert!(end.contains(want), "{want}: {end}");
+    }
+}
+
+#[test]
+fn the_html_page_attributes_the_files_beyond_its_limit_too() {
+    let r = many_aliases("left-out-html-files", 1);
+    r.bad("tree/x.php");
+    r.raw(&["scan", &r.s("tree")]);
+    let report = fs::read_dir(r.p("var/lib/imvscan/reports")).unwrap().next().unwrap().unwrap().path();
+    let mut v: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let shown = v["files"][0].clone();
+    let mut last = shown.clone();
+    last["findings"] = serde_json::json!([{ "rule_id": "z", "provider": "synth-z", "engine": "yara", "author": "Only <Here>" }]);
+    v["files"] = std::iter::repeat_n(shown, 1000).chain([last]).collect();
+    fs::write(&report, v.to_string()).unwrap();
+    let page = r.text(&["report", "html"], 0);
+    assert!(page.contains("1 more detected files (providers: synth-z; rule authors: Only &lt;Here&gt;)"), "{}", &page[page.len() - 3000..]);
 }

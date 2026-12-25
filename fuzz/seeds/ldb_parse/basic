@@ -1,0 +1,4 @@
+S.And;Engine:51-255,Target:0;0&1;61626364;65666768
+S.Count;Target:0;(0|1)>2,2;6162;6364::i
+S.Absent;Target:0;0&1=0;6162::f;7a7a::wa
+ab CD ab abcd efgh
