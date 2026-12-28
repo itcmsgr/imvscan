@@ -21,7 +21,8 @@
 #
 #   scripts/ci/check-attribution.sh [--require-signoff] [RANGE]
 #                                  validate every non-merge commit in RANGE
-#                                  (default: ${ATTRIBUTION_BASE:-<root commit>}..HEAD)
+#                                  (default: ${ATTRIBUTION_BASE:-<root commit>}..HEAD); a range
+#                                  without such a commit is refused, because nothing was checked
 #   scripts/ci/check-attribution.sh --message FILE validate one commit message (commit-msg hook)
 #
 # Rules
@@ -98,9 +99,17 @@ if [ "${1:-}" = "--message" ]; then
     exit 1
 fi
 
-root=$(git rev-list --max-parents=0 HEAD | tail -n 1)
-range=${1:-${ATTRIBUTION_BASE:-$root}..HEAD}
+if [ -n "${1:-}" ]; then
+    range=$1
+elif [ -n "${ATTRIBUTION_BASE:-}" ]; then
+    range=$ATTRIBUTION_BASE..HEAD
+else
+    # Without a pipe here: it would hide an error of git, and the range would become empty.
+    roots=$(git rev-list --max-parents=0 HEAD) || { echo "check-attribution: git cannot read the history" >&2; exit 2; }
+    range=$(printf '%s\n' "$roots" | tail -n 1)..HEAD
+fi
 commits=$(git rev-list --no-merges "$range") || { echo "check-attribution: invalid range '$range'" >&2; exit 2; }
+[ -n "$commits" ] || { echo "check-attribution: no commit to check in '$range'" >&2; exit 2; }
 tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
 fail=0 count=0
 for c in $commits; do

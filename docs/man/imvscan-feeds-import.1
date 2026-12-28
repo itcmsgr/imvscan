@@ -1,12 +1,14 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-feeds-import 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-feeds-import 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-feeds\-import \- Import signature files placed by the administrator as an immutable snapshot (JSON)
 .SH SYNOPSIS
 \fBimvscan feeds import\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPROVIDER\fR> <\fIDIR\fR> 
 .SH DESCRIPTION
-Import signature files placed by the administrator as an immutable snapshot (JSON)
+Import signature files placed by the administrator as an immutable snapshot (JSON).
+.PP
+With little free space (limits.disk_defer_percent) the import does not start: exit 2, nothing is changed.
 .SH OPTIONS
 .TP
 \fB\-\-root\fR \fI<DIR>\fR
@@ -16,7 +18,7 @@ Portable mode: resolve every application path below this directory (also IMVSCAN
 User mode: XDG directories
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIPROVIDER\fR>
 Provider id (see `feeds list`); the provider must be eligible

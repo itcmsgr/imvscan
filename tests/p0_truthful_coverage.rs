@@ -31,7 +31,8 @@
 //! * containers whose members are not unpacked are a separate category, NOT_UNPACKED
 //!   (`container_not_unpacked`), counted and cached, without changing the exit code; so are
 //!   packages (deb, rpm), ar and cpio archives and ELF files with compressed sections, and a
-//!   COMPLETE result cached for them by an older binary is not reused.
+//!   COMPLETE result cached for them by an older binary is not reused. The same holds for PDF, OLE2,
+//!   woff and woff2 files.
 //!
 //! Portable mode, synthetic data; the EICAR test string is assembled at run time.
 
@@ -48,8 +49,10 @@ use private_dir::PrivateDir;
 
 /// The EICAR anti-malware test string, assembled at run time so it never appears whole in
 /// the repository.
+/// One byte stands before it, so the file is not the official test file (tests/eicar_test_file.rs) and
+/// a rule that matches it is an ordinary detection.
 fn eicar() -> Vec<u8> {
-    [r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
+    ["#", r"X5O!P%@AP[4\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"].concat().into_bytes()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -81,6 +84,7 @@ impl Root {
     fn raw(&self, args: &[&str]) -> (i32, String, String) {
         let o = Command::new(env!("CARGO_BIN_EXE_imvscan"))
             .env("IMVSCAN_TEST", "1")
+            .env("IMVSCAN_TEST_CLOCK_AHEAD", "3600")
             .env_remove("IMVSCAN_FAULT")
             .arg("--root")
             .arg(&self.0)
@@ -167,7 +171,7 @@ fn policy_exclusions_are_counted_listed_and_qualify_complete() {
     assert_eq!(v["scope_coverage"]["coverage"], "COMPLETE", "{v:#}");
     assert_eq!(v["scope_coverage"]["policy_excluded"], 0);
     let (_, out, _) = r.raw(&["scan", "--format", "human", "--rules", &rules, &tree]);
-    assert!(out.contains("complete coverage, no rule matched"), "{out}");
+    assert!(out.contains("complete coverage of the stored bytes, no rule matched"), "{out}");
 }
 
 #[test]
@@ -193,7 +197,8 @@ fn failures_inside_the_scope_are_incomplete_and_symlink_roots_are_reported_truth
     r.w("real/clean.txt", b"clean");
     // A dangling root: an error for that root, never a clean result.
     symlink(r.p("missing"), r.p("dangling")).unwrap();
-    let (c, v, _) = r.scan_dev(&[], "dangling");
+    let (rules, dangling, real) = (r.s("rules"), r.s("dangling"), r.s("real"));
+    let (c, v, _) = r.run(&["scan", "--format", "json", "--rules", &rules, &dangling, &real]);
     assert_eq!(c, 2, "{v:#}");
     assert_eq!(v["result"], "INCOMPLETE");
     assert_eq!(v["scope_coverage"]["coverage"], "INCOMPLETE", "{v:#}");
@@ -233,7 +238,7 @@ fn rule_coverage_is_reported_next_to_the_verdict_without_changing_the_exit_code(
     let r = Root::new("rulecov");
     // One active rule, one invalid rule (ndb partially executed), a deferred format (not executed).
     r.w("rules/local.ndb", format!("{}garbage-without-fields\n", eicar_rule()).as_bytes());
-    r.w("rules/extra.ldb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\nDeferred.Two;Engine:51-255,Target:0;0;42424242\n");
+    r.w("rules/extra.cdb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\nDeferred.Two;Engine:51-255,Target:0;0;42424242\n");
     r.w("tree/clean.txt", b"clean");
     let (c, v, e) = r.scan_dev(&[], "tree");
     assert_eq!(c, 0, "rule coverage never changes the exit code: {e}");
@@ -245,16 +250,16 @@ fn rule_coverage_is_reported_next_to_the_verdict_without_changing_the_exit_code(
     assert_eq!(rc["rules_unsupported"], 2, "{rc:#}");
     assert_eq!(rc["active_pct"], 25.0, "{rc:#}");
     assert_eq!(rc["complete"], false);
-    assert_eq!(rc["formats_not_executed"], json!(["ldb"]), "{rc:#}");
+    assert_eq!(rc["formats_not_executed"], json!(["cdb"]), "{rc:#}");
     assert_eq!(rc["formats_partially_executed"], json!(["ndb"]), "{rc:#}");
 
     let rules = r.s("rules");
     let tree = r.s("tree");
     let (_, out, _) = r.raw(&["scan", "--format", "human", "--rules", &rules, &tree]);
-    assert!(out.contains("Rule cov.  : active 1 of 4 received (25.0%); formats not executed: ldb; partially executed: ndb"), "{out}");
+    assert!(out.contains("Rule cov.  : active 1 of 4 received (25.0%); formats not executed: cdb; partially executed: ndb"), "{out}");
 
     // A fully executed rule set is complete.
-    fs::remove_file(r.p("rules/extra.ldb")).unwrap();
+    fs::remove_file(r.p("rules/extra.cdb")).unwrap();
     r.w("rules/local.ndb", eicar_rule().as_bytes());
     let (_, v, _) = r.scan_dev(&[], "tree");
     assert_eq!(v["rule_coverage"]["complete"], true, "{v:#}");
@@ -275,7 +280,7 @@ fn a_rule_set_without_executable_rules_is_refused() {
     let cases: &[(&str, RuleFiles)] = &[
         ("empty", &[]),
         ("all invalid", &[("local.ndb", &b"garbage\nmore garbage\n"[..])]),
-        ("deferred only", &[("extra.ldb", &b"Deferred.One;Engine:51-255,Target:0;0;41414141\n"[..])]),
+        ("deferred only", &[("extra.cdb", &b"Deferred.One;Engine:51-255,Target:0;0;41414141\n"[..])]),
     ];
     for (what, files) in cases {
         let _ = fs::remove_dir_all(r.p("rules"));
@@ -413,7 +418,8 @@ fn container_results_are_cached_and_reused_as_not_unpacked() {
     let payload: String =
         db.query_row("SELECT findings FROM cache WHERE path = ?1", [r.s("tree/a.gz").into_bytes()], |x| x.get(0)).unwrap();
     let stored: Value = serde_json::from_str(&payload).unwrap();
-    assert_eq!(stored, json!({ "findings": [], "not_unpacked": "gzip" }), "{payload}");
+    let php = imvscan::intel::php::Php::NoCode.stored();
+    assert_eq!(stored, json!({ "findings": [], "not_unpacked": "gzip", "php": php }), "{payload}");
     assert!(serde_json::from_str::<Vec<imvscan::model::Finding>>(&payload).is_err());
     drop(db);
 
@@ -538,14 +544,78 @@ fn packages_archives_and_compressed_elf_sections_are_not_unpacked() {
     assert_eq!(dc["containers_by_format"], json!({ "deb": 1, "rpm": 1, "ar": 1, "cpio": 1, "elf-compressed-sections": 2 }), "{dc:#}");
 }
 
+fn documents(r: &Root) -> Vec<(&'static str, &'static str)> {
+    let padded = |magic: &[u8]| [magic, &[0u8; 64][..]].concat();
+    let items: Vec<(&str, &str, Vec<u8>)> = vec![
+        ("tree/a.woff", "woff", padded(b"wOFF")),
+        ("tree/b.woff2", "woff2", padded(b"wOF2")),
+        ("tree/paper.pdf", "pdf", b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\nx\x9c\nendstream\n%%EOF\n".to_vec()),
+        ("tree/shifted.pdf", "pdf", b"anything\n%PDF-1.4\n%%EOF\n".to_vec()),
+        ("tree/table.xls", "ole2", padded(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")),
+    ];
+    items
+        .into_iter()
+        .map(|(p, f, d)| {
+            r.w(p, &d);
+            (p, f)
+        })
+        .collect()
+}
+
+/// PDF, OLE2 and web fonts: known, not looked into, so never COMPLETE. The exit code stays, a rule still
+/// finds what the outer bytes show, and the fonts stand last in the list.
+#[test]
+fn documents_and_fonts_are_not_unpacked_and_a_detection_in_them_stays() {
+    let r = Root::new("documents");
+    r.w("rules/local.ndb", eicar_rule().as_bytes());
+    r.w("tree/about.txt", b"A PDF begins with %PDF-1.4, a font with wOFF");
+    let items = documents(&r);
+    let (c, v, e) = r.scan_dev(&["--all"], "tree");
+    assert_eq!(c, 0, "not-unpacked content does not change the exit code: {e} {v:#}");
+    assert_eq!((&v["result"], &v["counts"]["files_incomplete"]), (&json!("COMPLETE_NO_MATCH"), &json!(0)));
+    for (p, format) in &items {
+        let f = file(&v, p.trim_start_matches("tree"));
+        assert_eq!((&f["coverage"], &f["verdict"]), (&json!("NOT_UNPACKED"), &json!("NOT_EVALUATED")), "{p}: {f}");
+        assert_eq!(f["reasons"], json!([{ "container_not_unpacked": format }]), "{p}: {f}");
+    }
+    assert_eq!(file(&v, "/about.txt")["coverage"], "COMPLETE", "words about a format are not the format");
+    let dc = &v["detection_coverage"];
+    assert_eq!((&dc["coverage"], &dc["containers_not_unpacked"]), (&json!("NOT_UNPACKED"), &json!(5)), "{dc:#}");
+    assert_eq!(dc["containers_by_format"], json!({ "ole2": 1, "pdf": 2, "woff": 1, "woff2": 1 }), "{dc:#}");
+    let paths = dc["container_paths"].as_array().unwrap().iter();
+    let listed: Vec<_> = paths.map(|p| p.as_str().unwrap().rsplit('/').next().unwrap()).collect();
+    assert_eq!(listed, ["paper.pdf", "shifted.pdf", "table.xls", "a.woff", "b.woff2"]);
+
+    for (p, _) in &items {
+        let old = fs::read(r.p(p)).unwrap();
+        r.w(p, &[&old[..], &eicar()].concat());
+    }
+    let (c, v, _) = r.scan_dev(&[], "tree");
+    assert_eq!(c, 1, "{v:#}");
+    for (p, _) in &items {
+        let f = file(&v, p.trim_start_matches("tree"));
+        assert_eq!((&f["verdict"], &f["coverage"]), (&json!("DETECTED"), &json!("NOT_UNPACKED")), "{p}: {f}");
+    }
+}
+
 /// The detection change is a result-semantics change: a COMPLETE result that a binary with
 /// the previous result semantics stored for a .deb or an ELF with compressed sections is not
 /// reused after the upgrade; the file is read again and reported NOT_UNPACKED.
 #[test]
 fn complete_results_from_the_previous_semantics_are_not_reused_for_newly_recognised_files() {
-    let r = Root::new("upgrade");
+    old_complete_results_are_not_reused("upgrade", packages, 3);
+}
+
+/// The same for the formats that semantics 10 recognises.
+#[test]
+fn complete_results_for_documents_and_fonts_are_not_reused() {
+    old_complete_results_are_not_reused("upgrade-documents", documents, 9);
+}
+
+fn old_complete_results_are_not_reused(tag: &str, files: fn(&Root) -> Vec<(&'static str, &'static str)>, semantics: u32) {
+    let r = Root::new(tag);
     r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
-    let items = packages(&r);
+    let items = files(&r);
     let (c, _, e) = r.run(&["signatures", "compile"]);
     assert_eq!(c, 0, "{e}");
     let (c, v, e) = r.run(&["scan", "--all", &r.s("tree")]);
@@ -554,11 +624,11 @@ fn complete_results_from_the_previous_semantics_are_not_reused_for_newly_recogni
         assert_eq!(file(&v, p.trim_start_matches("tree"))["coverage"], "NOT_UNPACKED", "{v:#}");
     }
 
-    // Rewrite every record as the previous binary ("<version>+rs3") stored it: a plain
+    // Rewrite every record as the previous binary ("<version>+rs" and its number) stored it: a plain
     // findings array (COMPLETE) under that binary's fingerprints.
     let m: imvscan::generation::GenManifest =
         serde_json::from_slice(&fs::read(r.p("var/lib/imvscan/signatures/generations/000001/manifest.json")).unwrap()).unwrap();
-    let old = imvscan::generation::fingerprints_for(&m, 8 * 1024 * 1024, &format!("{}+rs3", env!("CARGO_PKG_VERSION")));
+    let old = imvscan::generation::fingerprints_for(&m, 8 * 1024 * 1024, &format!("{}+rs{semantics}", env!("CARGO_PKG_VERSION")));
     let db = rusqlite::Connection::open(r.p("var/lib/imvscan/db/state.sqlite")).unwrap();
     let n = db
         .execute(
@@ -633,8 +703,8 @@ fn health_shows_detected_and_partial_coverage_together() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Incomplete reasons: per-reason counts; health warns only on a new or increased reason
-// (OD-EXIT-01). Exit codes are unchanged.
+// Incomplete reasons: per-reason counts; health warns only when a reason is new or grew
+// since the scan before. Exit codes are unchanged.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -695,7 +765,7 @@ fn incomplete_reasons_are_counted_and_health_warns_only_on_change() {
     assert_eq!(h["incomplete"]["increases"], json!([]));
     let last = h["checks"].as_array().unwrap().iter().find(|c| c["check"] == "last_completed_scan").unwrap();
     assert_eq!(last["level"], "ok", "{last}");
-    assert!(last["detail"].as_str().unwrap().contains("INCOMPLETE coverage (not clean)"), "never shown as clean: {last}");
+    assert!(last["detail"].as_str().unwrap().contains("INCOMPLETE: some files were not fully checked"), "never shown as complete: {last}");
     assert_eq!(h["status"], "ok", "{h:#}");
     let p = prom(&r);
     assert_eq!(sample(&p, "imvscan_last_scan_incomplete_increase{reason=\"size_limit\"}"), Some(0.0), "{p}");
@@ -809,7 +879,7 @@ fn a_detection_never_makes_a_partial_scan_count_as_complete() {
 fn the_result_line_names_rules_that_were_not_executed() {
     let r = Root::new("resultline");
     r.w("rules/local.ndb", format!("{}garbage-without-fields\n", eicar_rule()).as_bytes());
-    r.w("rules/extra.ldb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\nDeferred.Two;Engine:51-255,Target:0;0;42424242\n");
+    r.w("rules/extra.cdb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\nDeferred.Two;Engine:51-255,Target:0;0;42424242\n");
     r.w("tree/clean.txt", b"clean");
     let (rules, tree) = (r.s("rules"), r.s("tree"));
     let result_line = |extra: &[&str], want: i32| -> String {
@@ -822,21 +892,21 @@ fn the_result_line_names_rules_that_were_not_executed() {
         assert_eq!(lines.len(), 1, "{out}");
         lines[0].to_string()
     };
-    let gap = "3 of 4 received rules NOT executed (formats: ldb, ndb)";
+    let gap = "3 of 4 received rules NOT executed (formats: cdb, ndb)";
     // Nothing matched: exit 0 is unchanged, but the line does not claim complete coverage.
     let l = result_line(&[], 0);
     assert!(l.contains(gap) && !l.contains("complete coverage"), "{l}");
     // INCOMPLETE and DETECTED name the gap too.
     r.w("tree/big.bin", &vec![b'x'; 4096]);
     let l = result_line(&["--max-body-size", "1024"], 2);
-    assert!(l.contains("NOT a clean result") && l.contains(gap), "{l}");
+    assert!(!l.contains("NO MATCH") && l.contains(gap), "{l}");
     r.w("tree/eicar.com", &eicar());
     let l = result_line(&[], 1);
     assert!(l.contains("DETECTED") && l.contains(gap), "{l}");
     let l = result_line(&["--max-body-size", "1024"], 1);
     assert!(l.contains("coverage PARTIAL: 1 file(s) incomplete") && l.contains(gap), "{l}");
     // Every received rule active: no gap is named.
-    fs::remove_file(r.p("rules/extra.ldb")).unwrap();
+    fs::remove_file(r.p("rules/extra.cdb")).unwrap();
     r.w("rules/local.ndb", eicar_rule().as_bytes());
     let l = result_line(&[], 1);
     assert!(!l.contains("NOT executed"), "{l}");
@@ -856,7 +926,7 @@ fn every_exit_code_has_its_documented_meaning() {
         let (c, out, e) = r.raw(&["scan", "--format", f, &tree]);
         assert_eq!(c, 3, "{f}: {e}");
         assert!(out.is_empty(), "{f}: no scan result: {out}");
-        assert!(e.contains("no active signature generation"), "{f}: {e}");
+        assert!(e.contains("there are no active rules"), "{f}: {e}");
     }
     r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
     let (c, _, e) = r.run(&["signatures", "compile"]);
@@ -875,8 +945,11 @@ fn every_exit_code_has_its_documented_meaning() {
     r.w("tree/big.bin", &vec![b'x'; 4096]);
     let (c, v) = scan(&["--max-body-size", "1024"]);
     assert_eq!((c, v["result"].clone(), v["summary"]["file_coverage"].clone()), (2, json!("INCOMPLETE"), json!("PARTIAL")));
-    let (c, v, _) = r.run(&["scan", &r.s("missing")]);
+    let (c, v, _) = r.run(&["scan", &r.s("missing"), &r.s("tree/clean.txt")]);
     assert_eq!((c, v["result"].clone()), (2, json!("INCOMPLETE")), "{v:#}");
+    // 3: nothing to scan, because none of the paths exists.
+    let (c, v, _) = r.run(&["scan", &r.s("missing")]);
+    assert_eq!((c, v), (3, Value::Null));
     // 1: a detection, with and without complete coverage.
     r.w("tree/eicar.com", &eicar());
     assert_eq!(scan(&[]).0, 1);
@@ -952,8 +1025,15 @@ fn an_interruption_that_cannot_be_recorded_gives_the_same_exit_code_in_the_repor
             roots,
             full: false,
             all_files: false,
+            cms: Default::default(),
+            baseline: None,
             duplicates: None,
+            observations: false,
+            php_analysis: false,
             cancel,
+            wait_admission: std::time::Duration::ZERO,
+            say: |_| (),
+            progress: None,
         };
         let o = imvscan::scanjob::run(req).unwrap();
         (o.exit_code, o.report.exit_code, o.report.result, o.operational_failures.len())
@@ -978,7 +1058,7 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
     r.w(
         "usr/share/imvscan/feeds/synth-test.toml",
         b"[provider]\nid = \"synth-test\"\nname = \"Synthetic\"\ncategory = \"commercial\"\nlicense_model = \"byol\"\n\
-          [acquisition]\nmethod = \"local-import\"\n[compatibility]\nformats = [\"ndb\", \"ldb\"]\n\
+          [acquisition]\nmethod = \"local-import\"\n[compatibility]\nformats = [\"ndb\", \"cdb\"]\n\
           [policy]\nauthorization_required = true\nredistribution = false\nallow_local_compilation = false\n\
           [retention]\nexpiry_policy = \"provider-defined\"\n",
     );
@@ -987,7 +1067,7 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
         b"[feed]\nenabled = true\n[authorization]\nstatus = \"evaluation\"\nreference = \"TEST-1\"\nexpires = \"2099-12-31\"\nlocal_compilation = true\n",
     );
     r.w("incoming/synth.ndb", format!("Synth.One:0:*:{}\n", hex(b"SYNTH-PROVIDER-MARKER")).as_bytes());
-    r.w("incoming/synth.ldb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\n");
+    r.w("incoming/synth.cdb", b"Deferred.One;Engine:51-255,Target:0;0;41414141\n");
     r.w("etc/imvscan/rules.d/local.ndb", eicar_rule().as_bytes());
     r.w("tree/eicar.com", &eicar());
     r.w("tree/clean.txt", b"clean");
@@ -1015,20 +1095,21 @@ fn the_report_starts_with_a_summary_and_lists_the_active_providers() {
     );
     assert_eq!(
         v["summary"],
-        json!({ "result": "DETECTED", "file_coverage": "COMPLETE", "files_detected": 1, "findings": 1, "files_scanned": 2,
-                "files_incomplete": 0, "files_skipped": 1, "containers_not_unpacked": 0, "rules_received": 3, "rules_active": 2,
+        json!({ "result": "DETECTED", "file_coverage": "COMPLETE", "files_detected": 1, "files_suspicious": 0, "files_to_review": 1, "files_other_findings": 0, "files_test": 0,
+                "findings": 1, "files_scanned": 2, "files_incomplete": 0, "files_skipped": 1, "containers_not_unpacked": 0, "rules_received": 3, "rules_active": 2,
                 "rules_not_executed": 1 }),
     );
 
     let (_, out, _) = r.raw(&["scan", "--format", "human", &r.s("tree")]);
     // The plain summary comes first, then the detected files, then the technical details.
     let details: Vec<&str> = out.lines().skip_while(|l| *l != "DETAILS").collect();
-    let top: Vec<&str> = details.iter().skip(1).take(4).copied().collect();
+    let top: Vec<&str> = details.iter().skip(1).take(5).copied().collect();
     assert_eq!(
         top,
         [
             "Summary    : DETECTED  (exit 1)  file coverage COMPLETE",
             "  Detections : 1 in 1 file(s)",
+            "  Suspicious : 0 file(s)",
             "  Files      : scanned 2  incomplete 0  skipped by policy 1  containers not unpacked 0",
             "  Rules      : active 2 of 3 received  not executed 1",
         ],

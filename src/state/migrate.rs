@@ -53,11 +53,11 @@
 //! 6. **Retention**: the newest [`MIGRATION_BACKUPS_KEPT`] backups of this database are kept;
 //!    each is about the size of the database, and the free-space check covers the new one.
 //!
-//! Rollback after an upgrade is a package downgrade **and** a restore of the backup recorded
-//! in the status file (its name carries the older schema version). Restoring the database
-//! alone does not bring back the older binary, and an older binary refuses a newer schema
-//! without knowing where the backup is: the status file and the stable name scheme are how
-//! an operator finds it.
+//! Rollback after an upgrade is a restore of the backup recorded in the status file (its name
+//! carries the older schema version) **and then** a package downgrade: the older package refuses
+//! a newer database. The database alone does not bring back the older binary, and an older binary
+//! refuses a newer schema without knowing where the backup is: the status file and the stable name
+//! scheme are how an operator finds it.
 
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,7 @@ pub(crate) fn open_lock(db: &Path) -> Result<std::fs::File, StateError> {
     if let Some(e) = super::unwritable(db) {
         return Err(e);
     }
+    super::refuse_network(db.parent().unwrap_or(Path::new(".")))?;
     let lp = lock_path(db);
     std::fs::OpenOptions::new()
         .create(true)
@@ -280,8 +281,8 @@ fn backups(db: &Path) -> Vec<(i64, String, PathBuf)> {
 pub(crate) fn newer_schema_error(path: &Path, v: i64) -> StateError {
     let restore = match newest_backup(path, DB_SCHEMA_VERSION) {
         Some(b) => format!(
-            " To return to this version: downgrade the package AND restore the matching backup {} (schema v{DB_SCHEMA_VERSION}, \
-             taken before the migration); restoring the database alone does not bring back the older binary.",
+            " To return to this version: first restore the matching backup {} (schema v{DB_SCHEMA_VERSION}, taken before the \
+             migration), then install the package of this version, which refuses a newer database.",
             b.display()
         ),
         None => format!(
@@ -293,6 +294,41 @@ pub(crate) fn newer_schema_error(path: &Path, v: i64) -> StateError {
         "{}: schema version {v} is newer than this build supports ({DB_SCHEMA_VERSION}); refusing to use it (no downgrade).{restore}",
         path.display()
     ))
+}
+
+fn refuse_foreign(path: &Path, v: i64, objects: i64) -> Result<(), StateError> {
+    if v == 0 && objects > 0 { Err(StateError::damaged(path, &super::foreign_file(objects))) } else { Ok(()) }
+}
+
+/// Refuse a file that has tables and no schema version: it is no state database.
+pub(super) fn foreign_or_damaged(path: &Path, conn: &Connection, v: i64) -> Result<(), StateError> {
+    refuse_foreign(path, v, conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))?)
+}
+
+/// Free bytes beside the database, and the bytes that the backup and the migration need.
+pub(super) fn space(path: &Path) -> Result<(u64, u64), StateError> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let need = 2 * (size(path) + size(&super::wal_file(path))) + (1 << 20);
+    let avail = rustix::fs::statvfs(dir)
+        .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+        .map_err(|e| StateError::io(format!("{}: {e}", dir.display())))?;
+    Ok((if fault_error("state_migrate_free_space") { 0 } else { avail }, need))
+}
+
+/// A name for the backup of schema `from` that is not in use.
+pub(super) fn backup_path(path: &Path, from: i64) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // 2026-12-20T14:22:33.123Z -> 20261220T142233
+    let ts: String = now().get(..19).unwrap_or_default().chars().filter(|c| *c != '-' && *c != ':').collect();
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut bp = dir.join(format!("{name}.v{from}-{ts}Z.bak"));
+    let mut n = 1;
+    while bp.exists() {
+        bp = dir.join(format!("{name}.v{from}-{ts}Z{n}.bak"));
+        n += 1;
+    }
+    bp
 }
 
 /// Migrate the database at `path` to [`DB_SCHEMA_VERSION`] (see the module documentation).
@@ -311,9 +347,7 @@ pub fn migrate_file(path: &Path, opts: &MigrateOptions) -> Result<Option<Migrati
     if v > DB_SCHEMA_VERSION {
         return Err(newer_schema_error(path, v));
     }
-    if v == 0 && objects > 0 {
-        return Err(StateError::damaged(path, &super::foreign_file(objects)));
-    }
+    refuse_foreign(path, v, objects)?;
     if v == DB_SCHEMA_VERSION || v == 0 {
         return Ok(None);
     }
@@ -519,6 +553,37 @@ pub(crate) fn check_step(c: &Connection, version: i64) -> Result<(), String> {
                 return fail("policy, incomplete_by_reason and not_unpacked_by_format must be NULL for records written before v4");
             }
         }
+        5 => {
+            if count(c, "SELECT COUNT(*) FROM scans WHERE files_suspicious IS NOT NULL").map_err(e)? != 0 {
+                return fail("files_suspicious must be NULL for records written before v5");
+            }
+        }
+        6 => {
+            if count(c, "SELECT COUNT(*) FROM scans WHERE files_test IS NOT NULL").map_err(e)? != 0 {
+                return fail("files_test must be NULL for records written before v6");
+            }
+        }
+        7 => {
+            if count(c, "SELECT COUNT(*) FROM feed_updates").map_err(e)? != 0 {
+                return fail("feed_updates must be empty: earlier updates were not recorded");
+            }
+            if count(c, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'seq\\_feed\\_updates\\_%' ESCAPE '\\'")
+                .map_err(e)?
+                != 2
+            {
+                return fail("the two state-sequence triggers of feed_updates must exist");
+            }
+        }
+        8 => {
+            if count(c, "SELECT COUNT(*) FROM scans WHERE files_other_findings IS NOT NULL").map_err(e)? != 0 {
+                return fail("files_other_findings must be NULL for records written before v8");
+            }
+        }
+        9 => {
+            if count(c, "SELECT COUNT(*) FROM detections").map_err(e)? != 0 {
+                return fail("detections must be empty: nothing was saved for records written before v9");
+            }
+        }
         _ => return fail("no invariants defined for this step"),
     }
     Ok(())
@@ -570,12 +635,8 @@ fn migrate_locked(path: &Path) -> Result<Option<Migration>, StateError> {
     }
     let dir = path.parent().unwrap_or(Path::new("."));
     // 2. Free space for the backup and the migration.
-    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let need = 2 * (size(path) + size(&super::wal_file(path))) + (1 << 20);
-    let avail = rustix::fs::statvfs(dir)
-        .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
-        .map_err(|e| StateError::io(format!("{}: {e}", dir.display())))?;
-    if avail < need || fault_error("state_migrate_free_space") {
+    let (avail, need) = space(path)?;
+    if avail < need {
         return Err(StateError::io(format!(
             "{}: schema migration v{from} -> v{DB_SCHEMA_VERSION} not started: not enough free space in {} ({avail} bytes \
              available, {need} needed for the backup and the migration); the database is unchanged",
@@ -633,16 +694,8 @@ fn migrate_locked(path: &Path) -> Result<Option<Migration>, StateError> {
 
 /// `VACUUM INTO` a new 0600 file next to the database, fsynced and checked.
 fn backup(path: &Path, conn: &Connection, from: i64) -> Result<PathBuf, StateError> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // 2026-12-20T14:22:33.123Z -> 20261220T142233
-    let ts: String = now().get(..19).unwrap_or_default().chars().filter(|c| *c != '-' && *c != ':').collect();
     let dir = path.parent().unwrap_or(Path::new("."));
-    let mut bp = dir.join(format!("{name}.v{from}-{ts}Z.bak"));
-    let mut n = 1;
-    while bp.exists() {
-        bp = dir.join(format!("{name}.v{from}-{ts}Z{n}.bak"));
-        n += 1;
-    }
+    let bp = backup_path(path, from);
     let io = |e: String| {
         StateError::io(format!(
             "{}: schema migration v{from} -> v{DB_SCHEMA_VERSION} not started: backup {} failed: {e}; the database is unchanged",
@@ -723,13 +776,35 @@ mod tests {
             (4, "UPDATE scans SET policy = 'x'"),
             (4, "UPDATE scans SET incomplete_by_reason = '{}'"),
             (4, "UPDATE scans SET not_unpacked_by_format = '{}'"),
+            (5, "UPDATE scans SET files_suspicious = 0"),
+            (6, "UPDATE scans SET files_test = 0"),
+            (7, "DROP TRIGGER seq_feed_updates_upd"),
+            (
+                7,
+                "INSERT INTO feed_updates(provider, started_at, started_unix, mode, accept_fewer, pid, boot_id) \
+                 VALUES ('p', '2026-12-01T00:00:00Z', 1, 'm', 0, 1, 'b')",
+            ),
+            (8, "UPDATE scans SET files_other_findings = 0"),
+            (9, "INSERT INTO detections(scan_id, path, status, result, result_sha256) VALUES ('x', x'2f', 'DETECTED', '{}', x'00')"),
         ];
         for (v, sql) in bad {
             let c = db_at(*v);
             c.execute_batch(sql).unwrap();
             assert!(check_step(&c, *v as i64).is_err(), "v{v}: {sql}");
         }
-        assert!(check_step(&db_at(4), DB_SCHEMA_VERSION + 1).is_err(), "a step without invariants is refused");
+        assert!(check_step(&db_at(5), DB_SCHEMA_VERSION + 1).is_err(), "a step without invariants is refused");
+    }
+
+    /// From the format of 0.2.0 to that of 0.3.0, one step after the other, with a scan that is already recorded.
+    #[test]
+    fn each_step_from_v4_keeps_the_records() {
+        let c = db_at(4);
+        let before = invariants(&c).unwrap();
+        for v in 5..=DB_SCHEMA_VERSION {
+            c.execute_batch(MIGRATIONS[v as usize - 1]).unwrap();
+            assert_eq!(check_step(&c, v), Ok(()), "v{v}");
+            assert_eq!(invariants(&c).unwrap(), before, "v{v}");
+        }
     }
 
     #[test]

@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-maintenance 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-maintenance \- Work between scans: names scans that failed, were killed or did not start, and removes old records
+.SH SYNOPSIS
+\fBimvscan maintenance\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Work between scans: names scans that failed, were killed or did not start, and removes old records
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+imvscan\-maintenance\-run(1)
+One run, for a timer or cron. It starts no scan and reads none of your files

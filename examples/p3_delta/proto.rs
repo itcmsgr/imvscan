@@ -252,6 +252,7 @@ pub fn render(g: &Gen, st: &Stored) -> Vec<Finding> {
             provider: p.clone(),
             author: None,
             content_view: None,
+            class: Default::default(),
             rule_metadata: Default::default(),
         });
     }
@@ -270,6 +271,7 @@ fn fin(g: &Gen, e: Engine, i: u32) -> Finding {
         provider: m.provider,
         author: None,
         content_view: None,
+        class: Default::default(),
         rule_metadata: Default::default(),
     }
 }
@@ -337,7 +339,9 @@ pub fn apply_delta_with(old: &Gen, new: &Gen, files: &mut BTreeMap<PathBuf, Stor
 
 /// Production oracle: a full stateless scan with the real engine. path → sorted findings.
 pub fn oracle(root: &Path, g: &Gen) -> BTreeMap<PathBuf, Vec<Finding>> {
-    let opts = ScanOptions { workers: 2, max_body: g.policy.max_body, cache: None, ..Default::default() };
+    let mut cfg = imvscan::config::Config::default();
+    cfg.scan.max_body_size = g.policy.max_body;
+    let opts = ScanOptions::governed(&imvscan::governor::JobBudget::manual(&cfg, imvscan::platform::CancelToken::new()));
     scan(&[root.to_path_buf()], &g.rs, &opts)
         .into_iter()
         .map(|r| {

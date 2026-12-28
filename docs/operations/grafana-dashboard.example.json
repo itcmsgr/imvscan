@@ -91,6 +91,13 @@
       "targets": [ { "refId": "A", "expr": "imvscan_last_scan_files_detected{instance=~\"$instance\"}" } ]
     },
     {
+      "type": "stat", "title": "Suspicious files in the latest scan (no rule matched)", "id": 13,
+      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 26 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "noValue": "not known", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } } },
+      "targets": [ { "refId": "A", "expr": "imvscan_last_scan_files_suspicious{instance=~\"$instance\"}" } ]
+    },
+    {
       "type": "timeseries", "title": "Completed scans by security result (per day)", "id": 12,
       "gridPos": { "h": 8, "w": 16, "x": 8, "y": 22 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },

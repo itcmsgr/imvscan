@@ -38,8 +38,10 @@ use private_dir::PrivateDir;
 struct Root(PrivateDir);
 impl Root {
     fn new(tag: &str) -> Self {
-        let r = PrivateDir::new(tag);
-        Root(r)
+        let r = Root(PrivateDir::new(tag));
+        // These tests are about scans that run side by side; the default is one at a time.
+        r.w("etc/imvscan/imvscan.toml", b"[limits]\ncoordination = \"none\"\n");
+        r
     }
     fn p(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
@@ -52,7 +54,12 @@ impl Root {
     }
     fn cmd(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_imvscan"));
-        c.env("IMVSCAN_TEST", "1").env_remove("IMVSCAN_FAULT").arg("--root").arg(&self.0).args(args);
+        c.env("IMVSCAN_TEST", "1")
+            .env("IMVSCAN_TEST_CLOCK_AHEAD", "3600")
+            .env_remove("IMVSCAN_FAULT")
+            .arg("--root")
+            .arg(&self.0)
+            .args(args);
         for (k, v) in env {
             c.env(k, v);
         }
@@ -678,6 +685,60 @@ fn dense_part_hits_in_the_ordered_pass_are_partial_never_clean() {
     assert_eq!(f["reasons"], serde_json::json!(["match_budget"]), "{f}");
 }
 
+/// SEC-008: a file that the YARA rules could not finish is not "nothing found", now and in the next scan, and hides no
+/// match of another rule.
+#[test]
+fn a_file_that_yara_did_not_finish_is_partial_never_clean_and_never_cached() {
+    let r = Root::new("yara-stop");
+    setup(&r, 1);
+    fs::remove_file(r.p("tree/hit.bin")).unwrap();
+    // Only for files of 64 bytes; it would run for hours.
+    let slow = "rule Slow { condition: filesize == 64 and for all i in (0..1000000000000) : (uint8(i % 64) == 97) }\n";
+    r.w("etc/imvscan/rules.d/slow.yar", slow.as_bytes());
+    r.w("tree/slow.txt", &[b'a'; 64]);
+    r.compile();
+    let of = |v: &Value, name: &str| {
+        v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("{v:#}"))
+            .clone()
+    };
+    let unfinished = |v: &Value, key: &str| {
+        let f = of(v, "slow.txt");
+        assert_eq!((f["verdict"].as_str(), f["coverage"].as_str()), (Some("NOT_EVALUATED"), Some("PARTIAL")), "{f}");
+        assert_eq!(v["counts"]["incomplete_by_reason"][key], 1, "{:#}", v["counts"]);
+        assert_eq!(of(v, "f00000.txt")["verdict"], "NO_MATCH");
+    };
+    for _ in 0..2 {
+        let (c, v, e) = r.scan(&["--yara-timeout", "1"]);
+        assert_eq!((c, v["result"].as_str()), (2, Some("INCOMPLETE")), "{e} {v:#}");
+        unfinished(&v, "yara_timeout");
+    }
+    r.w("tree/slow.txt", &[MARKER, &[b'a'; 64][MARKER.len()..]].concat());
+    r.w("etc/imvscan/rules.d/slow.yar", slow.replace("== 97", "> 0").as_bytes());
+    r.compile();
+    let (c, v, e) = r.scan(&["--yara-timeout", "1"]);
+    let f = of(&v, "slow.txt");
+    assert_eq!((c, f["verdict"].as_str(), f["coverage"].as_str()), (1, Some("DETECTED"), Some("PARTIAL")), "{e} {f}");
+    // Any other error of the engine (debug builds only).
+    if cfg!(debug_assertions) {
+        r.w("tree/slow.txt", b"short");
+        for _ in 0..2 {
+            let (c, v, e) = r.scan_env(&["--full"], &[("IMVSCAN_FAULT", "error:yara_scan")]);
+            assert_eq!(
+                (c, v["result"].as_str(), &v["counts"]["incomplete_by_reason"]["yara_error"]),
+                (2, Some("INCOMPLETE"), &Value::from(2)),
+                "{e} {v:#}"
+            );
+        }
+        let (c, v, e) = r.scan(&[]);
+        assert_eq!((c, v["counts"]["files_cache_hit"].as_u64()), (0, Some(0)), "a failed result was reused: {e} {v:#}");
+    }
+}
+
 // ───────────────────────────── unwritable state ─────────────────────────────
 
 fn is_root() -> bool {
@@ -749,6 +810,7 @@ fn file_size_limit_simulating_full_disk_never_yields_false_complete() {
             .args(["scan", "--all", "--full"])
             .arg(&tree)
             .env("IMVSCAN_TEST", "1")
+            .env("IMVSCAN_TEST_CLOCK_AHEAD", "3600")
             .env_remove("IMVSCAN_FAULT")
             // Coverage builds: a profile truncated by the size limit would corrupt the merge,
             // so the limited child writes its profile into the temporary root instead.
@@ -782,7 +844,7 @@ fn concurrent_scans_with_retention_pressure_stay_consistent() {
     // apply retention (no "not applied"/"not committed" notice), and the invariant must hold.
     let r = Root::new("retconc");
     setup(&r, 50);
-    r.w("etc/imvscan/imvscan.toml", b"[state]\nmax_reports = 2\n");
+    r.w("etc/imvscan/imvscan.toml", b"[state]\nmax_reports = 2\n[limits]\ncoordination = \"none\"\n");
     r.compile();
     let mut notices = Vec::new();
     for round in 0..8 {

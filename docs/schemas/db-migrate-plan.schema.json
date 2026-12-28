@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:db-migrate-plan:1",
+  "title": "imvscan db migrate --plan output",
+  "description": "JSON written to stdout by `imvscan db migrate --plan`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "database": {
+      "type": "string"
+    },
+    "current_schema": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target_schema": {
+      "type": "integer"
+    },
+    "needed": {
+      "type": "boolean"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "reversible": {
+            "type": "boolean"
+          },
+          "rebuilds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "reversible",
+          "rebuilds",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "rows": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "preconditions": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "database_writable": {
+              "type": "boolean"
+            },
+            "backup_dir_writable": {
+              "type": "boolean"
+            },
+            "exclusive_lock_obtainable": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "active_jobs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "interrupted_scans": {
+              "type": "integer"
+            },
+            "free_bytes": {
+              "type": "integer"
+            },
+            "required_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "database_writable",
+            "backup_dir_writable",
+            "exclusive_lock_obtainable",
+            "active_jobs",
+            "interrupted_scans",
+            "free_bytes",
+            "required_bytes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "backup_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "blocked_by": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "database",
+    "current_schema",
+    "target_schema",
+    "needed",
+    "steps",
+    "rows",
+    "preconditions",
+    "backup_path",
+    "ready",
+    "blocked_by"
+  ],
+  "additionalProperties": false
+}

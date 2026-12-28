@@ -4,7 +4,7 @@
 // =============================================================================
 // SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 //
-// Purpose: Private temporary directories for tests: random name, mode 0700, never an existing name, removed at the end
+// Purpose: Private temporary directories for tests and the self-test: random name, mode 0700, never an existing name, removed at the end
 // Implements: ADR-008
 //
 // meta:type="test"
@@ -15,14 +15,14 @@
 //
 // Assisted-by: Claude Code (Anthropic) — private test directory helper
 // =============================================================================
-//! Private temporary directories for tests.
+//! Private temporary directories for the tests and for `imvscan selftest`.
 //!
 //! A name below the shared temporary directory that others can guess can be taken first by another
 //! local user. A `PrivateDir` has a random name, is created by this call or not at all (an existing
 //! name, also a symlink, is an error and is never reused or removed), has mode 0700, and is removed
 //! with its content when it is dropped. Files with fixed names are safe inside it.
 //!
-//! One file for integration tests, unit tests and the fuzz crate; never part of a build that ships.
+//! One file for integration tests, unit tests, the fuzz crate and `src/selftest.rs`, which only uses `try_new`.
 
 use std::ffi::OsStr;
 use std::io::{self, Read};
@@ -30,13 +30,22 @@ use std::ops::Deref;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// The variable that chooses the temporary directory: for a test that gives a child process a private one.
+#[allow(dead_code)] // most tests do not need it
+pub const TMPDIR: &str = "TMPDIR";
+
 #[derive(Debug)]
 pub struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     /// A new directory below the temporary directory (`TMPDIR`). The path has no symlink in it.
     pub fn new(tag: &str) -> Self {
-        Self::new_in(&std::env::temp_dir(), tag).unwrap_or_else(|e| panic!("private test directory: {e}"))
+        Self::try_new(tag).unwrap_or_else(|e| panic!("private test directory: {e}"))
+    }
+
+    /// The same, with an error instead of a panic.
+    pub fn try_new(tag: &str) -> io::Result<Self> {
+        Self::new_in(&std::env::temp_dir(), tag)
     }
 
     /// The same below `base`, for a test that needs a certain filesystem.

@@ -22,12 +22,15 @@
 schema_version = 1
 
 # [scan]
+# With governor.preset = "auto" a scan starts with 2 and this is the most; if it is not set, the most is 8 or the number of CPUs.
 # workers = 2
 # max_body_size = 8388608
 # yara_timeout_s = 30
 # cross_mounts = false
 # incremental = true
 # roots = []
+# Time limit of one scan in seconds, 0 = none. A scan that reaches it is INCOMPLETE.
+# max_duration_s = 0
 
 # [state]
 # enabled = true
@@ -35,7 +38,31 @@ schema_version = 1
 # max_reports = 1000
 
 # [limits]
+# Memory that a scan may need, in MiB, 0 = no limit. A scan whose settings can need more is refused, nothing is left out.
+# 256 fits the default settings with the bundled rules; 768 leaves room for larger files or more rules.
 # memory_budget_mib = 0
+# Free part of the file system that holds /var/lib/imvscan, in percent: warn below the first, start no import
+# of signatures and make no baseline below the second, 0 = never. A scan that has room for its report always runs.
+# disk_warn_percent = 10
+# disk_defer_percent = 5
+# Bounds of the two in MiB: at least this much on a small disk (but not more than 20 and 10 % of it), at most ten times this
+# much on a large one. 0 = the percentage alone.
+# disk_warn_mib = 4096
+# disk_defer_mib = 2048
+# "exclusive": one scan at a time, others are deferred (exit 2) or wait with --wait-admission. "none": scans run side by side.
+# coordination = "exclusive"
+
+# [governor]
+# "manual": a scan runs with the settings above and the priority it was started with. "auto": it makes way for other programs.
+# preset = "manual"
+# Most MiB per second that a scan reads from the disks, all workers together. 0 = no limit. Files that are in memory do not count.
+# max_read_mib_per_second = 0
+
+# [update]
+# Proxy for imvscan-update: "http://HOST:PORT". Proxy variables of the environment are ignored.
+# proxy = ""
+# Most KiB per second that a download takes from the network, on average. 0 = no limit, else at least 16.
+# max_download_kib_per_second = 0
 
 # [metrics]
 # enabled = true

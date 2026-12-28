@@ -18,18 +18,28 @@ Unknown keys and out-of-range values are rejected (exit 3). `imvscan config show
 
 | Key | Type | Range | Default | CLI override |
 |---|---|---|---|---|
-| `scan.workers` | integer | 1 – 256 | `2` | `--workers` |
+| `scan.workers` | integer (with governor.preset = "auto" the most workers; if it is not set, auto uses at most 8 and never more than there are CPUs) | 1 – 256 | `2` | `--workers` |
 | `scan.max_body_size` | integer (bytes) | 1 – 1073741824 | `8388608` | `--max-body-size` |
 | `scan.yara_timeout_s` | integer (seconds) | 1 – 3600 | `30` | `--yara-timeout` |
 | `scan.cross_mounts` | bool |  | `false` | `--cross-mounts` |
 | `scan.roots` | array of absolute paths |  | `[]` | — |
-| `scan.incremental` | bool |  | `true` | `--full (disables for one run)` |
+| `scan.incremental` | bool |  | `true` | `--no-cache (disables for one run)` |
 | `scan.sparse_hole_base` | integer (bytes) or "unlimited" (no hole budget) |  | `1073741824` | `--sparse-hole-base` |
 | `scan.sparse_hole_factor` | integer (hole bytes allowed per data byte read) | 0 – 1000000 | `4` | `--sparse-hole-factor` |
+| `scan.max_duration_s` | integer (seconds, 0 = no limit) | 0 – 604800 | `0` | `--max-duration` |
 | `state.enabled` | bool |  | `true` | — |
 | `state.retention_days` | integer (days) | 1 – 3650 | `90` | — |
 | `state.max_reports` | integer | 1 – 1000000 | `1000` | — |
 | `limits.memory_budget_mib` | integer (MiB, 0 = no limit) | 0 – 1048576 | `0` | — |
+| `limits.coordination` | "exclusive" (one scan at a time) or "none" (scans run side by side) |  | `"exclusive"` | — |
+| `limits.disk_warn_percent` | integer (percent of the file system of the state that is free; below it a scan, compile or import warns; 0 = never) | 0 – 90 | `10` | — |
+| `limits.disk_defer_percent` | integer (percent that is free; below it an import of signatures and a new baseline do not start; 0 = never) | 0 – 90 | `5` | — |
+| `limits.disk_warn_mib` | integer (MiB; bounds of disk_warn_percent: at least this much, but not more than 20 % of the file system, and at most ten times this much; 0 = the percentage alone) | 0 – 1073741824 | `4096` | — |
+| `limits.disk_defer_mib` | integer (MiB; bounds of disk_defer_percent: at least this much, but not more than 10 % of the file system, and at most ten times this much; 0 = the percentage alone) | 0 – 1073741824 | `2048` | — |
+| `governor.preset` | "manual" (a scan runs with the given settings) or "auto" (a scan makes way for other programs) |  | `"manual"` | — |
+| `governor.max_read_mib_per_second` | integer (MiB that a scan may read from the disks per second, all workers together, with every preset; 0 = no limit) | 0 – 1048576 | `0` | — |
+| `update.proxy` | address of an HTTP proxy for imvscan-update, http://HOST:PORT, or "" for none |  | `""` | — |
+| `update.max_download_kib_per_second` | integer (KiB per second that a download of imvscan-update takes from the network, on average; 0 = no limit, else at least 16) | 0 – 1073741824 | `0` | — |
 | `metrics.enabled` | bool |  | `true` | — |
 | `metrics.prometheus` | bool |  | `true` | — |
 | `metrics.json` | bool |  | `true` | — |

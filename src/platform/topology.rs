@@ -77,6 +77,11 @@ pub struct Mount {
     pub source: String,
 }
 
+/// The mounts that this process sees. `None`: the table cannot be read.
+pub fn own_mounts() -> Option<Vec<Mount>> {
+    read_mounts(Path::new("/proc"))
+}
+
 /// `/proc/self/mountinfo` under `proc_root`.
 pub fn read_mounts(proc_root: &Path) -> Option<Vec<Mount>> {
     parse_mountinfo(&read_bounded(&proc_root.join("self").join("mountinfo"), MOUNTINFO_CAP).ok()?)
@@ -221,7 +226,8 @@ pub fn network_endpoint(fstype: &str, source: &str) -> Option<(String, NetKind)>
     let kind = match fstype {
         "nfs" | "nfs4" => NetKind::Nfs,
         "cifs" | "smb3" | "smbfs" => NetKind::Smb,
-        "ceph" | "glusterfs" | "fuse.glusterfs" | "fuse.sshfs" | "fuse.cephfs" | "lustre" | "afs" => NetKind::Other,
+        "ceph" | "glusterfs" | "lustre" | "afs" | "coda" => NetKind::Other,
+        "fuse.glusterfs" | "fuse.sshfs" | "fuse.cephfs" | "fuse.ceph" | "fuse.s3fs" | "fuse.rclone" => NetKind::Other,
         _ => return None,
     };
     Some((endpoint_key(kind, source).unwrap_or_else(|| NET_UNRESOLVED.to_string()), kind))

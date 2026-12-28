@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:imvscan:schema:report-health:0.6",
+  "$id": "urn:imvscan:schema:report-health:0.7",
   "title": "imvscan report health --json output",
   "description": "JSON written to stdout by `imvscan report health --json`. Generated from src/cli_schemas.rs; do not edit.",
-  "x-imvscan-schema-version": "0.6",
+  "x-imvscan-schema-version": "0.7",
   "$ref": "#/$defs/checks_result",
   "$defs": {
     "check": {
@@ -52,12 +52,56 @@
             "fail"
           ]
         },
+        "state": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "INITIALIZATION_REQUIRED",
+            "WARNING",
+            "FAILURE"
+          ]
+        },
+        "next_step": {
+          "type": "string"
+        },
         "security_status": {
           "type": "string",
           "enum": [
             "none",
             "findings"
           ]
+        },
+        "completeness": {
+          "type": "object",
+          "properties": {
+            "complete": {
+              "type": "boolean"
+            },
+            "undecided": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "check",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "complete",
+            "undecided"
+          ],
+          "additionalProperties": false
         },
         "verification": {
           "type": "object",
@@ -77,13 +121,87 @@
             },
             "note": {
               "type": "string"
+            },
+            "last_full": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "generation": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "completed_at": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "failed"
+                      ]
+                    },
+                    "failed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "engine_version": {
+                      "type": "string"
+                    },
+                    "age_days": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "of_active_generation": {
+                      "type": "boolean"
+                    },
+                    "ran_this_invocation": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "generation",
+                    "started_at",
+                    "completed_at",
+                    "result",
+                    "failed",
+                    "engine_version",
+                    "age_days",
+                    "of_active_generation",
+                    "ran_this_invocation"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
             "mode",
             "generation_digests_verified",
             "database_integrity_checked",
-            "note"
+            "note",
+            "last_full"
           ],
           "additionalProperties": false
         },
@@ -157,8 +275,12 @@
                       "match_budget",
                       "hash_incomplete",
                       "sparse_hole_budget",
+                      "deadline_reached",
+                      "stalled_timeout",
+                      "adapter_budget",
                       "yara_error",
-                      "content_incomplete"
+                      "content_incomplete",
+                      "php_analysis_incomplete"
                     ]
                   },
                   "previous": {
@@ -202,6 +324,7 @@
       },
       "required": [
         "status",
+        "completeness",
         "checks"
       ],
       "additionalProperties": false

@@ -4,7 +4,7 @@
 // =============================================================================
 // SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 //
-// Purpose: Container recognition by magic bytes and bounded header checks (archives, packages, ELF compressed sections), so that content that is not unpacked is reported NOT_UNPACKED instead of fully inspected
+// Purpose: Container recognition by magic bytes and bounded header checks (archives, packages, documents, web fonts, ELF compressed sections), so that content that is not unpacked is reported NOT_UNPACKED instead of fully inspected
 // Implements: ADR-005, ADR-014
 //
 // meta:type="module"
@@ -15,6 +15,7 @@
 //
 // Assisted-by: Claude Code (Anthropic) — container magic-byte recognition and tests
 // Assisted-by: Claude Code (Anthropic) — package, ar, cpio and ELF compressed-section recognition with bounds-checked parsing
+// Assisted-by: Claude Code (Anthropic) — PDF, OLE2 and web font recognition
 // =============================================================================
 //! Content recognised by magic bytes whose inner content is not inspected.
 //!
@@ -27,6 +28,9 @@
 //! Rules (first match wins):
 //!
 //! * compressed streams and archives by leading magic: gzip, zip, xz, bzip2, zstd, 7z, rar;
+//! * `ole2`: the compound file magic `D0 CF 11 E0 A1 B1 1A E1`. Office files before 2007 (doc, xls, ppt) have
+//!   it, and so have msi, msg and other files; the streams inside, such as macros, are not looked into;
+//! * `woff`, `woff2`: web fonts whose tables are compressed, by magic (`wOFF`, `wOF2`) and a complete header;
 //! * `rpm`: the lead magic `ED AB EE DB`. The payload is a compressed cpio archive;
 //! * `deb`: an `ar` archive (`!<arch>\n` and a well-formed first member header) whose first
 //!   member is `debian-binary`, as deb(5) requires. Its `control.tar` and `data.tar` members
@@ -47,7 +51,20 @@
 //!   beginning `.zdebug` (zlib-compressed sections). Only the ELF header, the section header
 //!   table and the section-name string table are read, each with checked bounds; anything
 //!   malformed or truncated makes no claim (the file stays COMPLETE, as before). An ELF file
-//!   without compressed sections is not a container.
+//!   without compressed sections is not a container;
+//! * `pdf`: `%PDF-` at the start, or in the first 1024 bytes at the start of a line (or after nothing but white
+//!   space, NUL and a byte order mark) and followed by a digit. Readers open such files too, so bytes put in
+//!   front must not make a PDF look fully inspected. Last in the order: a tar or zip that begins with a PDF
+//!   is named by what it is. A script with such a line near its start is also named `pdf`; its text is
+//!   scanned as before.
+//!
+//! Not recognised, so still COMPLETE: a PDF whose mark comes later or in the middle of a line, a phar (it begins
+//! as ordinary PHP and has its mark inside), RTF (encoded text), and EOT, TrueType and OpenType fonts.
+
+/// Web fonts: every site has them, and they come last in the list of paths, so that they do not hide an archive.
+pub fn is_font(format: &str) -> bool {
+    matches!(format, "woff" | "woff2")
+}
 
 /// Format name of a recognised container, or `None`.
 pub fn detect(b: &[u8]) -> Option<&'static str> {
@@ -69,6 +86,12 @@ pub fn detect(b: &[u8]) -> Option<&'static str> {
         Some("rar")
     } else if at(0, b"\xed\xab\xee\xdb") {
         Some("rpm")
+    } else if at(0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        Some("ole2")
+    } else if at(0, b"wOFF") && b.len() >= 44 {
+        Some("woff")
+    } else if at(0, b"wOF2") && b.len() >= 48 {
+        Some("woff2")
     } else if let Some(first) = ar_first_member(b) {
         Some(if first == b"debian-binary" { "deb" } else { "ar" })
     } else if cpio_header(b) {
@@ -77,9 +100,29 @@ pub fn detect(b: &[u8]) -> Option<&'static str> {
         Some("tar")
     } else if elf_has_compressed_sections(b) {
         Some("elf-compressed-sections")
+    } else if pdf_mark(b) {
+        Some("pdf")
     } else {
         None
     }
+}
+
+/// The mark of a PDF at the start or near it, see the module documentation. Reads at most 1024 bytes.
+fn pdf_mark(b: &[u8]) -> bool {
+    const MARK: &[u8] = b"%PDF-";
+    if b.starts_with(MARK) {
+        return true;
+    }
+    let head = b.get(..1024).unwrap_or(b);
+    let blank = |c: &u8| c.is_ascii_whitespace() || *c == 0;
+    head.windows(MARK.len() + 1).enumerate().any(|(i, w)| {
+        w.starts_with(MARK)
+            && w.last().is_some_and(u8::is_ascii_digit)
+            && head.get(..i).is_some_and(|before| {
+                let text = before.strip_prefix(b"\xef\xbb\xbf").unwrap_or(before);
+                before.ends_with(b"\n") || before.ends_with(b"\r") || text.iter().all(blank)
+            })
+    })
 }
 
 /// Name of the first member of an `ar` archive with a well-formed first member header
@@ -355,17 +398,75 @@ mod tests {
             (b"Rar!\x1a\x07\x00rest", "rar"),
             (b"Rar!\x1a\x07\x01\x00rest", "rar"),
             (&tar, "tar"),
+            (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1rest", "ole2"),
+            (&font(b"wOFF", 44), "woff"),
+            (&font(b"wOF2", 48), "woff2"),
+            (b"%PDF-1.7\nrest", "pdf"),
+            (b"%PDF-", "pdf"),
         ];
         for (bytes, name) in cases {
             assert_eq!(detect(bytes), Some(*name), "{name}");
         }
     }
 
+    fn font(magic: &[u8], len: usize) -> Vec<u8> {
+        let mut b = magic.to_vec();
+        b.resize(len, 0);
+        b
+    }
+
+    /// Bytes in front of the mark do not make a PDF look fully inspected; the words alone are no PDF.
+    #[test]
+    fn a_pdf_is_recognised_where_readers_accept_it() {
+        let lines = |n: usize| [vec![b'x'; n - 1], b"\n%PDF-1.4\n".to_vec()].concat();
+        for b in [
+            &b"\n%PDF-1.4"[..],
+            b"\xef\xbb\xbf%PDF-1.4",
+            b" \0\t%PDF-2.0",
+            b"junk\r%PDF-1.4",
+            b"<?php evil(); ?>\n%PDF-1.4\n",
+            &lines(1018),
+        ] {
+            assert_eq!(detect(b), Some("pdf"), "{b:?}");
+        }
+        for b in [
+            &b"%PDF"[..],
+            b"%pdf-1.4",
+            b"\n%PDF-",
+            b"\n%PDF-x",
+            b"<?php echo '%PDF-1.4'; ?>",
+            b"A PDF begins with %PDF-1.4",
+            &lines(1019),
+            &lines(4000),
+        ] {
+            assert_eq!(detect(b), None, "{b:?}");
+        }
+        // The outer format wins.
+        let mut tar = vec![0u8; 1024];
+        tar[257..263].copy_from_slice(b"ustar\0");
+        tar[512..521].copy_from_slice(b"\n%PDF-1.4");
+        assert_eq!(detect(&tar), Some("tar"));
+        assert_eq!(detect(b"PK\x03\x04stored\n%PDF-1.4"), Some("zip"));
+    }
+
     #[test]
     fn plain_and_truncated_data_is_not_a_container() {
-        for b in
-            [&b""[..], b"\x1f", b"PK", b"BZh", b"BZh9 plain text", b"BZhx1AY&SY", b"plain text\n", b"\x7fELF\x02\x01\x01", b"Rar!\x1a\x07"]
-        {
+        for b in [
+            &b""[..],
+            b"\x1f",
+            b"PK",
+            b"BZh",
+            b"BZh9 plain text",
+            b"BZhx1AY&SY",
+            b"plain text\n",
+            b"\x7fELF\x02\x01\x01",
+            b"Rar!\x1a\x07",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a",
+            b"wOFF",
+            b"wOF2 text",
+            b"<?php \n__HALT_COMPILER(); ?>",
+            b"{\\rtf1 text}",
+        ] {
             assert_eq!(detect(b), None, "{b:?}");
         }
         let mut short_tar = vec![0u8; 260];
@@ -514,7 +615,9 @@ mod tests {
             x ^= x << 17;
             x
         };
-        for prefix in [&b"\x7fELF\x02\x01\x01"[..], b"\x7fELF\x01\x02\x01", b"!<arch>\n", b"070701", b"070707"] {
+        for prefix in
+            [&b"%PDF"[..], b"\n%PDF-", b"wOFF", b"\x7fELF\x02\x01\x01", b"\x7fELF\x01\x02\x01", b"!<arch>\n", b"070701", b"070707"]
+        {
             for _ in 0..2000 {
                 let len = (next() % 600) as usize;
                 let mut b = prefix.to_vec();

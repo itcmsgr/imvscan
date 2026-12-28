@@ -74,6 +74,9 @@ pub struct CpuSample {
     pub affinity: Reading<u32>,
     /// Effective cgroup CPU quota, thousandths of a CPU (smallest over the cgroup chain).
     pub quota_millicpus: Reading<u64>,
+    /// CPU time in the interval, of the whole host and of this process, per mille of all CPUs.
+    pub busy_permille: Reading<u32>,
+    pub own_permille: Reading<u32>,
     pub pressure: PressurePair,
 }
 
@@ -91,6 +94,8 @@ pub struct MemorySample {
     pub cgroup_high_bytes: Reading<u64>,
     /// Smallest `max - current` over the cgroup chain.
     pub cgroup_headroom_bytes: Reading<u64>,
+    /// Memory of this process. That of its cgroup also has the page cache, which the kernel can take back.
+    pub own_bytes: Reading<u64>,
     pub pressure: PressurePair,
 }
 
@@ -116,6 +121,11 @@ pub struct IoSample {
     pub own_read_bytes: Reading<u64>,
     /// Bytes the own cgroup read from storage (cumulative, all devices).
     pub cgroup_read_bytes: Reading<u64>,
+    /// Bytes this process read from and wrote to storage in the interval, per second.
+    pub own_bytes_per_s: Reading<u64>,
+    /// Requests to disks in the interval that can be of this process, per second: those of the own cgroup. `Unsupported`
+    /// where the cgroup does not count them, which is usual for a service or a session: nothing else counts them.
+    pub own_requests_per_s: Reading<u64>,
 }
 
 /// The cgroup layout.
@@ -135,6 +145,8 @@ pub struct IoValues {
     pub latency: Reading<Latency>,
     pub read_bytes_per_s: Reading<u64>,
     pub write_bytes_per_s: Reading<u64>,
+    /// Requests completed in the interval, per second.
+    pub requests_per_s: Reading<u64>,
     /// Busy fraction, per mille (the busiest member for a group).
     pub utilisation_permille: Reading<u32>,
 }
@@ -205,13 +217,14 @@ impl IoValues {
             latency: restate(r),
             read_bytes_per_s: restate(r),
             write_bytes_per_s: restate(r),
+            requests_per_s: restate(r),
             utilisation_permille: restate(r),
         }
     }
 }
 
 impl PressurePair {
-    fn all(r: Reading<Pressure>) -> Self {
+    pub(super) fn all(r: Reading<Pressure>) -> Self {
         PressurePair { host: r, cgroup: r }
     }
 }
@@ -234,6 +247,8 @@ impl Sample {
                 online: Reading::Unknown,
                 affinity: Reading::Unknown,
                 quota_millicpus: Reading::Unknown,
+                busy_permille: Reading::Unknown,
+                own_permille: Reading::Unknown,
                 pressure: PressurePair::all(Reading::Unknown),
             },
             memory: MemorySample {
@@ -243,6 +258,7 @@ impl Sample {
                 cgroup_max_bytes: Reading::Unknown,
                 cgroup_high_bytes: Reading::Unknown,
                 cgroup_headroom_bytes: Reading::Unknown,
+                own_bytes: Reading::Unknown,
                 pressure: PressurePair::all(Reading::Unknown),
             },
             swap: SwapSample {
@@ -258,6 +274,8 @@ impl Sample {
                 pressure: PressurePair::all(Reading::Unknown),
                 own_read_bytes: Reading::Unknown,
                 cgroup_read_bytes: Reading::Unknown,
+                own_bytes_per_s: Reading::Unknown,
+                own_requests_per_s: Reading::Unknown,
             },
             cgroup: CgroupSample { version: Reading::Unknown, memory_hierarchy: Reading::Unknown },
             disks: Vec::new(),
@@ -407,7 +425,14 @@ pub(crate) mod tests {
         let p = Reading::Known(Pressure { some: line, full: Reading::Known(PressureLine::default()) });
         let pair = PressurePair { host: p, cgroup: p };
         let mut s = Sample::unavailable();
-        s.cpu = CpuSample { online: Reading::Known(8), affinity: Reading::Known(4), quota_millicpus: Reading::Unlimited, pressure: pair };
+        s.cpu = CpuSample {
+            online: Reading::Known(8),
+            affinity: Reading::Known(4),
+            quota_millicpus: Reading::Unlimited,
+            busy_permille: Reading::Known(300),
+            own_permille: Reading::Known(200),
+            pressure: pair,
+        };
         s.memory = MemorySample {
             total_bytes: Reading::Known(8 << 30),
             available_bytes: Reading::Known(4 << 30),
@@ -415,9 +440,16 @@ pub(crate) mod tests {
             cgroup_max_bytes: Reading::Unlimited,
             cgroup_high_bytes: Reading::Unlimited,
             cgroup_headroom_bytes: Reading::Unlimited,
+            own_bytes: Reading::Known(50 << 20),
             pressure: pair,
         };
-        s.io = IoSample { pressure: pair, own_read_bytes: Reading::Known(0), cgroup_read_bytes: Reading::Known(0) };
+        s.io = IoSample {
+            pressure: pair,
+            own_read_bytes: Reading::Known(0),
+            cgroup_read_bytes: Reading::Known(0),
+            own_bytes_per_s: Reading::Known(0),
+            own_requests_per_s: Reading::Known(0),
+        };
         s.cgroup = CgroupSample { version: Reading::Known(CgroupVersion::V2), memory_hierarchy: Reading::Known(CgroupVersion::V2) };
         s
     }

@@ -24,9 +24,17 @@
 
 use serde::Serialize;
 
-/// Intent preset. Only [`Preset::Manual`] is executable in this release; the others are
+/// CPU nice value of a scan that makes way for other programs. The one place for it: lab tests compare 10 and 19.
+pub const YIELDING_NICE: i8 = 10;
+
+/// The best-effort level that the kernel itself gives to the I/O of a process with this nice value.
+const fn io_level(nice: i8) -> u8 {
+    ((nice + 20) / 5) as u8
+}
+
+/// Intent preset. [`Preset::Manual`] and [`Preset::Auto`] can be used; the others are
 /// accepted names whose controller lands later and are refused with an explicit error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     /// Use the capacity the workload can actually use; protect the host (target default).
@@ -38,6 +46,7 @@ pub enum Preset {
     /// Finish sooner within the safety limits; highest weight among concurrent jobs.
     Completion,
     /// Administrator-chosen values only; no adaptation.
+    #[default]
     Manual,
 }
 
@@ -56,7 +65,7 @@ impl Preset {
 
     /// Whether this build can run a job under the preset.
     pub fn is_implemented(self) -> bool {
-        matches!(self, Preset::Manual)
+        matches!(self, Preset::Manual | Preset::Auto)
     }
 
     /// Initial CPU nice value and I/O scheduling class of a job under this preset. They
@@ -67,7 +76,9 @@ impl Preset {
     /// (`(nice + 20) / 5`).
     pub fn scheduling(self) -> Option<Scheduling> {
         match self {
-            Preset::Auto | Preset::Production => Some(Scheduling { nice: 10, io_class: IoClass::BestEffort(6) }),
+            Preset::Auto | Preset::Production => {
+                Some(Scheduling { nice: YIELDING_NICE, io_class: IoClass::BestEffort(io_level(YIELDING_NICE)) })
+            }
             Preset::Background => Some(Scheduling { nice: 19, io_class: IoClass::Idle }),
             Preset::Completion => Some(Scheduling { nice: 0, io_class: IoClass::BestEffort(4) }),
             Preset::Manual => None,
@@ -108,7 +119,7 @@ pub struct Ceilings {
     pub workers: Option<usize>,
     /// Maximum reading jobs admitted per device group and on the host.
     pub max_readers: Option<u32>,
-    /// Maximum logical read rate per device group, bytes per second.
+    /// Most bytes per second from the disks for this process (`governor.max_read_mib_per_second`; 0 = none).
     pub read_rate_bytes_per_s: Option<u64>,
     /// Maximum concurrent feed downloads.
     pub download_concurrency: Option<u32>,
@@ -117,10 +128,20 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// The ceilings expressible with today's configuration: only the memory ceiling.
+    /// The ceilings expressible with today's configuration: memory and reading.
     /// (`scan.workers` is the manual worker count, not a ceiling.)
     pub fn from_config(cfg: &crate::config::Config) -> Self {
-        Ceilings { memory_mib: (cfg.limits.memory_budget_mib > 0).then_some(cfg.limits.memory_budget_mib), ..Ceilings::default() }
+        let set = |n: u64| (n > 0).then_some(n);
+        Ceilings {
+            memory_mib: set(cfg.limits.memory_budget_mib),
+            read_rate_bytes_per_s: set(cfg.governor.max_read_mib_per_second).map(|n| n.saturating_mul(1 << 20)),
+            ..Ceilings::default()
+        }
+    }
+
+    /// Whether a job that is estimated to need `bytes` stays within the memory ceiling, if any.
+    pub fn admits_memory(&self, bytes: u64) -> bool {
+        self.memory_mib.is_none_or(|mib| bytes <= mib.saturating_mul(1 << 20))
     }
 
     /// `want` bounded by the worker ceiling, if any.
@@ -147,11 +168,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_names_round_trip_and_only_manual_runs() {
+    fn preset_names_round_trip_and_two_can_be_used() {
         for p in Preset::ALL {
             assert_eq!(p.as_str().parse::<Preset>(), Ok(p));
             assert_eq!(serde_json::to_value(p).ok(), Some(serde_json::Value::String(p.as_str().into())));
-            assert_eq!(p.is_implemented(), p == Preset::Manual);
+            assert_eq!(p.is_implemented(), matches!(p, Preset::Manual | Preset::Auto));
         }
         assert!("fast".parse::<Preset>().is_err());
         assert_eq!(Preset::Manual.scheduling(), None, "manual never changes process scheduling");
@@ -160,7 +181,7 @@ mod tests {
     #[test]
     fn initial_scheduling_per_preset() {
         let s = |p: Preset| p.scheduling().map(|s| (s.nice, s.io_class));
-        assert_eq!(s(Preset::Production), Some((10, IoClass::BestEffort(6))));
+        assert_eq!(s(Preset::Production), Some((YIELDING_NICE, IoClass::BestEffort(io_level(YIELDING_NICE)))));
         assert_eq!(s(Preset::Auto), s(Preset::Production), "auto starts like production");
         assert_eq!(s(Preset::Background), Some((19, IoClass::Idle)));
         assert_eq!(s(Preset::Completion), Some((0, IoClass::BestEffort(4))));
@@ -182,6 +203,7 @@ mod tests {
         cfg.scan.workers = 7;
         let c = Ceilings::from_config(&cfg);
         assert_eq!(c.memory_mib, Some(768));
+        assert!(c.admits_memory(768 << 20) && !c.admits_memory((768 << 20) + 1) && Ceilings::default().admits_memory(u64::MAX));
         assert_eq!(c.workers, None, "scan.workers is the manual count, never a ceiling");
         assert_eq!(c.bound_workers(9), 9);
         assert_eq!(Ceilings { workers: Some(4), ..c }.bound_workers(9), 4);

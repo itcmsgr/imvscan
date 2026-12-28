@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:baseline-delete:2",
+  "title": "imvscan baseline delete output",
+  "description": "JSON written to stdout by `imvscan baseline delete`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "deleted": {
+      "type": "string"
+    },
+    "seal": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "deleted",
+    "seal"
+  ],
+  "additionalProperties": false
+}

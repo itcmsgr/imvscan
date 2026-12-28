@@ -18,13 +18,14 @@
 # Rules of the signature-base project that are part of the iMVScan packages.
 # Files are unmodified upstream files at the pinned revision; scripts/release/signature-bundle.py checks them.
 source = "https://github.com/Neo23x0/signature-base"
-revision = "a64d7083c60480dac8771b5b8ed3f156c193d93c"
-revision_date = "2026-12-10T06:06:23Z"
+revision = "1e703c529e2cad86c564aed3b973f7b5ffcdcc32"
+revision_date = "2026-12-25T08:48:16Z"
 licence = "DRL-1.1"
 upstream_dir = "yara"
 licence_sha256 = "8a959b2413d0c83ca1b3ce9153076c649abf2e4bbfebbb493fb24c2074a1eb8a"
-rule_count = 875
-# Selection: web shells, and malware and backdoors for Linux. Not selected: rules for Windows only, rules
+rule_count = 889
+# Selection: web shells, malware and backdoors for Linux, exploits that give root on Linux or run commands through an uploaded
+# document, traces of attacks on hosting servers, and npm and PyPI packages that attackers changed. Not selected: rules for Windows only, rules
 # for log files, rules that need variables of another scanner, files with a restrictive licence.
 files = [
     "apt_laudanum_webshells.yar",
@@ -34,6 +35,7 @@ files = [
     "apt_unc2891_mal_jan23.yar",
     "apt_unc2891_tinyshell_slapstick.yar",
     "apt_venom_linux_rootkit.yar",
+    "apt_virtualizor_compromise_aug26.yar",
     "apt_webshell_chinachopper.yar",
     "apt_winnti_linux.yar",
     "bkdr_xz_util_cve_2024_3094.yar",
@@ -42,19 +44,25 @@ files = [
     "crime_crypto_miner.yar",
     "crime_h2miner_kinsing.yar",
     "crime_mirai.yar",
+    "expl_copy_fail_cve_2026_31431.yar",
+    "expl_ghostscript_cve_2026_125396_nov26.yar",
+    "expl_lnx_dirtyfrag.yar",
     "gen_cn_webshells.yar",
     "gen_lnx_malware_indicators.yar",
     "gen_python_pty_shell.yar",
     "gen_python_reverse_shell.yara",
     "gen_webshell_csharp.yar",
     "gen_webshells.yar",
+    "mal_lnx_anacron_backdoor_dec26.yar",
     "mal_lnx_barracuda_cve_2023_2868.yar",
     "mal_lnx_implant_may22.yar",
     "mal_lnx_plague.yar",
     "mal_lockbit_lnx_macos_apr23.yar",
+    "mal_npm_supply_chain_mar26.yar",
     "mal_perfctl_oct24.yar",
     "mal_ransom_esxi_attacks_feb23.yar",
     "mal_react2shell_campaigns_dec25.yar",
+    "mal_teampcp_mar26.yar",
     "mal_xlogin_nov24.yar",
     "pua_xmrig_monero_miner.yar",
     "seaspy_backdoor_jan25.yar",
@@ -76,3 +84,7 @@ sha256 = "6f7af54a3bc9675cde70d405b93a2adc932c90166a45e411d58e4fa645d77545"
 [[exclude]]
 rule = "WEBSHELL_PHP_Generic_Callback"
 reason = "Matches legitimate administration code of common WordPress plugins"
+
+[[exclude]]
+rule = "SUSP_JS_Dropper_Mar26"
+reason = "Five common words in one JavaScript file are enough for a match"

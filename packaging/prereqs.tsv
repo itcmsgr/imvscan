@@ -18,7 +18,7 @@
 checkout	apt	tar gzip
 checkout	dnf	tar gzip
 checkout	zypper	tar gzip
-rpmbuild	dnf	rpm-build tar gzip findutils diffutils
+rpmbuild	dnf	rpm-build tar gzip findutils diffutils python3
 lifecycle	apt	-
 lifecycle	dnf	util-linux findutils diffutils gawk procps-ng
 lifecycle	zypper	util-linux findutils diffutils gawk procps

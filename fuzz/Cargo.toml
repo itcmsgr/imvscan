@@ -27,7 +27,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-imvscan = { path = "..", version = "0.2.0" }
+imvscan = { path = "..", version = "0.3.0" }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 # Separate crate, never a member of the product build (nightly-only, scheduled/manual).
@@ -48,8 +48,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cms_reference"
+path = "fuzz_targets/cms_reference.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generation_manifest"
+path = "fuzz_targets/generation_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ndb_parse"
 path = "fuzz_targets/ndb_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ldb_parse"
+path = "fuzz_targets/ldb_parse.rs"
 test = false
 doc = false
 bench = false
@@ -92,6 +113,13 @@ bench = false
 [[bin]]
 name = "normalize_views"
 path = "fuzz_targets/normalize_views.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "php_analysis"
+path = "fuzz_targets/php_analysis.rs"
 test = false
 doc = false
 bench = false

@@ -1,0 +1,139 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Rule files of signature-base that were read and are not bundled, with the reason
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — reading of the rules and record of the decisions
+# =============================================================================
+# Rule files of signature-base that were read and are not bundled, with the reason. Read by scripts/release/rule-review.py;
+# not part of a package. Files that are already in the baseline and have no entry were left out before this record began.
+baseline = "b7b39a44b6bbfcd5a7078248d442b628bdd4286a"
+
+[[file]]
+path = "apt_apt35_malware_may26.yar"
+blob = "42388417ce84a19a6f00dee9d3500e6243be8488"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows programs, and one PDF file that was sent to Windows users"
+
+[[file]]
+path = "apt_nk_contagious_interview_nov26.yar"
+blob = "3a5802fb71e1255213059c74fb937d39d92d6757"
+date = "2026-12-26"
+decision = "later"
+reason = "Node.js program aimed at the computers of developers; it is not known whether it is used on servers"
+
+[[file]]
+path = "expl_nemesiis_cve_2026_142748.yar"
+blob = "0098fa437fdc11f997e79cabb255cb454b2300aa"
+date = "2026-12-26"
+decision = "refused"
+reason = "Only for the IIS web server of Windows, and mostly for log files"
+
+[[file]]
+path = "expl_signdrop_clfs_lpe_nov26.yar"
+blob = "17a00731bd7780ed7f6dd7bfef8af94a27e597da"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "hktl_adaptixc2.yar"
+blob = "92d8f9bcb20efafb22e3507380c61dd47b443069"
+date = "2026-12-26"
+decision = "refused"
+reason = "Matches the Windows program only, and has a licence that is not on our list (CC BY 4.0)"
+
+[[file]]
+path = "hktl_edge_pwd_dumper_may25.yar"
+blob = "0e587d3dbe015db02dccb5e6459ba0eae779dfba"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "hktl_redsun_apr26.yar"
+blob = "d267709f2c4d0810d8ba293c689e653bfc66f6f1"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "htkl_blue_hammer_tool.yar"
+blob = "d09bc5e9c8e9d56dfed7a8c925db74dfe74d8efc"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "lotusblossom_notepad_exploitation.yar"
+blob = "8a81739ed3f8c72b2838cf81637a87b661c9b52e"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only; two of the rules do not check the file type"
+
+[[file]]
+path = "mal_coralwave_remcos_dropper.yar"
+blob = "42751d83c249875e9ad99188131bc689ab78c5d4"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "mal_kernel_regphantom_mar26.yar"
+blob = "c114cbe1b90fab61ec86a241cb57c4ee60cf608a"
+date = "2026-12-26"
+decision = "refused"
+reason = "A driver for Windows, not a rootkit for Linux"
+
+[[file]]
+path = "mal_ransom_gentlemen.yar"
+blob = "6cfc8b8ab23ac0c26d964520c9dad9560c41388d"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows programs only"
+
+[[file]]
+path = "susp_aur_packages.yar"
+blob = "4f29f96b4725259fd97799a9cdb8e3fd988527a1"
+date = "2026-12-26"
+decision = "later"
+reason = "Packages of Arch Linux only, which is rare on servers; the rules are wide"
+
+[[file]]
+path = "susp_claude_magic_strings.yar"
+blob = "dc3e4afd8a4b87a8c05cca946ec0eda693ef89cc"
+date = "2026-12-26"
+decision = "later"
+reason = "A text against analysis by an AI is no malware by itself, and documentation contains it too"
+
+[[file]]
+path = "susp_generic_rules_may26.yar"
+blob = "d0338743d9f86ea7b1d5bd07fde42784a88b88ff"
+date = "2026-12-26"
+decision = "refused"
+reason = "A technique of .NET on Windows; one word in a ZIP file is enough for a match"
+
+[[file]]
+path = "susp_lnx_anacron_backdoor_payload_dec26.yar"
+blob = "990aa7ceb5b2f23354d1ef78a928c60ed338097a"
+date = "2026-12-26"
+decision = "later"
+reason = "Needs the variables filepath and filename, which the engine does not have"
+
+[[file]]
+path = "threat_compromised_daemon_tools_lite_may26.yar"
+blob = "bd54a79b5d3614923e9033da2670ec96200f5308"
+date = "2026-12-26"
+decision = "refused"
+reason = "A desktop program for Windows"

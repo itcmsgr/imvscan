@@ -1,0 +1,36 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Free rule sources: day of the last check of each, and sources that were withdrawn
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — record of the checks
+# =============================================================================
+# When each free source was last compared with the files in data/signatures (scripts/release/rule-review.py propose).
+# packaging/rules.py writes these days into the list of the rule set, and imvscan signatures status shows them.
+# Change a day only after a comparison in which every new and changed file got its decision.
+# A source that is not used any more keeps its entry: withdrawn = "the reason", and data/signatures/SOURCE goes.
+
+[bartblaze-yara]
+checked = "2026-12-26"
+
+[eset-malware-ioc]
+checked = "2026-12-26"
+
+[reversinglabs-yara]
+checked = "2026-12-26"
+
+[signature-base]
+checked = "2026-12-27"
+
+[stratosphere-yara]
+checked = "2026-12-26"
