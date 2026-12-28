@@ -1,0 +1,41 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Package-owned provider definition for YARA Forge (shipped disabled; eligibility requires administrator authorization)
+# Implements: ADR-037, ADR-038
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="DRAFT"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — provider definition drafting from published provider documentation
+# =============================================================================
+[provider]
+id = "yara-forge"
+name = "YARA Forge (YARAHQ)"
+category = "community"
+license_model = "free"
+url = "https://github.com/YARAHQ/yara-forge"
+
+[acquisition]
+method = "local-import"
+enabled = false
+
+[compatibility]
+# A collection of rules from many public sources, among them copies of rules that iMVScan includes already.
+formats = ["yara"]
+
+[policy]
+# Each rule keeps the licence of its source, and many rules name none. Not usable before a check of the licence
+# of every rule exists. For rules in the product, the original source is taken instead.
+authorization_required = true
+redistribution = false
+allow_local_compilation = false
+
+[retention]
+expiry_policy = "not-documented"

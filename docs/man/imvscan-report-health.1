@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-report-health 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-report-health 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-report\-health \- Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails)
 .SH SYNOPSIS
-\fBimvscan report health\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-full\-verify\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBimvscan report health\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-full\-verify\fR] [\fB\-\-user\fR] [\fB\-\-record\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Operational health: configuration, paths, database, last scans, generation, metrics freshness (exit 3 if a check fails).
 .PP
@@ -22,6 +22,9 @@ Also re\-hash every source of the active generation against its manifest (as `si
 .TP
 \fB\-\-user\fR
 User mode: XDG directories
+.TP
+\fB\-\-record\fR
+Record the result, so that `status` and `report health` show when the last full check was and what it found
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

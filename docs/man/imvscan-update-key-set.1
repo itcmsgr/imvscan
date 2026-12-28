@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-update-key-set 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-update\-key\-set \- Store a key. It is asked for without being shown
+.SH SYNOPSIS
+\fBimvscan\-update key set\fR [\fB\-\-key\-file\fR] [\fB\-\-root\fR] [\fB\-\-key\-stdin\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPROVIDER\fR> 
+.SH DESCRIPTION
+Store a key. It is asked for without being shown
+.SH OPTIONS
+.TP
+\fB\-\-key\-file\fR \fI<FILE>\fR
+Read the key from a file; the file is not changed
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Use DIR instead of the system directories
+.TP
+\fB\-\-key\-stdin\fR
+Read the key from standard input
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPROVIDER\fR>
+Provider id

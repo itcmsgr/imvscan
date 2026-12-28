@@ -144,7 +144,7 @@ def render(recs, images):
          "## Packages tested in containers", "",
          "The [packaging workflow](https://github.com/itcmsgr/imvscan/actions/workflows/packaging.yml) installs, upgrades and "
          "removes the DEB or the RPM (x86_64) with the package manager of the distribution in each of these images. It also "
-         "upgrades from the published release 0.1.0 there. The results are in the runs of that workflow.", "",
+         "upgrades from the published releases 0.1.0 and 0.2.0 there. The results are in the runs of that workflow.", "",
          *(f"- `{i}`" for i in images), "",
          "A container uses the kernel of its host, so this does not test the kernel or the security module of the distribution.", "",
          "## Levels", "",
@@ -166,6 +166,7 @@ def render(recs, images):
         o.append(f"| {r['id']} | `{r['target']}` | {r.get('libc_floor', '—')} | {LEVELS[1 if buildable(r) else 0]} | "
                  f"{a.get('size', '—')} | {a.get('linkage', '—')} | {a.get('max_glibc') or '—'} | `{r['_file']}` |")
     o += ["", "## Program tested on complete hosts", "",
+          "These tests are of a build of 2026-12-06, not of 0.3.0.", "",
           "| OS / distribution | Arch | Artifact | Level | Runtime evidence |", "|---|---|---|---|---|"]
     rows = []
     for r in arts:

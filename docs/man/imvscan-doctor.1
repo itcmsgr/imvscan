@@ -1,12 +1,14 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-doctor 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-doctor 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-doctor \- Check the installation and environment (exit 0: no check failed; 3: a check failed)
 .SH SYNOPSIS
 \fBimvscan doctor\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Check the installation and environment (exit 0: no check failed; 3: a check failed).
+.PP
+The last lines give the state and the next step. READY: everything is in place. INITIALIZATION REQUIRED: nothing is broken, the first scan has not run yet and prepares what is missing (exit 0). WARNING: scans work, but something needs attention (exit 0). FAILURE: something is damaged or missing (exit 3).
 .PP
 Strictly read\-only: nothing is created or written. Directory writability is checked from metadata and access rights (no write probe); a missing directory is reported.
 .SH OPTIONS

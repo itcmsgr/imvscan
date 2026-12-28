@@ -1,0 +1,69 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Purpose: Rule files of bartblaze-yara that were read and are not bundled, with the reason
+# Implements: ADR-037, ADR-048
+#
+# meta:type="config"
+# meta:owner="Antonios Voulvoulis / ITCMS"
+# meta:stability="EXPERIMENTAL"
+# meta:privilege="unprivileged"
+# meta:mutates="none"
+#
+# Assisted-by: Claude Code (Anthropic) — reading of the rules and record of the decisions
+# =============================================================================
+# Rule files of bartblaze-yara that were read and are not bundled, with the reason. Read by scripts/release/rule-review.py;
+# not part of a package. Files that are already in the baseline and have no entry were left out before this record began.
+baseline = "12ad80662dba724a39f9ad8d5fad005a8be7ba54"
+
+[[file]]
+path = "APT/Protopterus.yar"
+blob = "6a57fba23740db2502192157996be4037b0291df"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "APT/Unk_Mythic_Loader.yar"
+blob = "246eb9fe2d3e8f70970094b68e9fde801fb00f73"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only, by its content"
+
+[[file]]
+path = "crimeware/Pulsar_RAT.yar"
+blob = "2f9735a1eefb25f807f4b002cc366d18ffd51713"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only, by its content"
+
+[[file]]
+path = "crimeware/SalatStealer.yar"
+blob = "49d65d8b9b2ff7e7640797fb251b6eb5cca46d74"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "generic/Generic_GO_Infostealer.yar"
+blob = "8781781e3667a823114dc1cf22c95eebad433687"
+date = "2026-12-26"
+decision = "refused"
+reason = "Windows only"
+
+[[file]]
+path = "hacktools/Mythic.yar"
+blob = "6db415df50a906f3e3a74154af026d24fcac5656"
+date = "2026-12-26"
+decision = "refused"
+reason = "A tool that is also in legitimate use"
+
+[[file]]
+path = "hacktools/Orca.yar"
+blob = "07bf3861c028e91ca450a3388997cb6253f46fbc"
+date = "2026-12-26"
+decision = "later"
+reason = "Attack framework; it is not known whether it is used on Linux"

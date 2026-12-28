@@ -40,6 +40,9 @@
 //!   a root it is an error (the scan job refuses it before the walk, [`pseudo_root`]). A
 //!   type that cannot be read is an error and the object is not entered. Any other type is
 //!   storage.
+//! * Network filesystems ([`NETWORK_FILESYSTEMS`]) below a root are policy skips too, also when mounts are
+//!   crossed; a root on one is scanned, because it was named (ADR-073). A FUSE filesystem is one if the mount
+//!   table names a known network type; any other FUSE type is storage.
 //! * Listing a directory triggers no automount.
 //! * Pending subdirectories are opened lazily, so open descriptors stay bounded
 //!   by depth, not by directory fan-out.
@@ -49,12 +52,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Statx, StatxFlags, fstatfs, openat, statx};
 use rustix::io::Errno;
 
-use super::{Identity, Storage};
+use super::{Identity, Kind, Meta, Storage};
 use crate::model::Reason;
+use crate::platform::topology;
 
 /// A regular file ready to be opened by the reader.
 #[derive(Debug, Clone)]
@@ -67,18 +72,91 @@ pub struct Candidate {
     /// Owner (uid, gid) at discovery, for the report only: not part of the identity (a change of
     /// owner changes the ctime, which is). None for a candidate that was not taken from the walk.
     pub owner: Option<(u32, u32)>,
+    /// Permission bits at discovery, known when the owner is; not part of the identity either.
+    pub mode: u32,
+}
+
+impl Candidate {
+    /// The metadata of discovery. None for a candidate that was not taken from the walk.
+    pub fn meta(&self) -> Option<Meta> {
+        let (uid, gid) = self.owner?;
+        Some(Meta { kind: Kind::File, mode: self.mode, uid, gid, size: self.ident.size, mtime: self.ident.mtime })
+    }
+}
+
+/// An object that is no scan candidate, as it was found ([`WalkOptions::describe`]).
+#[derive(Debug)]
+pub struct Object {
+    pub path: PathBuf,
+    /// None: it could not be looked at.
+    pub meta: Option<Meta>,
+    /// What a symbolic link names.
+    pub target: Option<Vec<u8>>,
+    /// It is on another mount than the directory above it.
+    pub mount: bool,
+    /// A directory whose content the walk is going to list.
+    pub entered: bool,
+    /// Why something is missing here.
+    pub problem: Option<Reason>,
+}
+
+impl Object {
+    /// From its `statx`, without anything special.
+    fn new(path: &Path, s: &Statx) -> Object {
+        Object { path: path.to_path_buf(), meta: Some(Meta::from_statx(s)), target: None, mount: false, entered: false, problem: None }
+    }
+
+    fn not_seen(path: &Path, reason: &Reason) -> Object {
+        Object { path: path.to_path_buf(), meta: None, target: None, mount: false, entered: false, problem: Some(reason.clone()) }
+    }
+
+    /// The symbolic link `name` with what it names, or why that is not known.
+    fn link(dir: &OwnedFd, name: &CString, path: &Path, s: &Statx) -> Object {
+        let mut o = Object::new(path, s);
+        match rustix::fs::readlinkat(dir, name.as_c_str(), Vec::new()) {
+            Ok(t) => o.target = Some(t.into_bytes()),
+            Err(e) => o.problem = Some(errno_reason(e)),
+        }
+        o
+    }
 }
 
 #[derive(Debug)]
 pub enum WalkEvent {
     File(Candidate),
-    Skipped { path: PathBuf, size: u64, reason: Reason },
-    Error { path: PathBuf, reason: Reason },
+    Skipped {
+        path: PathBuf,
+        size: u64,
+        reason: Reason,
+    },
+    Error {
+        path: PathBuf,
+        reason: Reason,
+    },
+    /// A FUSE filesystem below a root that is walked. Whether its files lie on another machine is not known.
+    FuseEntered(PathBuf),
+    /// Only with [`WalkOptions::describe`], beside the other events and before those of anything below it.
+    Object(Object),
+    /// Only with [`WalkOptions::describe`]: the content of this directory, sent before as an object, is not or
+    /// not completely known.
+    NotListed {
+        path: PathBuf,
+        reason: Reason,
+    },
+}
+
+impl WalkEvent {
+    /// The error of an object that is not on storage or not known to be; a policy skip is none.
+    fn error(&self) -> Option<Reason> {
+        if let WalkEvent::Error { reason, .. } = self { Some(reason.clone()) } else { None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WalkOptions {
     pub cross_mounts: bool,
+    /// Also send every object that is no candidate: directories, links and what could not be looked at.
+    pub describe: bool,
 }
 
 const STATX_MASK: StatxFlags = StatxFlags::BASIC_STATS.union(StatxFlags::MNT_ID);
@@ -109,6 +187,21 @@ pub const PSEUDO_FILESYSTEMS: &[(u32, &str)] = &[
     (0xf97c_ff8c, "selinuxfs"),
 ];
 
+/// Filesystem types (`statfs` magic) whose files lie on another machine.
+pub const NETWORK_FILESYSTEMS: &[(u32, &str)] = &[
+    (0x0000_6969, "nfs"),
+    (0x0000_517b, "smb"),
+    (0xff53_4d42, "cifs"),
+    (0xfe53_4d42, "smb2"),
+    (0x00c3_6400, "ceph"),
+    (0x5346_414f, "afs"),
+    (0x6b41_4653, "afs"),
+    (0x7375_7245, "coda"),
+    (0x0bd0_0bd0, "lustre"),
+];
+/// The magic of every FUSE filesystem, whatever is behind it.
+const FUSE: u32 = 0x6573_5546;
+
 /// Reads the filesystem magic of an opened object (a parameter of the walk so that tests can
 /// give any type, or a failure, without mounting anything).
 type FsProbe<'a> = &'a dyn Fn(&OwnedFd) -> Result<u32, Errno>;
@@ -121,16 +214,24 @@ fn fs_magic(fd: &OwnedFd) -> Result<u32, Errno> {
 enum FsClass {
     Storage,
     Pseudo(&'static str),
+    Network(&'static str),
+    /// Local or on another machine: only the mount table says which.
+    Fuse,
     /// The type could not be read: neither storage nor pseudo, so never entered.
     Unreadable(Reason),
 }
 
 fn fs_class(fd: &OwnedFd, probe: FsProbe<'_>) -> FsClass {
     match probe(fd) {
-        Ok(magic) => match PSEUDO_FILESYSTEMS.iter().find(|(m, _)| *m == magic) {
-            Some((_, name)) => FsClass::Pseudo(name),
-            None => FsClass::Storage,
-        },
+        Ok(magic) => {
+            let of = |list: &[(u32, &'static str)]| list.iter().find(|(m, _)| *m == magic).map(|(_, name)| *name);
+            match (of(PSEUDO_FILESYSTEMS), of(NETWORK_FILESYSTEMS)) {
+                (Some(name), _) => FsClass::Pseudo(name),
+                (None, Some(name)) => FsClass::Network(name),
+                (None, None) if magic == FUSE => FsClass::Fuse,
+                (None, None) => FsClass::Storage,
+            }
+        }
         Err(e) => FsClass::Unreadable(Reason::IoError(format!("not scanned: filesystem type unreadable ({e})"))),
     }
 }
@@ -138,7 +239,7 @@ fn fs_class(fd: &OwnedFd, probe: FsProbe<'_>) -> FsClass {
 /// Why a root may not be walked, if its filesystem forbids it.
 fn root_refusal(fd: &OwnedFd, probe: FsProbe<'_>) -> Option<Reason> {
     match fs_class(fd, probe) {
-        FsClass::Storage => None,
+        FsClass::Storage | FsClass::Network(_) | FsClass::Fuse => None,
         FsClass::Pseudo(name) => Some(Reason::IoError(format!("not scanned: the root is on a pseudo filesystem ({name})"))),
         FsClass::Unreadable(reason) => Some(reason),
     }
@@ -152,7 +253,31 @@ pub fn pseudo_root(root: &Path) -> Option<&'static str> {
     let fd = open(OFlags::DIRECTORY).or_else(|_| open(OFlags::empty())).ok()?;
     match fs_class(&fd, &fs_magic) {
         FsClass::Pseudo(name) => Some(name),
-        FsClass::Storage | FsClass::Unreadable(_) => None,
+        FsClass::Storage | FsClass::Network(_) | FsClass::Fuse | FsClass::Unreadable(_) => None,
+    }
+}
+
+/// The network filesystem that holds `path` or, if it does not exist yet, the nearest directory above it. Nothing is created.
+/// `None` also when that is not known: a type that nobody knows is no reason to refuse a directory.
+pub fn network_storage(path: &Path) -> Option<String> {
+    network_storage_by(path, &fs_magic, topology::own_mounts)
+}
+
+fn network_storage_by(path: &Path, probe: FsProbe<'_>, mounts: impl FnOnce() -> Option<Vec<topology::Mount>>) -> Option<String> {
+    let open = |p: &Path| openat(CWD, p, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty());
+    let nearest = path.ancestors().find_map(|p| match open(p) {
+        Err(Errno::NOENT) => None,
+        r => Some(r.map(|fd| (p, fd))),
+    });
+    let (dir, fd) = nearest?.ok()?;
+    match fs_class(&fd, probe) {
+        FsClass::Network(name) => Some(name.to_string()),
+        FsClass::Fuse => {
+            let s = statx(&fd, c"", AtFlags::EMPTY_PATH, STATX_MASK).ok()?;
+            // The mount table has no symlinks in its paths.
+            fuse_network(&mounts()?, &dir.canonicalize().ok()?, (s.stx_dev_major, s.stx_dev_minor))
+        }
+        FsClass::Storage | FsClass::Pseudo(_) | FsClass::Unreadable(_) => None,
     }
 }
 
@@ -161,6 +286,7 @@ pub fn pseudo_root(root: &Path) -> Option<&'static str> {
 struct Walk<'a> {
     opts: WalkOptions,
     stop: &'a dyn Fn() -> bool,
+    gate: &'a dyn Fn() -> Duration,
     probe: FsProbe<'a>,
 }
 
@@ -217,11 +343,18 @@ fn same_object(fd: &OwnedFd, expected: ObjectKey) -> bool {
     statx(fd, c"", AtFlags::EMPTY_PATH, STATX_MASK).is_ok_and(|s| object_key(&s) == expected)
 }
 
+/// What becomes of an object on another mount.
+enum Crossing {
+    Enter,
+    EnterFuse,
+    Not(WalkEvent),
+}
+
 /// The object `name` of `dir` lies on another mount than `dir`: the event that keeps it out
-/// of the walk, or `None` if it is on storage. The type is read from an `O_PATH` descriptor
+/// of the walk, or that it is on storage. The type is read from an `O_PATH` descriptor
 /// of that very object, which opens nothing for reading and triggers no automount.
-fn crossing(dir: &OwnedFd, name: &CString, path: &Path, expected: ObjectKey, probe: FsProbe<'_>) -> Option<WalkEvent> {
-    let error = |reason| Some(WalkEvent::Error { path: path.to_path_buf(), reason });
+fn crossing(dir: &OwnedFd, name: &CString, path: &Path, expected: ObjectKey, probe: FsProbe<'_>) -> Crossing {
+    let error = |reason| Crossing::Not(WalkEvent::Error { path: path.to_path_buf(), reason });
     let fd = match openat(dir, name.as_c_str(), OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
         Err(e) => return error(errno_reason(e)),
@@ -229,13 +362,24 @@ fn crossing(dir: &OwnedFd, name: &CString, path: &Path, expected: ObjectKey, pro
     if !same_object(&fd, expected) {
         return error(Reason::ChangedDuringScan);
     }
+    let left_out = |reason| Crossing::Not(WalkEvent::Skipped { path: path.to_path_buf(), size: 0, reason });
     match fs_class(&fd, probe) {
-        FsClass::Storage => None,
-        FsClass::Pseudo(fs) => {
-            Some(WalkEvent::Skipped { path: path.to_path_buf(), size: 0, reason: Reason::PseudoFilesystem(fs.to_string()) })
-        }
+        FsClass::Storage => Crossing::Enter,
+        FsClass::Network(fs) => left_out(Reason::NetworkFilesystem(fs.to_string())),
+        FsClass::Fuse => match topology::own_mounts().and_then(|m| fuse_network(&m, path, expected.dev)) {
+            Some(fs) => left_out(Reason::NetworkFilesystem(fs)),
+            None => Crossing::EnterFuse,
+        },
+        FsClass::Pseudo(fs) => left_out(Reason::PseudoFilesystem(fs.to_string())),
         FsClass::Unreadable(reason) => error(reason),
     }
+}
+
+/// The type of the FUSE filesystem at `path` if the mount table names a known network filesystem. Anything else, also a table that does
+/// not have it, is storage: most FUSE filesystems are local, and what is left out must be known.
+fn fuse_network(mounts: &[topology::Mount], path: &Path, dev: (u32, u32)) -> Option<String> {
+    let m = topology::mount_for(mounts, path, Some(dev))?;
+    topology::network_endpoint(&m.fstype, &m.source).map(|_| m.fstype.clone())
 }
 
 /// Error for a root that is still a symlink at walk time: the reason the kernel
@@ -248,20 +392,48 @@ fn symlink_root_reason(root: &Path) -> Reason {
     }
 }
 
+impl Walk<'_> {
+    /// Waits as long as the gate wants, then says whether the walk ends here.
+    fn stops(&self) -> bool {
+        (self.gate)();
+        (self.stop)()
+    }
+
+    fn describe(&self, sink: &mut impl FnMut(WalkEvent), object: impl FnOnce() -> Object) {
+        if self.opts.describe {
+            sink(WalkEvent::Object(object()));
+        }
+    }
+
+    /// The object `path` could not be looked at.
+    fn refuse(&self, sink: &mut impl FnMut(WalkEvent), path: &Path, reason: Reason) {
+        self.describe(sink, || Object::not_seen(path, &reason));
+        sink(WalkEvent::Error { path: path.to_path_buf(), reason });
+    }
+
+    /// The content of the directory `path` could not be listed, or not completely.
+    fn not_listed(&self, sink: &mut impl FnMut(WalkEvent), path: &Path, reason: Reason) {
+        if self.opts.describe {
+            sink(WalkEvent::NotListed { path: path.to_path_buf(), reason: reason.clone() });
+        }
+        sink(WalkEvent::Error { path: path.to_path_buf(), reason });
+    }
+}
+
 /// Walk `roots`, emitting events to `sink`. Deterministic order (names sorted per directory).
 pub fn walk(roots: &[PathBuf], opts: WalkOptions, sink: impl FnMut(WalkEvent)) {
-    walk_until(roots, opts, &|| false, sink);
+    walk_until(roots, opts, &|| false, &|| Duration::ZERO, sink);
 }
 
 /// [`walk`] that stops as soon as `stop()` returns true (checked before every root,
-/// directory and entry); nothing is emitted after that.
-pub fn walk_until(roots: &[PathBuf], opts: WalkOptions, stop: &dyn Fn() -> bool, sink: impl FnMut(WalkEvent)) {
-    walk_roots(roots, Walk { opts, stop, probe: &fs_magic }, sink);
+/// directory and entry); nothing is emitted after that. `gate()` comes before each of these checks and may wait; it ends nothing.
+pub fn walk_until(roots: &[PathBuf], opts: WalkOptions, stop: &dyn Fn() -> bool, gate: &dyn Fn() -> Duration, sink: impl FnMut(WalkEvent)) {
+    walk_roots(roots, Walk { opts, stop, gate, probe: &fs_magic }, sink);
 }
 
 fn walk_roots(roots: &[PathBuf], w: Walk<'_>, mut sink: impl FnMut(WalkEvent)) {
     for root in roots {
-        if (w.stop)() {
+        if w.stops() {
             return;
         }
         walk_root(root, w, &mut sink);
@@ -271,20 +443,27 @@ fn walk_roots(roots: &[PathBuf], w: Walk<'_>, mut sink: impl FnMut(WalkEvent)) {
 fn walk_root(root: &Path, w: Walk<'_>, sink: &mut impl FnMut(WalkEvent)) {
     let st = match statx(CWD, root, AtFlags::SYMLINK_NOFOLLOW, STATX_MASK) {
         Ok(s) => s,
-        Err(e) => return sink(WalkEvent::Error { path: root.to_path_buf(), reason: errno_reason(e) }),
+        Err(e) => return w.refuse(sink, root, errno_reason(e)),
     };
     let ft = FileType::from_raw_mode(st.stx_mode.into());
     match ft {
         FileType::Directory => {
             let fd = match openat(CWD, root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
                 Ok(fd) => Arc::new(fd),
-                Err(e) => return sink(WalkEvent::Error { path: root.to_path_buf(), reason: errno_reason(e) }),
+                Err(e) => return w.refuse(sink, root, errno_reason(e)),
             };
             if !same_object(&fd, object_key(&st)) {
-                return sink(WalkEvent::Error { path: root.to_path_buf(), reason: Reason::ChangedDuringScan });
+                return w.refuse(sink, root, Reason::ChangedDuringScan);
             }
             if let Some(reason) = root_refusal(&fd, w.probe) {
-                return sink(WalkEvent::Error { path: root.to_path_buf(), reason });
+                return w.refuse(sink, root, reason);
+            }
+            if w.opts.describe {
+                let mount = match statx(&fd, c"..", AtFlags::SYMLINK_NOFOLLOW, STATX_MASK) {
+                    Ok(above) => mount_key(&above) != mount_key(&st),
+                    Err(e) => return w.refuse(sink, root, errno_reason(e)),
+                };
+                w.describe(sink, || Object { mount, entered: true, ..Object::new(root, &st) });
             }
             walk_tree(fd, root.to_path_buf(), mount_key(&st), w, sink);
         }
@@ -319,9 +498,10 @@ fn walk_root(root: &Path, w: Walk<'_>, sink: &mut impl FnMut(WalkEvent)) {
                 ident: Identity::from_statx(&st),
                 storage: Storage::from_statx(&st),
                 owner: Some((st.stx_uid, st.stx_gid)),
+                mode: u32::from(st.stx_mode) & 0o7777,
             }));
         }
-        FileType::Symlink => sink(WalkEvent::Error { path: root.to_path_buf(), reason: symlink_root_reason(root) }),
+        FileType::Symlink => w.refuse(sink, root, symlink_root_reason(root)),
         other => sink(WalkEvent::Skipped { path: root.to_path_buf(), size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) }),
     }
 }
@@ -339,19 +519,19 @@ fn walk_tree(root_fd: Arc<OwnedFd>, root_path: PathBuf, root_mount: MountKey, w:
     let mut stack: Vec<Pending> = Vec::new();
     list_dir(&root_fd, &root_path, root_mount, root_mount, w, sink, &mut stack);
     while let Some(p) = stack.pop() {
-        if (w.stop)() {
+        if w.stops() {
             return;
         }
         let fd = match open_dir_at(&p.parent, &p.name) {
             Ok(fd) => Arc::new(fd),
             Err(e) => {
-                sink(WalkEvent::Error { path: p.path, reason: errno_reason(e) });
+                w.not_listed(sink, &p.path, errno_reason(e));
                 continue;
             }
         };
         drop(p.parent);
         if !same_object(&fd, p.key) {
-            sink(WalkEvent::Error { path: p.path, reason: Reason::ChangedDuringScan });
+            w.not_listed(sink, &p.path, Reason::ChangedDuringScan);
             continue;
         }
         list_dir(&fd, &p.path, p.key.mount, root_mount, w, sink, &mut stack);
@@ -379,25 +559,25 @@ fn list_dir(
                         }
                     }
                     Err(e) => {
-                        sink(WalkEvent::Error { path: dir_path.to_path_buf(), reason: errno_reason(e) });
+                        w.not_listed(sink, dir_path, errno_reason(e));
                         break;
                     }
                 }
             }
         }
-        Err(e) => return sink(WalkEvent::Error { path: dir_path.to_path_buf(), reason: errno_reason(e) }),
+        Err(e) => return w.not_listed(sink, dir_path, errno_reason(e)),
     }
     names.sort();
     let mut subdirs = Vec::new();
     for name in names {
-        if (w.stop)() {
+        if w.stops() {
             return;
         }
         let path = dir_path.join(OsStr::from_bytes(name.to_bytes()));
         let st = match statx(dir.as_ref(), name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT, STATX_MASK) {
             Ok(s) => s,
             Err(e) => {
-                sink(WalkEvent::Error { path, reason: errno_reason(e) });
+                w.refuse(sink, &path, errno_reason(e));
                 continue;
             }
         };
@@ -405,25 +585,47 @@ fn list_dir(
         match FileType::from_raw_mode(st.stx_mode.into()) {
             FileType::RegularFile => {
                 // A single file can be a mount of its own (a bind mount, a namespace handle).
-                if other_mount && let Some(ev) = crossing(dir, &name, &path, object_key(&st), w.probe) {
-                    sink(ev);
-                    continue;
+                if other_mount {
+                    match crossing(dir, &name, &path, object_key(&st), w.probe) {
+                        Crossing::Enter => {}
+                        Crossing::EnterFuse => sink(WalkEvent::FuseEntered(path.clone())),
+                        Crossing::Not(ev) => {
+                            w.describe(sink, || Object { mount: true, problem: ev.error(), ..Object::new(&path, &st) });
+                            sink(ev);
+                            continue;
+                        }
+                    }
                 }
                 let (ident, storage) = (Identity::from_statx(&st), Storage::from_statx(&st));
-                let owner = Some((st.stx_uid, st.stx_gid));
-                sink(WalkEvent::File(Candidate { dir: Arc::clone(dir), name, path, ident, storage, owner }));
+                let (owner, mode) = (Some((st.stx_uid, st.stx_gid)), u32::from(st.stx_mode) & 0o7777);
+                sink(WalkEvent::File(Candidate { dir: Arc::clone(dir), name, path, ident, storage, owner, mode }));
             }
             FileType::Directory => {
                 if !w.opts.cross_mounts && mount_key(&st) != root_mount {
+                    w.describe(sink, || Object { mount: true, ..Object::new(&path, &st) });
                     sink(WalkEvent::Skipped { path, size: 0, reason: Reason::OtherMount });
-                } else if other_mount && let Some(ev) = crossing(dir, &name, &path, object_key(&st), w.probe) {
+                    continue;
+                }
+                let crossed = if other_mount { crossing(dir, &name, &path, object_key(&st), w.probe) } else { Crossing::Enter };
+                if let Crossing::Not(ev) = crossed {
+                    w.describe(sink, || Object { mount: true, problem: ev.error(), ..Object::new(&path, &st) });
                     sink(ev);
                 } else {
+                    if matches!(crossed, Crossing::EnterFuse) {
+                        sink(WalkEvent::FuseEntered(path.clone()));
+                    }
+                    w.describe(sink, || Object { mount: other_mount, entered: true, ..Object::new(&path, &st) });
                     subdirs.push(Pending { parent: Arc::clone(dir), name, path, key: object_key(&st) });
                 }
             }
-            FileType::Symlink => sink(WalkEvent::Skipped { path, size: st.stx_size, reason: Reason::Symlink }),
-            other => sink(WalkEvent::Skipped { path, size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) }),
+            FileType::Symlink => {
+                w.describe(sink, || Object::link(dir, &name, &path, &st));
+                sink(WalkEvent::Skipped { path, size: st.stx_size, reason: Reason::Symlink });
+            }
+            other => {
+                w.describe(sink, || Object::new(&path, &st));
+                sink(WalkEvent::Skipped { path, size: 0, reason: Reason::NotRegularFile(kind_name(other).into()) });
+            }
         }
     }
     // Reverse so that popping yields subdirectories in sorted order.
@@ -439,12 +641,14 @@ mod tests {
     /// (kind, path, reason) of every event of a walk with an injected filesystem type.
     fn events(root: &str, cross_mounts: bool, probe: FsProbe<'_>) -> Vec<(char, PathBuf, Option<Reason>)> {
         let mut out = Vec::new();
-        let w = Walk { opts: WalkOptions { cross_mounts }, stop: &|| false, probe };
+        let w = Walk { opts: WalkOptions { cross_mounts, ..Default::default() }, stop: &|| false, gate: &|| Duration::ZERO, probe };
         walk_roots(&[PathBuf::from(root)], w, |ev| {
             out.push(match ev {
                 WalkEvent::File(c) => ('f', c.path, None),
                 WalkEvent::Skipped { path, reason, .. } => ('s', path, Some(reason)),
                 WalkEvent::Error { path, reason } => ('e', path, Some(reason)),
+                WalkEvent::FuseEntered(path) => ('u', path, None),
+                WalkEvent::Object(_) | WalkEvent::NotListed { .. } => panic!("not asked for"),
             });
         });
         out
@@ -453,7 +657,8 @@ mod tests {
     fn class(magic: Result<u32, Errno>) -> Result<Option<&'static str>, Reason> {
         let fd = openat(CWD, "/", OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
         match fs_class(&fd, &|_| magic) {
-            FsClass::Storage => Ok(None),
+            FsClass::Storage | FsClass::Fuse => Ok(None),
+            FsClass::Network(n) => Err(Reason::NetworkFilesystem(n.into())),
             FsClass::Pseudo(n) => Ok(Some(n)),
             FsClass::Unreadable(r) => Err(r),
         }
@@ -468,22 +673,14 @@ mod tests {
         magics.sort_unstable();
         magics.dedup();
         assert_eq!(magics.len(), PSEUDO_FILESYSTEMS.len(), "no magic is listed twice");
-        // ext4, xfs, btrfs, tmpfs, ramfs, overlay, nfs, cifs, smb2, fuse, squashfs, zfs, and a type nobody knows.
-        for storage in [
-            0xef53,
-            0x5846_5342,
-            0x9123_683e,
-            0x0102_1994,
-            0x8584_58f6,
-            0x794c_7630,
-            0x6969,
-            0xff53_4d42,
-            0xfe53_4d42,
-            0x6573_5546,
-            0x7371_7368,
-            0x2fc1_2fc1,
-            0x1234_5678,
-        ] {
+        for (magic, name) in NETWORK_FILESYSTEMS {
+            assert_eq!(class(Ok(*magic)), Err(Reason::NetworkFilesystem((*name).into())), "{magic:#x}");
+            assert!(!PSEUDO_FILESYSTEMS.iter().any(|(m, _)| m == magic), "{magic:#x}");
+        }
+        // ext4, xfs, btrfs, tmpfs, ramfs, overlay, fuse, squashfs, zfs, and a type nobody knows.
+        for storage in
+            [0xef53, 0x5846_5342, 0x9123_683e, 0x0102_1994, 0x8584_58f6, 0x794c_7630, 0x6573_5546, 0x7371_7368, 0x2fc1_2fc1, 0x1234_5678]
+        {
             assert_eq!(class(Ok(storage)), Ok(None), "{storage:#x}");
         }
         assert!(matches!(class(Err(Errno::NOSYS)), Err(Reason::IoError(m)) if m.contains("filesystem type unreadable")));
@@ -492,6 +689,71 @@ mod tests {
         assert_eq!(pseudo_root(Path::new("/proc/version")), Some("proc"));
         assert_eq!(pseudo_root(&PrivateDir::new("walker-root")), None);
         assert_eq!(pseudo_root(Path::new("/nonexistent-imvscan")), None);
+    }
+
+    /// ADR-073: a network filesystem below a root is named and not entered, also when mounts are crossed. A root on one is scanned.
+    /// `/dev/pts` plays the share, because no mount can be made here.
+    #[test]
+    fn a_network_filesystem_is_scanned_only_when_it_is_named() {
+        let nfs = |fd: &OwnedFd| Ok(if fs_magic(fd)? == 0x1cd1 { 0x6969 } else { 0x0102_1994 });
+        let pts = |cross| events("/dev", cross, &nfs).into_iter().filter(|(_, p, _)| p.starts_with("/dev/pts")).collect::<Vec<_>>();
+        let skipped = |r| vec![('s', PathBuf::from("/dev/pts"), Some(r))];
+        assert_eq!(pts(true), skipped(Reason::NetworkFilesystem("nfs".into())));
+        assert_eq!(pts(false), skipped(Reason::OtherMount), "without crossing it is another mount as before");
+        // The mount table calls /dev/pts devpts, so as FUSE it is of no known network type: entered, and said.
+        let fuse = |fd: &OwnedFd| Ok(if fs_magic(fd)? == 0x1cd1 { FUSE } else { 0x0102_1994 });
+        let entered = events("/dev", true, &fuse).into_iter().filter(|e| e.0 == 'u').collect::<Vec<_>>();
+        assert_eq!(entered, [('u', PathBuf::from("/dev/pts"), None)]);
+        let d = PrivateDir::new("walker-net");
+        std::fs::create_dir(d.join("a")).unwrap();
+        std::fs::write(d.join("a/f"), b"x").unwrap();
+        for magic in [0x6969, FUSE] {
+            for cross in [false, true] {
+                assert_eq!(events(d.to_str().unwrap(), cross, &|_| Ok(magic)), [('f', d.join("a/f"), None)], "{magic:#x} {cross}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fuse_filesystem_is_a_network_one_only_if_the_mount_table_says_so() {
+        let table = "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                     40 30 0:50 / /srv/a rw - fuse.sshfs user@host:/ rw\n\
+                     41 30 0:51 / /srv/b rw - fuse.mergerfs a:b rw\n\
+                     42 30 0:52 / /srv/c rw - fuse web rw\n\
+                     43 30 0:53 / /srv/d rw - fuse.s3fs bucket rw\n";
+        let m = topology::parse_mountinfo(table).unwrap();
+        let of = |p: &str, dev| fuse_network(&m, Path::new(p), dev);
+        assert_eq!(of("/srv/a", (0, 50)), Some("fuse.sshfs".into()));
+        assert_eq!(of("/srv/d", (0, 53)), Some("fuse.s3fs".into()));
+        assert_eq!((of("/srv/b", (0, 51)), of("/srv/c", (0, 52))), (None, None));
+        // The table and the object do not fit together: not known, so not left out.
+        assert_eq!((of("/srv/a", (0, 99)), of("/srv/x", (8, 1))), (None, None));
+    }
+
+    /// A directory that does not exist yet is judged by the one that will hold it. Only a known network filesystem is named.
+    #[test]
+    fn storage_is_called_a_network_one_only_when_that_is_known() {
+        let d = PrivateDir::new("walker-storage");
+        let dir: &Path = &d;
+        let new = dir.join("state/db");
+        let of = |magic: Result<u32, Errno>, t: Option<&str>| network_storage_by(&new, &|_| magic, || topology::parse_mountinfo(t?));
+        for (magic, name) in NETWORK_FILESYSTEMS {
+            assert_eq!(of(Ok(*magic), None), Some(name.to_string()), "{magic:#x}");
+        }
+        // ext4, xfs, btrfs, tmpfs, overlay, zfs, proc, a type nobody knows, and one that cannot be read.
+        for local in [0xef53, 0x5846_5342, 0x9123_683e, 0x0102_1994, 0x794c_7630, 0x2fc1_2fc1, 0x9fa0, 0x1234_5678] {
+            assert_eq!(of(Ok(local), None), None, "{local:#x}");
+        }
+        assert_eq!(of(Err(Errno::IO), None), None);
+        // FUSE: the mount table decides, and without a table nothing is known.
+        let s = statx(CWD, dir, AtFlags::empty(), STATX_MASK).unwrap();
+        let fuse = |fs: &str| {
+            let table = format!("40 30 {}:{} / {} rw - {fs} source rw\n", s.stx_dev_major, s.stx_dev_minor, dir.display());
+            of(Ok(FUSE), Some(table.as_str()))
+        };
+        assert_eq!((fuse("fuse.sshfs"), fuse("fuse.glusterfs")), (Some("fuse.sshfs".into()), Some("fuse.glusterfs".into())));
+        assert_eq!((fuse("fuse.mergerfs"), of(Ok(FUSE), None)), (None, None));
+        assert!(!dir.join("state").exists(), "asking creates nothing");
     }
 
     /// An unreadable type is neither safe nor pseudo: the root, or the crossed mount, is an

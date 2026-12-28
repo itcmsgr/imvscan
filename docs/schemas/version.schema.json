@@ -31,7 +31,7 @@
       ]
     },
     "report_schema_version": {
-      "const": "0.6"
+      "const": "0.7"
     },
     "config_schema_version": {
       "const": 1
@@ -44,6 +44,32 @@
     },
     "license": {
       "const": "MPL-2.0"
+    },
+    "product": {
+      "const": "iMVScan (imvscan)"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "tree_identity": {
+      "type": "string"
+    },
+    "build_state": {
+      "type": "string",
+      "enum": [
+        "CLEAN",
+        "DIRTY",
+        "UNKNOWN"
+      ]
+    },
+    "target": {
+      "type": "string"
+    },
+    "compiler": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string"
     }
   },
   "required": [
@@ -56,7 +82,14 @@
     "config_schema_version",
     "db_schema_version",
     "metrics_schema_version",
-    "license"
+    "license",
+    "product",
+    "commit",
+    "tree_identity",
+    "build_state",
+    "target",
+    "compiler",
+    "profile"
   ],
   "additionalProperties": false
 }

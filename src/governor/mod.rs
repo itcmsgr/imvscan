@@ -23,31 +23,44 @@
 //! [`GovernorHandle`] per process is passed to every component that does governed work
 //! (no global state). Each job gets one [`JobBudget`].
 //!
-//! Status: core types and `manual` mode. In `manual` mode the administrator's values are
-//! used as given and nothing adapts; that reproduces the behaviour of earlier releases.
-//! Kernel telemetry probes exist ([`kernel::KernelTelemetry`]) but nothing samples them yet.
-//! The adaptive presets and controller, admission and the engine hooks are later
-//! changes; resource management is not complete until the adaptive mode
+//! Status: core types, `manual` mode, the budget the scan engine runs under (worker permits,
+//! job deadline, accounting) and exclusive admission ([`admit`]). In `manual` mode the administrator's values are used as given and
+//! nothing adapts; that reproduces the behaviour of earlier releases. Kernel telemetry probes
+//! exist ([`kernel::KernelTelemetry`]); under `auto` a job is sampled each second ([`others`]) and the report says what others
+//! used meanwhile. [`controller`] slows the job down when others need the server; resource management is not complete until the adaptive mode
 //! has passed its acceptance.
 
 pub mod admission;
 pub mod budget;
 pub mod class;
+pub mod clock;
+pub mod controller;
+pub mod heavy;
 pub mod kernel;
+pub mod others;
+mod permits;
 pub mod policy;
 pub mod preset;
+mod read_limit;
 pub mod reasons;
+mod share;
 pub mod storage;
 pub mod telemetry;
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
-pub use admission::{Admission, Coordination, DeferReason, FallbackCause, InsufficientReason};
-pub use budget::{Counter, Exhausted, Grants, JobBudget, ObjectBudget, Refusal, Scope, Usage};
+pub use admission::{
+    Admission, AdmissionRequest, Admitted, Coordination, CoordinationMode, DeferReason, Deferral, FallbackCause, InsufficientReason,
+    NotAdmitted, admit,
+};
+pub use budget::{Counter, Exhausted, Grants, Growth, JobBudget, ObjectBudget, Refusal, ResourceReport, Scope, Stop, Usage, Work};
 pub use class::{JobClass, JobKind};
+pub use clock::{Clock, FakeClock};
+pub use controller::Controller;
 pub use kernel::KernelTelemetry;
-pub use policy::{AnalysisProfile, CoveragePolicy, JobLimits, LIMIT_POLICY_VERSION, LimitPolicy, ObjectLimits};
+pub use others::{Observed, Others, run_controlled, run_controlled_every, wait_for_calm};
+pub use permits::WorkerPermit;
+pub use policy::{AnalysisProfile, CoveragePolicy, JobLimits, LIMIT_POLICY_VERSION, LimitPolicy, ObjectLimits, YaraLimit};
 pub use preset::{CONSERVATIVE_FALLBACK, Ceilings, Fallback, Preset};
 pub use reasons::{Control, Decision, DecisionRing, Domain, ReasonCode};
 pub use storage::DiskBudgets;
@@ -83,7 +96,7 @@ struct Inner {
     manual_workers: usize,
     telemetry: Box<dyn TelemetrySource>,
     ring: Mutex<DecisionRing>,
-    started: Instant,
+    clock: Clock,
 }
 
 /// The process-wide governor. Cheap to clone; clones share state.
@@ -97,9 +110,20 @@ impl GovernorHandle {
         Self::new(Preset::Manual, workers, ceilings, Box::new(NoTelemetry))
     }
 
-    /// A governor for `preset`. Only `manual` exists in this build; the adaptive presets
+    /// A governor for `preset`. `manual` and `auto` exist in this build; the other presets
     /// are refused explicitly (never silently run as something else).
     pub fn new(preset: Preset, workers: usize, ceilings: Ceilings, telemetry: Box<dyn TelemetrySource>) -> Result<Self, GovernorError> {
+        Self::with_clock(preset, workers, ceilings, telemetry, Clock::default())
+    }
+
+    /// [`GovernorHandle::new`] with the given time source, which its jobs share.
+    pub fn with_clock(
+        preset: Preset,
+        workers: usize,
+        ceilings: Ceilings,
+        telemetry: Box<dyn TelemetrySource>,
+        clock: Clock,
+    ) -> Result<Self, GovernorError> {
         if !preset.is_implemented() {
             return Err(GovernorError::PresetNotImplemented(preset));
         }
@@ -115,7 +139,7 @@ impl GovernorHandle {
             manual_workers: workers,
             telemetry,
             ring: Mutex::new(DecisionRing::new()),
-            started: Instant::now(),
+            clock,
         })))
     }
 
@@ -132,15 +156,20 @@ impl GovernorHandle {
         self.0.ceilings.bound_workers(self.0.manual_workers)
     }
 
-    /// The dynamic grants of a new job. `manual`: the administrator's workers; no read
-    /// rate, in-flight or elastic-memory limit (as in earlier releases).
+    /// The dynamic grants of a new job. `manual`: the administrator's workers; no
+    /// in-flight or elastic-memory limit (as in earlier releases). The read limit of the administrator counts in both modes.
     pub fn grants(&self) -> Grants {
-        Grants { workers: self.worker_permits(), inflight_reads: None, read_rate_bytes_per_s: None, memory_bytes: None }
+        Grants {
+            workers: self.worker_permits(),
+            inflight_reads: None,
+            read_rate_bytes_per_s: self.0.ceilings.read_rate_bytes_per_s,
+            memory_bytes: None,
+        }
     }
 
     /// The one budget of a new job. Its stop path is `cancel`, the job's existing token.
     pub fn job_budget(&self, class: JobClass, policy: LimitPolicy, cancel: CancelToken) -> JobBudget {
-        JobBudget::new(class, policy, self.grants(), cancel)
+        JobBudget::new(class, policy, self.grants(), cancel, self.0.clock.clone())
     }
 
     /// One telemetry sample (always unavailable in `manual`).
@@ -150,7 +179,7 @@ impl GovernorHandle {
 
     /// Record a material decision; returns its sequence number.
     pub fn record(&self, code: ReasonCode, domain: Domain, control: Control, from: u64, to: u64) -> u64 {
-        let at_ms = self.0.started.elapsed().as_millis() as u64;
+        let at_ms = self.0.clock.now().as_millis() as u64;
         let d = Decision { seq: 0, at_ms, code, domain, control, from, to };
         self.0.ring.lock().unwrap_or_else(PoisonError::into_inner).push(d)
     }
@@ -186,7 +215,7 @@ mod tests {
 
     #[test]
     fn adaptive_presets_are_refused_explicitly() {
-        for p in [Preset::Auto, Preset::Production, Preset::Background, Preset::Completion] {
+        for p in [Preset::Production, Preset::Background, Preset::Completion] {
             let r = GovernorHandle::new(p, 2, Ceilings::default(), Box::new(NoTelemetry));
             assert_eq!(r.map(|_| ()), Err(GovernorError::PresetNotImplemented(p)));
         }

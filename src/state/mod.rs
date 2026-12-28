@@ -52,6 +52,16 @@
 //!   not-unpacked containers per format; not incomplete). They let a read-only command compare
 //!   a scan with the previous comparable one ([`Db::previous_comparable_scan`]) without
 //!   reading report files. NULL in records written before v4.
+//! * v5: `scans.files_suspicious`, files with a strong finding of the PHP analysis and no rule
+//!   match. NULL when the number is not known: in records written before v5 and for scans without
+//!   the analysis. A reader shows that as unknown, never as 0.
+//! * v6: `scans.files_test`, EICAR test files (never part of `files_detected`). NULL in records
+//!   written before v6.
+//! * v7: `feed_updates`, one row for each `feeds update` ([`updates`]).
+//! * v8: `scans.files_other_findings`, files with findings that are not malware. NULL in records
+//!   written before v8: not known, never 0.
+//! * v9: `detections`, findings that a scan saved while it ran; only those of scans without a report
+//!   stay ([`stream`]).
 //!
 //! Read-only commands open the database with [`Db::open_read`], which never creates or
 //! writes any file (not the database, its write-ahead log or its shared-memory index).
@@ -61,15 +71,25 @@
 //! `imvscan db migrate` (package scripts: `db migrate --if-needed`); see [`migrate`].
 //! Read-only commands never migrate. Newer databases are refused (no downgrade).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+pub mod baseline;
+pub mod early;
 pub mod jobs;
 pub mod migrate;
+pub mod plan;
+pub mod postponed;
+pub mod rules_wait;
+pub mod stream;
+pub mod updates;
+pub mod verified;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
-pub const DB_SCHEMA_VERSION: i64 = 4;
+use crate::governor::heavy::Gate;
+
+pub const DB_SCHEMA_VERSION: i64 = 9;
 
 /// Migration `i` takes the schema from version `i` to `i + 1` (public so tests can build
 /// an older database exactly as an older build would have).
@@ -171,6 +191,60 @@ ALTER TABLE scans ADD COLUMN proc_start INTEGER;
 ALTER TABLE scans ADD COLUMN policy TEXT;
 ALTER TABLE scans ADD COLUMN incomplete_by_reason TEXT;
 ALTER TABLE scans ADD COLUMN not_unpacked_by_format TEXT;
+"#,
+    // v5: files with a strong finding of the PHP analysis and no rule match. NULL = not known: the
+    // record is older, or the analysis was off. Never 0 for an unknown number.
+    r#"
+ALTER TABLE scans ADD COLUMN files_suspicious INTEGER;
+"#,
+    // v6: EICAR test files of the scan. NULL in records written before v6: not looked for.
+    r#"
+ALTER TABLE scans ADD COLUMN files_test INTEGER;
+"#,
+    // v7: attempts to update a signature provider ([`updates`]). The lists of
+    // values are checked by the program: SQLite cannot change a CHECK.
+    r#"
+CREATE TABLE feed_updates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  started_unix INTEGER NOT NULL,
+  completed_at TEXT,
+  outcome TEXT,
+  reason TEXT,
+  mode TEXT NOT NULL,
+  databases TEXT,
+  content_sha256 TEXT,
+  snapshot TEXT,
+  generation_before TEXT,
+  generation_after TEXT,
+  rules_before INTEGER,
+  rules_after INTEGER,
+  accept_fewer INTEGER NOT NULL,
+  pid INTEGER NOT NULL,
+  boot_id TEXT NOT NULL,
+  proc_start INTEGER
+);
+CREATE INDEX feed_updates_provider ON feed_updates(provider, id);
+CREATE TRIGGER seq_feed_updates_ins AFTER INSERT ON feed_updates BEGIN UPDATE meta SET value = value + 1 WHERE key = 'state_seq'; END;
+CREATE TRIGGER seq_feed_updates_upd AFTER UPDATE ON feed_updates BEGIN UPDATE meta SET value = value + 1 WHERE key = 'state_seq'; END;
+"#,
+    // v8: files with findings that are not malware. NULL = not known (the record is older), never 0.
+    r#"
+ALTER TABLE scans ADD COLUMN files_other_findings INTEGER;
+"#,
+    // v9: findings of scans that have no report, saved while they ran (see `stream`). Not derived for
+    // older records: for them nothing was saved.
+    r#"
+CREATE TABLE detections (
+  id INTEGER PRIMARY KEY,
+  scan_id TEXT NOT NULL,
+  path BLOB NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('DETECTED','SUSPICIOUS')),
+  result TEXT NOT NULL,
+  result_sha256 BLOB NOT NULL
+);
+CREATE INDEX detections_scan ON detections(scan_id);
 "#,
 ];
 
@@ -335,14 +409,20 @@ impl std::fmt::Display for StaleReason {
 /// Liveness of the job recorded in `row`, bound to boot id, pid and process start time.
 /// Reads only kernel state (`/proc`, and `kill(pid, 0)`, which sends no signal).
 pub fn job_liveness(row: &ScanRow) -> JobLiveness {
+    process_liveness(&row.boot_id, row.pid, row.proc_start)
+}
+
+/// Whether the process recorded with this boot id, pid and start time still runs.
+pub fn process_liveness(recorded_boot: &str, pid: i64, proc_start: Option<i64>) -> JobLiveness {
     let boot = boot_id();
-    if !boot.is_empty() && !row.boot_id.is_empty() && boot != row.boot_id {
+    if !boot.is_empty() && !recorded_boot.is_empty() && boot != recorded_boot {
         return JobLiveness::Stale(StaleReason::PreviousBoot);
     }
+    let recorded = pid;
     let Some((pid, raw)) =
-        u32::try_from(row.pid).ok().and_then(|p| i32::try_from(p).ok().and_then(rustix::process::Pid::from_raw).map(|raw| (p, raw)))
+        u32::try_from(pid).ok().and_then(|p| i32::try_from(p).ok().and_then(rustix::process::Pid::from_raw).map(|raw| (p, raw)))
     else {
-        return JobLiveness::Unknown(format!("invalid process id {} recorded", row.pid));
+        return JobLiveness::Unknown(format!("invalid process id {} recorded", recorded));
     };
     match rustix::process::test_kill_process(raw) {
         Err(rustix::io::Errno::SRCH) => return JobLiveness::Stale(StaleReason::ProcessGone),
@@ -360,7 +440,7 @@ pub fn job_liveness(row: &ScanRow) -> JobLiveness {
     if st.exited() {
         return JobLiveness::Stale(StaleReason::ProcessExited);
     }
-    match row.proc_start {
+    match proc_start {
         Some(t) if u64::try_from(t).ok() == Some(st.start_ticks) => JobLiveness::Running,
         Some(_) => JobLiveness::Stale(StaleReason::PidReused),
         None => JobLiveness::Unknown(format!(
@@ -518,6 +598,14 @@ fn unchanged(path: &Path, s: Option<&Stamp>) -> bool {
     s.is_none_or(|s| stamp(path).as_ref() == Some(s))
 }
 
+/// A job whose process died, now recorded as `interrupted`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovered {
+    pub id: String,
+    /// Files with findings that it had saved ([`Db::saved_findings`]).
+    pub saved: u64,
+}
+
 /// Result of the read-only integrity check (`db check`).
 #[derive(Debug)]
 pub struct IntegrityCheck {
@@ -536,7 +624,7 @@ impl IntegrityCheck {
 /// `PRAGMA integrity_check` plus the identity check of the file at `path` (a foreign SQLite
 /// file is damaged), strictly read-only: nothing is created, written or recorded. A check of
 /// an at-rest database that a writer changed meanwhile is repeated.
-pub fn integrity_check(path: &Path) -> Result<IntegrityCheck, StateError> {
+pub fn integrity_check(path: &Path, gate: &Gate) -> Result<IntegrityCheck, StateError> {
     if let DbFile::Damaged(reason) = inspect(path)? {
         return Ok(IntegrityCheck { problems: vec![reason.clone()], damaged: Some(StateError::damaged(path, &reason)) });
     }
@@ -545,18 +633,36 @@ pub fn integrity_check(path: &Path) -> Result<IntegrityCheck, StateError> {
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let (conn, st) = match open_snapshot(path) {
+        let (mut conn, st) = match open_snapshot(path) {
             Ok(x) => x,
             Err(e) => return Ok(failed(e)),
         };
-        let r = check_identity(path, &conn).unwrap_or_else(failed);
+        let r = check_identity(path, &mut conn, gate).unwrap_or_else(failed);
         if attempts >= 3 || unchanged(path, st.as_ref()) {
             return Ok(r);
         }
     }
 }
 
-fn check_identity(path: &Path, conn: &Connection) -> Result<IntegrityCheck, StateError> {
+/// So many steps of SQLite between two looks at the governor, about 1 MiB of a check.
+const CHECK_STEPS: i32 = 256;
+/// A check that stands still keeps its view of the database, and the WAL file of others grows meanwhile. At this growth it ends.
+const WAL_GROWTH: u64 = 64 << 20;
+
+/// A long check on this connection stands still when its job does, and ends when the job must. Without a job nothing changes.
+fn govern_check(path: &Path, conn: &mut Connection, gate: &Gate) -> Result<(), StateError> {
+    let Some(mut steps) = gate.steps() else { return Ok(()) };
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let size = move || std::fs::symlink_metadata(&wal).map_or(0, |m| m.len());
+    let most = size().saturating_add(WAL_GROWTH);
+    // True ends the statement with an error.
+    conn.progress_handler(CHECK_STEPS, Some(move || !steps.next(|| size() <= most)))?;
+    Ok(())
+}
+
+fn check_identity(path: &Path, conn: &mut Connection, gate: &Gate) -> Result<IntegrityCheck, StateError> {
+    govern_check(path, conn, gate)?;
     let mut st = conn.prepare("PRAGMA integrity_check")?;
     let problems: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     if problems == ["ok"] {
@@ -613,13 +719,20 @@ fn tune(c: &Connection) -> Result<(), StateError> {
     // SQLITE_BUSY for it without running the busy handler: concurrent first opens retry
     // within the busy timeout instead of failing with "database is locked".
     let t0 = std::time::Instant::now();
-    loop {
-        match c.pragma_update(None, "journal_mode", "WAL") {
+    let mode = loop {
+        match c.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0)) {
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && t0.elapsed() < BUSY_TIMEOUT => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             r => break r?,
         }
+    };
+    // Where WAL is not possible SQLite keeps the old mode and reports no error. Readers without locks rely on WAL (`open_snapshot`).
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StateError::prerequisite(format!(
+            "the state database cannot be used here: SQLite could not switch it to WAL, its journal mode is still {mode}. \
+             Use a state directory on a local disk, or scan without a history (state.enabled = false)"
+        )));
     }
     c.pragma_update(None, "synchronous", "FULL")?;
     c.pragma_update(None, "foreign_keys", "ON")?;
@@ -632,6 +745,7 @@ impl Db {
     /// not SQLite, corrupt or foreign is `damaged`: refused, left unchanged, never re-initialised.
     pub fn open(path: &Path) -> Result<Db, StateError> {
         if let Some(dir) = path.parent() {
+            refuse_network(dir)?;
             ensure_state_dir(dir)?;
         }
         match inspect(path)? {
@@ -774,7 +888,8 @@ impl Db {
     /// Mark the jobs proven stale by [`job_liveness`] (earlier boot, process gone or exited,
     /// pid reused) as interrupted. A job whose liveness cannot be proven either way is left
     /// `running`. Returns the ids recovered.
-    pub fn recover_interrupted(&mut self) -> Result<Vec<String>, StateError> {
+    /// The findings that such a job had saved are counted in the same transaction.
+    pub fn recover_interrupted(&mut self) -> Result<Vec<Recovered>, StateError> {
         let stale: Vec<(String, StaleReason)> = self
             .running_scans()?
             .into_iter()
@@ -794,11 +909,13 @@ impl Db {
                 continue;
             }
             bump(&tx, "scans_interrupted_total", 1)?;
+            let saved = stream::settle(&tx, &id)?;
+            let detail = serde_json::json!({ "scan_id": id, "reason": why.to_string(), "files_with_saved_findings": saved });
             tx.execute(
                 "INSERT INTO audit(ts, uid, action, detail) VALUES (?1, ?2, 'scan_interrupted_recovered', ?3)",
-                params![now(), uid(), serde_json::json!({ "scan_id": id, "reason": why.to_string() }).to_string()],
+                params![now(), uid(), detail.to_string()],
             )?;
-            recovered.push(id);
+            recovered.push(Recovered { id, saved });
         }
         tx.commit()?;
         Ok(recovered)
@@ -824,9 +941,15 @@ impl Db {
         )?;
         if n == 1 {
             bump(&tx, "scans_failed_total", 1)?;
+            let saved = stream::settle(&tx, id)?;
             tx.execute(
                 "INSERT INTO audit(ts, uid, action, detail) VALUES (?1, ?2, 'scan_failed', ?3)",
-                params![now(), uid(), serde_json::json!({ "scan_id": id, "exit_code": exit_code, "reason": reason }).to_string()],
+                params![
+                    now(),
+                    uid(),
+                    serde_json::json!({ "scan_id": id, "exit_code": exit_code, "reason": reason, "files_with_saved_findings": saved })
+                        .to_string()
+                ],
             )?;
         }
         tx.commit()?;
@@ -836,6 +959,31 @@ impl Db {
     /// Value from the v2 `meta` table (`created_unix`, `state_seq`).
     pub fn meta(&self, key: &str) -> Result<Option<i64>, StateError> {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()?)
+    }
+
+    /// Sets one number of the table `meta`.
+    pub(crate) fn set_meta(&self, key: &str, value: i64) -> Result<(), StateError> {
+        self.conn.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", params![key, value])?;
+        Ok(())
+    }
+
+    /// The highest id of the audit table; 0: it is empty.
+    pub(crate) fn newest_audit_id(&self) -> Result<i64, StateError> {
+        Ok(self.conn.query_row("SELECT COALESCE(MAX(id), 0) FROM audit", [], |r| r.get(0))?)
+    }
+
+    /// Id, action and detail of every audit row after `id`, oldest first.
+    pub(crate) fn audit_after(&self, id: i64) -> Result<Vec<(i64, String, String)>, StateError> {
+        let mut st = self.conn.prepare("SELECT id, action, detail FROM audit WHERE id > ?1 ORDER BY id")?;
+        let rows = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest completed scan: its id, end and report.
+    pub(crate) fn newest_complete(&self) -> Result<Option<(String, i64, Option<String>)>, StateError> {
+        let sql = "SELECT id, COALESCE(completed_unix, started_unix), report_path FROM scans WHERE status = 'complete' \
+                   ORDER BY started_unix DESC, id DESC LIMIT 1";
+        Ok(self.conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)
     }
 
     /// Run `f` inside one read transaction, so every value it reads (including `state_seq`)
@@ -916,6 +1064,23 @@ impl Db {
         })
     }
 
+    /// A value of the table `meta`.
+    pub(super) fn meta_text(&self, key: &str) -> Result<Option<String>, StateError> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub(super) fn set_meta_text(&self, key: &str, value: &str) -> Result<(), StateError> {
+        let sql = "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+        self.conn.execute(sql, params![key, value])?;
+        Ok(())
+    }
+
+    /// From now on long statements of this handle stand still when the job does.
+    pub fn governed(&mut self, gate: &Gate) -> Result<(), StateError> {
+        let path = self.conn.path().map(PathBuf::from);
+        path.map_or(Ok(()), |p| govern_check(&p, &mut self.conn, gate))
+    }
+
     /// `PRAGMA quick_check` (structure) — `ok` or the list of problems.
     pub fn quick_check(&self) -> Result<Vec<String>, StateError> {
         let mut st = self.conn.prepare("PRAGMA quick_check")?;
@@ -989,8 +1154,11 @@ impl Db {
 
     /// Retention: remove scan records (and their report files) older than `days` or beyond
     /// `max_reports`. Counters are never modified (ADR-046). Returns removed report paths.
+    /// The newest completed scan stays, however old it is: the last one by its time and the last one that was recorded, because a clock
+    /// that was wrong can make these two different scans.
     pub fn apply_retention(&mut self, now_unix: i64, days: u32, max_reports: u32) -> Result<Vec<String>, StateError> {
         let cutoff = now_unix - days as i64 * 86_400;
+        postponed::settle(self)?;
         // P3-SC-04: read-then-write; a deferred transaction fails with SQLITE_BUSY (stale WAL snapshot,
         // no busy handler) when another scan commits in between. Take the write lock up front.
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -998,12 +1166,15 @@ impl Db {
         {
             let mut st = tx.prepare(
                 "SELECT id, report_path FROM scans WHERE status != 'running' AND (started_unix < ?1 OR id NOT IN \
-                 (SELECT id FROM scans ORDER BY started_unix DESC, id DESC LIMIT ?2))",
+                 (SELECT id FROM scans ORDER BY started_unix DESC, id DESC LIMIT ?2)) \
+                 AND id NOT IN (SELECT id FROM scans WHERE status = 'complete' ORDER BY started_unix DESC, id DESC LIMIT 1) \
+                 AND id NOT IN (SELECT id FROM scans WHERE status = 'complete' ORDER BY rowid DESC LIMIT 1)",
             )?;
             let rows: Vec<(String, Option<String>)> =
                 st.query_map(params![cutoff, max_reports], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             for (id, rp) in rows {
                 tx.execute("DELETE FROM scans WHERE id = ?1", params![id])?;
+                stream::forget(&tx, &id)?;
                 if let Some(p) = rp {
                     removed.push(p);
                 }
@@ -1034,6 +1205,19 @@ pub fn refuse_world_writable(dir: &Path, mode: u32) -> Result<(), StateError> {
     Err(StateError::prerequisite(format!(
         "{}: the state directory is world-writable (mode {mode:04o}); it is left unchanged and not used. \
          Make it private (for example `chmod 0700`), then retry",
+        dir.display()
+    )))
+}
+
+/// The state database is not used on a network filesystem: WAL needs memory that all its processes share, so it does not work between
+/// machines, and locks there are not reliable. Asked before anything is created or written (also by `doctor`). Reading stays possible.
+pub fn refuse_network(dir: &Path) -> Result<(), StateError> {
+    // Test hook: a network filesystem without a mount.
+    let fault = crate::platform::failure::fault_error("state_on_network").then(|| "nfs".to_string());
+    let Some(fs) = fault.or_else(|| crate::filesystem::walker::network_storage(dir)) else { return Ok(()) };
+    Err(StateError::prerequisite(format!(
+        "{} is on a network file system ({fs}): the state database is not safe there, and nothing was changed. \
+         Use a local directory (without root rights: set XDG_STATE_HOME), or scan without a history: state.enabled = false",
         dir.display()
     )))
 }
@@ -1126,6 +1310,12 @@ pub struct ScanRow {
     pub files_hash_reevaluated: Option<i64>,
     pub files_incomplete: Option<i64>,
     pub files_detected: Option<i64>,
+    /// Schema v5; `None`: not known (older record, or a scan without the PHP analysis).
+    pub files_suspicious: Option<i64>,
+    /// Schema v6; `None`: not looked for (older record).
+    pub files_test: Option<i64>,
+    /// Schema v8; `None`: not known (older record). These files are not malware.
+    pub files_other_findings: Option<i64>,
     pub findings: Option<i64>,
     pub corpus_bytes: Option<i64>,
     pub bytes_read: Option<i64>,
@@ -1203,6 +1393,9 @@ impl ScanRow {
             files_hash_reevaluated: r.get("files_hash_reevaluated")?,
             files_incomplete: r.get("files_incomplete")?,
             files_detected: r.get("files_detected")?,
+            files_suspicious: opt_col(r, "files_suspicious")?,
+            files_test: opt_col(r, "files_test")?,
+            files_other_findings: opt_col(r, "files_other_findings")?,
             findings: r.get("findings")?,
             corpus_bytes: r.get("corpus_bytes")?,
             bytes_read: r.get("bytes_read")?,
@@ -1259,6 +1452,16 @@ mod tests {
         }
         assert_eq!(full, ["complete COMPLETE_NO_MATCH Some(0)", "complete DETECTED Some(0)", "complete INCOMPLETE Some(0)"]);
         drop(db);
+    }
+
+    /// SQLite says that WAL was not possible only with the mode that it returns. A database in memory cannot have WAL.
+    #[test]
+    fn a_database_that_does_not_switch_to_wal_is_refused() {
+        let e = tune(&Connection::open_in_memory().unwrap()).unwrap_err();
+        assert!(e.prerequisite && !e.damaged && e.message.contains("journal mode is still memory"), "{e}");
+        let d = PrivateDir::new("wal");
+        let db = Db::open(&d.join("db/state.sqlite")).unwrap();
+        assert_eq!(db.conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap(), "wal");
     }
 
     /// Regression (unbounded kernel read): the boot id was read with `read_to_string` and no

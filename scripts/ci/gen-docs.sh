@@ -19,14 +19,15 @@
 # Generated documentation (ADR-043): man pages, completions, reference docs and JSON schemas.
 #   gen-docs.sh generate BIN        rewrite docs/{man,completions,reference,schemas} from BIN
 #   gen-docs.sh check BIN           regenerate into a temporary tree and fail on any difference
-# BIN is the imvscan binary (`imvscan __generate --list` / `imvscan __generate <path>`); the binary
-# only prints, this script owns the file writes. The four directories hold generated files only.
+# BIN is the imvscan binary (`imvscan __generate --list` / `imvscan __generate <path>`); the manual pages of
+# imvscan-update come from the program BIN-update beside it (`__generate`, `__generate <path>`). The programs
+# only print, this script owns the file writes. The four directories hold generated files only.
 set -euo pipefail
 unset CDPATH
 
 mode=${1:-}
 bin=${2:-}
-if [ -z "$mode" ] || [ ! -x "$bin" ]; then
+if [ -z "$mode" ] || [ ! -x "$bin" ] || [ ! -x "$bin-update" ]; then
   echo "usage: $0 generate|check <imvscan-binary>" >&2
   exit 2
 fi
@@ -40,6 +41,11 @@ render() { # $1 = output root
     while IFS= read -r rel; do
         case "$rel" in man/* | completions/* | reference/* | schemas/*) ;; *) echo "unexpected artifact path: $rel" >&2; exit 1 ;; esac
         "$bin" __generate "$rel" >"$out/$rel"
+    done <"$out/.list"
+    "$bin-update" __generate >"$out/.list"
+    while IFS= read -r rel; do
+        case "$rel" in man/imvscan-update*.1) ;; *) echo "unexpected artifact path: $rel" >&2; exit 1 ;; esac
+        "$bin-update" __generate "$rel" >"$out/$rel"
     done <"$out/.list"
     rm -f "$out/.list"
 }

@@ -36,7 +36,7 @@
 //! leaves its size group **unresolved**, listed with the cause and the bytes left to verify.
 //! Paths of one inode (hardlinks) are one physical copy.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -44,7 +44,8 @@ use serde::Serialize;
 
 use crate::filesystem::reader::{HashWant, PARTIAL_EDGE, ReadControl, candidate_at, read_candidate_with, read_partial, still_identical};
 use crate::filesystem::{Identity, Storage};
-use crate::model::{FileResult, Reason, hex};
+use crate::intel::sites::{Rule, Sites};
+use crate::model::{DetectionStatus, FileEntry, FileResult, Reason, hex};
 
 /// Digest that confirms duplicates.
 pub const ALGORITHM: &str = "sha256";
@@ -82,7 +83,7 @@ pub enum Cause {
 
 impl Cause {
     /// The cause for a failed read; `stopped` is the cause of a cooperative stop.
-    fn of(reasons: &[Reason], stopped: Cause) -> Option<Cause> {
+    pub(crate) fn of(reasons: &[Reason], stopped: Cause) -> Option<Cause> {
         let has = |r: &Reason| reasons.contains(r);
         if has(&Reason::ChangedDuringScan) {
             Some(Cause::ChangedDuringScan)
@@ -201,6 +202,12 @@ pub struct Done {
     bytes_read: u64,
 }
 
+impl Done {
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+}
+
 impl Task {
     /// The answer for a task that was not performed.
     pub fn failed(&self, cause: Cause) -> Done {
@@ -209,8 +216,15 @@ impl Task {
 
     /// Perform the read, through the scan's reader and under its limits (`ctl`).
     pub fn perform(&self, ctl: &ReadControl<'_>, body: &mut Vec<u8>) -> Done {
-        let stopped = || if ctl.cancel.is_some_and(|c| c.requested().is_some()) { Cause::Interrupted } else { Cause::Deadline };
-        let failed = |(r, n): (Reason, u64)| (Err(Cause::of(&[r], stopped()).unwrap_or(Cause::IoError)), n);
+        // A time limit names itself in the reasons; any other stop is the caller's.
+        let stopped = |r: &[Reason]| {
+            let limit = r.iter().any(|r| matches!(r, Reason::DeadlineReached | Reason::StalledTimeout));
+            if limit { Cause::Deadline } else { Cause::Interrupted }
+        };
+        let failed = |(r, n): (Reason, u64)| {
+            let r = [r];
+            (Err(Cause::of(&r, stopped(&r)).unwrap_or(Cause::IoError)), n)
+        };
         let (result, bytes_read) = match candidate_at(&self.path, self.ident, self.storage) {
             Err(r) => failed((r, 0)),
             Ok(c) => match self.stage {
@@ -221,7 +235,7 @@ impl Task {
                     match read_candidate_with(&c, 0, want, body, ctl) {
                         Err(e) => failed(e),
                         Ok(o) => (
-                            match Cause::of(&o.reasons, stopped()) {
+                            match Cause::of(&o.reasons, stopped(&o.reasons)) {
                                 Some(cause) => Err(cause),
                                 None => o.digests.sha256.map(Some).ok_or(Cause::IoError),
                             },
@@ -367,7 +381,7 @@ impl Plan {
     }
 
     /// The task for `slot` (one of [`Plan::slots`]); `files` are the results the scan produced.
-    pub fn task(&self, slot: usize, stage: Stage, files: &[FileResult]) -> Task {
+    pub fn task(&self, slot: usize, stage: Stage, files: &[FileEntry]) -> Task {
         let s = &self.seen[slot];
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(&files[s.file as usize].path_bytes));
         Task { slot, stage, path, ident: s.ident, storage: s.storage }
@@ -411,13 +425,13 @@ impl Plan {
     }
 
     /// Decide every size group. `interrupted`: the scan did not reach every file.
-    pub fn finish(self, files: &[FileResult], interrupted: bool) -> DuplicateReport {
-        self.finish_listing(files, interrupted, LISTED)
+    pub fn finish(self, files: &[FileEntry], roots: &[PathBuf], interrupted: bool) -> DuplicateReport {
+        self.finish_listing((files, roots), interrupted, LISTED)
     }
 
     /// Every number covers all files. Only what `limits` allows becomes text: a tree with
     /// hundreds of thousands of copies must not cost their paths in memory and in the report.
-    fn finish_listing(self, files: &[FileResult], interrupted: bool, limits: Limits) -> DuplicateReport {
+    fn finish_listing(self, (files, roots): (&[FileEntry], &[PathBuf]), interrupted: bool, limits: Limits) -> DuplicateReport {
         let path = |s: &Seen| -> &[u8] { &files[s.file as usize].path_bytes };
         let run = |c: &Inode| &self.seen[c.first..c.first + c.len];
         let paths = |c: &Inode| {
@@ -428,6 +442,21 @@ impl Plan {
             v
         };
         let first_path = |c: &Inode| run(c).iter().map(path).min().unwrap_or_default();
+        let places = Sites::new(files, roots);
+        // The sites of a group with the number of its copies there. A copy with hardlinks in two sites is in both.
+        let sites = |e: &[Inode]| {
+            let mut m: BTreeMap<(&[u8], Rule), u64> = BTreeMap::new();
+            for c in e {
+                let of_copy: BTreeSet<_> = run(c).iter().map(|s| places.of(path(s))).collect();
+                for s in of_copy {
+                    *m.entry(s).or_default() += 1;
+                }
+            }
+            m
+        };
+        let copies_with = |e: &[Inode], status: DetectionStatus| {
+            e.iter().filter(|c| run(c).iter().any(|s| files[s.file as usize].status == status)).count() as u64
+        };
         let mut size_groups = SizeGroups { examined: self.groups.len() as u64, ..Default::default() };
         let (mut equal_groups, mut open_groups) = (Vec::new(), Vec::new());
         for g in self.groups.iter().map(|g| &self.inodes[g.clone()]) {
@@ -445,13 +474,17 @@ impl Plan {
             for mut e in equal {
                 e.sort_unstable_by_key(first_path);
                 let space = recoverable(e.iter().map(|c| (&self.seen[c.first], paths(c).len())));
-                equal_groups.push((space, e));
+                let review = [DetectionStatus::Detected, DetectionStatus::Suspicious].map(|s| copies_with(&e, s));
+                equal_groups.push(Equal { space, review, sites: sites(&e).len() as u64, copies: e });
             }
         }
         let size = |e: &[Inode]| self.seen[e[0].first].ident.size;
-        equal_groups.sort_by(|(x, a), (y, b)| {
+        equal_groups.sort_by(|a, b| {
             let copied = |e: &[Inode]| size(e).saturating_mul(e.len() as u64 - 1);
-            y.cmp(x).then_with(|| copied(b).cmp(&copied(a))).then_with(|| first_path(&a[0]).cmp(first_path(&b[0])))
+            (b.to_review().cmp(&a.to_review()))
+                .then_with(|| b.space.cmp(&a.space))
+                .then_with(|| copied(&b.copies).cmp(&copied(&a.copies)))
+                .then_with(|| first_path(&a.copies[0]).cmp(first_path(&b.copies[0])))
         });
         let to_verify = |(size, _, open): &(u64, u64, Vec<usize>)| size.saturating_mul(open.len() as u64);
         open_groups.sort_by(|a, b| {
@@ -464,8 +497,13 @@ impl Plan {
         let mut room = Room::new(limits);
         let groups: Vec<DuplicateGroup> = equal_groups
             .iter()
-            .map_while(|(space, e)| {
+            .map_while(|Equal { space, review, sites: sites_total, copies: e }| {
                 let mut left = room.next()?;
+                let mut of_group: Vec<_> = sites(e).into_iter().collect();
+                // Stable: sites with as many copies stay in path order.
+                of_group.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                of_group.truncate(LISTED_SITES_MAX);
+                let site = |((dir, rule), copies): ((&[u8], Rule), u64)| Site { directory: PathName::new(dir), rule, copies };
                 let mut copies = Vec::new();
                 for c in e {
                     let p = paths(c);
@@ -480,6 +518,10 @@ impl Plan {
                     size: size(e),
                     recoverable_bytes: *space,
                     physical_sharing_unknown: space.is_none(),
+                    copies_detected: review[0],
+                    copies_suspicious: review[1],
+                    sites_total: *sites_total,
+                    sites: of_group.into_iter().map(site).collect(),
                     copies_omitted: (e.len() - copies.len()) as u64,
                     copies,
                 })
@@ -523,9 +565,11 @@ impl Plan {
             objects_not_examined: self.not_examined,
             size_groups,
             groups_total: equal_groups.len() as u64,
-            redundant_copies: equal_groups.iter().map(|(_, e)| e.len() as u64 - 1).sum(),
-            recoverable_bytes: equal_groups.iter().filter_map(|(space, _)| *space).sum(),
-            groups_sharing_unknown: equal_groups.iter().filter(|(space, _)| space.is_none()).count() as u64,
+            redundant_copies: equal_groups.iter().map(|g| g.copies.len() as u64 - 1).sum(),
+            groups_in_several_sites: equal_groups.iter().filter(|g| g.sites > 1).count() as u64,
+            groups_to_review: equal_groups.iter().filter(|g| g.to_review()).count() as u64,
+            recoverable_bytes: equal_groups.iter().filter_map(|g| g.space).sum(),
+            groups_sharing_unknown: equal_groups.iter().filter(|g| g.space.is_none()).count() as u64,
             bytes_to_verify: open_groups.iter().fold(0, |n, g| n.saturating_add(to_verify(g))),
             hardlinks_total: linked.len() as u64,
             reads: self.reads.clone(),
@@ -536,6 +580,21 @@ impl Plan {
             hardlinks_omitted: (linked.len() - hardlinks.len()) as u64,
             hardlinks,
         }
+    }
+}
+
+/// A confirmed group before it becomes text.
+struct Equal {
+    space: Option<u64>,
+    /// Copies that are detected, and suspicious.
+    review: [u64; 2],
+    sites: u64,
+    copies: Vec<Inode>,
+}
+
+impl Equal {
+    fn to_review(&self) -> bool {
+        self.review != [0, 0]
     }
 }
 
@@ -554,6 +613,8 @@ struct Limits {
 pub const LISTED_ENTRIES_MAX: usize = 1000;
 /// Paths listed per entry.
 pub const LISTED_PATHS_MAX: usize = 100;
+/// Sites listed of one group.
+pub const LISTED_SITES_MAX: usize = 20;
 /// Paths listed in each of the three lists.
 pub const LISTED_LIST_PATHS_MAX: usize = 10_000;
 
@@ -643,6 +704,10 @@ pub struct DuplicateReport {
     pub groups_total: u64,
     /// Confirmed copies beyond the first of each group (hardlinks are not copies).
     pub redundant_copies: u64,
+    /// Groups with copies in more than one site.
+    pub groups_in_several_sites: u64,
+    /// Groups with a copy that is detected or suspicious.
+    pub groups_to_review: u64,
     /// Sum over the groups that state it.
     pub recoverable_bytes: u64,
     pub groups_sharing_unknown: u64,
@@ -651,7 +716,7 @@ pub struct DuplicateReport {
     /// Inodes found under several paths, listed or not.
     pub hardlinks_total: u64,
     pub reads: Reads,
-    /// Confirmed groups, most recoverable space first; without a savings claim last.
+    /// Confirmed groups: those to review first, then most recoverable space first; without a savings claim last.
     pub groups: Vec<DuplicateGroup>,
     pub groups_omitted: u64,
     /// Most bytes to verify first; `size_groups.unresolved` counts all.
@@ -681,9 +746,25 @@ pub struct DuplicateGroup {
     pub recoverable_bytes: Option<u64>,
     /// A copy is sparse or lies on a filesystem whose files can share extents.
     pub physical_sharing_unknown: bool,
+    /// Copies that this scan detects. A detection is never passed on to the other copies. If only some are detected, the
+    /// files were not checked in the same way, for example because one could not be read to its end by the rules.
+    pub copies_detected: u64,
+    pub copies_suspicious: u64,
+    pub sites_total: u64,
+    /// Those with the most copies first, at most [`LISTED_SITES_MAX`].
+    pub sites: Vec<Site>,
     /// In path order.
     pub copies: Vec<PhysicalCopy>,
     pub copies_omitted: u64,
+}
+
+/// A site with copies of one group.
+#[derive(Debug, Clone, Serialize)]
+pub struct Site {
+    #[serde(flatten)]
+    pub directory: PathName,
+    pub rule: Rule,
+    pub copies: u64,
 }
 
 /// One physical copy (inode) and the scanned paths that lead to it.
@@ -728,7 +809,11 @@ pub struct PathName {
 }
 
 impl PathName {
-    fn new(b: &[u8]) -> Self {
+    pub fn of(p: &Path) -> Self {
+        Self::new(p.as_os_str().as_bytes())
+    }
+
+    pub(crate) fn new(b: &[u8]) -> Self {
         let p = Path::new(std::ffi::OsStr::from_bytes(b));
         PathName { path: p.to_string_lossy().into_owned(), path_hex: p.to_str().is_none().then(|| hex(b)) }
     }
@@ -761,7 +846,7 @@ mod tests {
 
     struct Fx {
         seen: Vec<Seen>,
-        files: Vec<FileResult>,
+        files: Vec<FileEntry>,
     }
     impl Fx {
         fn new() -> Self {
@@ -774,7 +859,7 @@ mod tests {
             let ident = Identity { dev_major: 8, dev_minor: 1, ino, size, mtime: (1, 0), ctime: (1, 0) };
             let storage = Storage { blocks: size.div_ceil(4096) * 8, nlink: 1 };
             self.seen.push(Seen::new(ident, storage, Evidence::default(), &r, false).at(self.files.len()));
-            self.files.push(r);
+            self.files.push(FileEntry::of(&r));
             self.seen.last_mut().unwrap()
         }
         fn plan(&self) -> Plan {
@@ -805,12 +890,12 @@ mod tests {
         assert_eq!(answer(&mut p, Stage::Partial, |_| Ok(Some([7; 32]))), 2);
         assert_eq!(p.slots(Stage::Full).len(), 2, "equal partials need full digests");
         // Decided now, without the full digests, the pair is unresolved, not a duplicate.
-        let early = p.clone().finish(&f.files, false);
+        let early = p.clone().finish(&f.files, &[], false);
         assert!(early.groups.is_empty() && !early.complete, "{early:?}");
         assert_eq!((early.size_groups.unresolved, early.bytes_to_verify), (1, 2 * BIG));
         // Different full digests under equal partials: distinct.
         answer(&mut p, Stage::Full, |i| Ok(Some([i as u8; 32])));
-        let r = p.finish(&f.files, false);
+        let r = p.finish(&f.files, &[], false);
         assert_eq!((r.size_groups.distinct, r.groups.len(), r.complete), (1, 0, true));
     }
 
@@ -824,7 +909,7 @@ mod tests {
         // 1 and 2 share their ends, 3 does not.
         answer(&mut p, Stage::Partial, |i| Ok(Some([u8::from(i == 3); 32])));
         assert_eq!(answer(&mut p, Stage::Full, |_| Ok(Some([9; 32]))), 2);
-        let r = p.finish(&f.files, false);
+        let r = p.finish(&f.files, &[], false);
         assert_eq!((r.groups.len(), r.groups[0].copies.len(), r.size_groups.confirmed, r.complete), (1, 2, 1, true));
     }
 
@@ -848,12 +933,12 @@ mod tests {
             s.full = Some([1; 32]);
             s.storage.nlink = if ino == 1 { 2 } else { 1 };
         }
-        let r = f.plan().finish(&f.files, false);
+        let r = f.plan().finish(&f.files, &[], false);
         assert_eq!((r.groups[0].copies.len(), r.redundant_copies, r.recoverable_bytes), (2, 1, 4096), "{r:?}");
         assert_eq!((r.hardlinks.len(), r.hardlinks[0].paths.len()), (1, 2));
         // Links of one inode alone form no group at all.
         f.seen.pop();
-        let r = f.plan().finish(&f.files, false);
+        let r = f.plan().finish(&f.files, &[], false);
         assert_eq!((r.groups.len(), r.recoverable_bytes, r.hardlinks.len(), r.size_groups.examined), (0, 0, 1, 0));
     }
 
@@ -872,7 +957,7 @@ mod tests {
                 add(&mut f, format!("/link/{g}/{i}"), 300 + g, 2_000_000 + g, Some(1));
             }
         }
-        let all = f.plan().finish(&f.files, false);
+        let all = f.plan().finish(&f.files, &[], false);
         assert_eq!((all.groups.len(), all.unresolved.len(), all.hardlinks.len()), (5, 5, 5));
         assert_eq!((all.groups_omitted, all.unresolved_omitted, all.hardlinks_omitted), (0, 0, 0));
         let numbers = |r: &DuplicateReport| {
@@ -881,7 +966,7 @@ mod tests {
             (n, r.size_groups.clone(), r.complete)
         };
         assert_eq!(numbers(&all).0, [5, 15, 3 * 4096 * 15, 0, 4 * 5_000_010, 5]);
-        let listed = |entries, paths, list_paths| f.plan().finish_listing(&f.files, false, Limits { entries, paths, list_paths });
+        let listed = |entries, paths, list_paths| f.plan().finish_listing((&f.files, &[]), false, Limits { entries, paths, list_paths });
         let shape = |r: &DuplicateReport| {
             let g: Vec<_> = r.groups.iter().map(|g| (g.copies.len(), g.copies_omitted)).collect();
             let u: Vec<_> = r.unresolved.iter().map(|g| (g.members.len(), g.members_omitted)).collect();
@@ -898,9 +983,47 @@ mod tests {
         assert_eq!(shape(&listed(9, 4, 20)), [(4, 0); 5]);
         // One inode with many paths among the copies: its paths are cut, not the copy.
         add(&mut f, "/dup/4/0b".into(), 140, 4096 * 5, Some(1));
-        let r = f.plan().finish_listing(&f.files, false, Limits { entries: 1, paths: 1, list_paths: 9 });
+        let r = f.plan().finish_listing((&f.files, &[]), false, Limits { entries: 1, paths: 1, list_paths: 9 });
         assert_eq!((r.groups[0].copies.len(), r.groups[0].copies_omitted, r.redundant_copies), (1, 3, 15));
         assert_eq!((r.groups[0].copies[0].paths.len(), r.groups[0].copies[0].paths_omitted), (1, 1));
+    }
+
+    /// Sites and detections of a group: hardlinks add no copy, a detection stays with its file, and the group comes first.
+    #[test]
+    fn a_group_names_its_sites_and_what_is_to_be_reviewed() {
+        let mut f = Fx::new();
+        for (path, ino, size) in [
+            ("/www/a/1", 1, 9000),
+            ("/www/a/2", 2, 9000),
+            ("/www/b/1", 3, 9000),
+            ("/www/c/link", 3, 9000),
+            ("/www/a/x", 4, 1 << 20),
+            ("/www/a/y", 5, 1 << 20),
+        ] {
+            f.file(path, ino, size).full = Some([1; 32]);
+        }
+        f.files[2].status = DetectionStatus::Detected;
+        let r = f.plan().finish(&f.files, &[PathBuf::from("/www")], false);
+        assert_eq!((r.groups_total, r.groups_in_several_sites, r.groups_to_review), (2, 1, 1));
+        let g = &r.groups[0];
+        assert_eq!(
+            (g.size, g.copies_detected, g.copies_suspicious, g.sites_total, g.copies.len()),
+            (9000, 1, 0, 3, 3),
+            "before the larger one"
+        );
+        let sites: Vec<_> = g.sites.iter().map(|s| (s.directory.path.as_str(), s.copies)).collect();
+        assert_eq!(sites, [("/www/a", 2), ("/www/b", 1), ("/www/c", 1)]);
+        assert_eq!((r.groups[1].sites_total, r.groups[1].copies_detected), (1, 0));
+    }
+
+    #[test]
+    fn the_sites_of_a_group_are_bounded() {
+        let mut f = Fx::new();
+        for i in 0..LISTED_SITES_MAX + 5 {
+            f.file(&format!("/www/s{i:03}/f"), i as u64 + 1, 100).full = Some([1; 32]);
+        }
+        let g = f.plan().finish(&f.files, &[PathBuf::from("/www")], false).groups.remove(0);
+        assert_eq!((g.sites_total, g.sites.len()), (LISTED_SITES_MAX as u64 + 5, LISTED_SITES_MAX));
     }
 
     #[test]
@@ -911,9 +1034,9 @@ mod tests {
             s.full = Some([1; 32]);
             s.storage.nlink = nlink;
         }
-        assert_eq!(f.plan().finish(&f.files, false).recoverable_bytes, 0, "removing either path frees nothing");
+        assert_eq!(f.plan().finish(&f.files, &[], false).recoverable_bytes, 0, "removing either path frees nothing");
         f.seen[1].storage.nlink = 1;
-        assert_eq!(f.plan().finish(&f.files, false).recoverable_bytes, 4096);
+        assert_eq!(f.plan().finish(&f.files, &[], false).recoverable_bytes, 4096);
     }
 
     #[test]
@@ -928,7 +1051,7 @@ mod tests {
             } else {
                 b.may_share_extents = true;
             }
-            let r = f.plan().finish(&f.files, false);
+            let r = f.plan().finish(&f.files, &[], false);
             assert_eq!((r.groups[0].recoverable_bytes, r.groups[0].physical_sharing_unknown), (None, true));
             assert_eq!((r.recoverable_bytes, r.groups_sharing_unknown, r.complete), (0, 1, true));
         }
@@ -943,7 +1066,7 @@ mod tests {
             }
             let mut p = f.plan();
             answer(&mut p, Stage::Recheck, |i| if i == 2 { Err(cause) } else { Ok(None) });
-            let r = p.finish(&f.files, false);
+            let r = p.finish(&f.files, &[], false);
             assert_eq!((r.groups.len(), r.groups[0].copies.len()), (1, 2), "the other two stay confirmed");
             assert_eq!((r.size_groups.unresolved, r.unresolved[0].members[0].cause, r.complete), (1, cause, false));
         }
@@ -956,7 +1079,7 @@ mod tests {
         f.file("/b", 2, 100);
         let p = f.plan();
         assert!(p.slots(Stage::Full).is_empty());
-        let r = p.finish(&f.files, false);
+        let r = p.finish(&f.files, &[], false);
         let causes: Vec<Cause> = r.unresolved[0].members.iter().map(|m| m.cause).collect();
         assert_eq!((causes, r.bytes_to_verify), (vec![Cause::PermissionDenied, Cause::PeerUnresolved], 200));
     }
@@ -972,11 +1095,11 @@ mod tests {
         for stage in [Stage::Partial, Stage::Full, Stage::Recheck] {
             answer(&mut p, stage, |_| Err(Cause::Interrupted));
         }
-        let r = p.finish(&f.files, true);
+        let r = p.finish(&f.files, &[], true);
         assert_eq!((r.groups.len(), r.size_groups.confirmed, r.size_groups.unresolved), (1, 1, 1));
         assert!(r.unresolved[0].members.iter().all(|m| m.cause == Cause::Interrupted));
         // An interrupted scan is never complete, even with every known group decided.
-        assert!(!r.complete && !Fx::new().plan().finish(&[], true).complete);
+        assert!(!r.complete && !Fx::new().plan().finish(&[], &[], true).complete);
     }
 
     #[test]
@@ -987,7 +1110,7 @@ mod tests {
         s.full = Some([1; 32]);
         s.ident.ctime = (2, 0);
         f.file("/b", 2, 100).full = Some([1; 32]);
-        let r = f.plan().finish(&f.files, false);
+        let r = f.plan().finish(&f.files, &[], false);
         assert_eq!((r.groups.len(), r.unresolved[0].members[0].cause), (0, Cause::ChangedDuringScan), "{r:?}");
     }
 
@@ -997,10 +1120,10 @@ mod tests {
         for (i, size) in [0, 0, 5, 5, 10, 10].into_iter().enumerate() {
             f.file(&format!("/{i}"), i as u64 + 1, size).full = Some([1; 32]);
         }
-        let r = Plan::new(f.seen.clone(), Options { min_size: 10 }).finish(&f.files, false);
+        let r = Plan::new(f.seen.clone(), Options { min_size: 10 }).finish(&f.files, &[], false);
         assert_eq!((r.files_empty, r.files_below_min_size, r.files_compared, r.groups.len()), (2, 2, 2, 1));
         // A minimum of 0 still leaves empty files out.
-        let r = Plan::new(f.seen.clone(), Options { min_size: 0 }).finish(&f.files, false);
+        let r = Plan::new(f.seen.clone(), Options { min_size: 0 }).finish(&f.files, &[], false);
         assert_eq!((r.files_empty, r.groups.len(), r.min_size), (2, 2, 1));
     }
 
@@ -1013,7 +1136,7 @@ mod tests {
             let s = f.file(&format!("/{i}"), i as u64 + 1, size);
             (s.full, s.may_share_extents) = (Some([1; 32]), share);
         }
-        let r = f.plan().finish(&f.files, false);
+        let r = f.plan().finish(&f.files, &[], false);
         assert_eq!(r.groups.iter().map(|g| g.recoverable_bytes).collect::<Vec<_>>(), [Some(1 << 20), Some(4096), None]);
         let (a, b) = (PathName::new(b"/x\xff"), PathName::new(b"/x\xfe"));
         assert_eq!((&a.path, a.path_hex.as_deref()), (&b.path, Some("2f78ff")));

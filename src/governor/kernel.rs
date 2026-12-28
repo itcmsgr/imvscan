@@ -49,8 +49,8 @@ use super::telemetry::{
     PressurePair, Quality, Reading, Sample, SwapSample, TelemetrySource, restate,
 };
 use crate::platform::cgroup::Cgroup;
-use crate::platform::cpus;
-use crate::platform::diskstats::{self, DeviceDelta, DiskCounters};
+use crate::platform::cpus::{self, HostTicks};
+use crate::platform::diskstats::{self, DeviceDelta, DiskCounters, SelfIo};
 use crate::platform::meminfo::{self, SwapCounters};
 use crate::platform::mountstats::{self, OpTotals};
 use crate::platform::psi::{self, Psi, Resource};
@@ -90,6 +90,10 @@ struct Previous {
     /// Counters of the watched disks.
     disks: Vec<DiskCounters>,
     swap: Reading<SwapCounters>,
+    host_cpu: Reading<HostTicks>,
+    own_cpu: Reading<u64>,
+    own_io: Reading<SelfIo>,
+    cgroup_requests: Reading<u64>,
     /// NFS totals per watched endpoint key.
     nfs: Vec<(String, OpTotals)>,
 }
@@ -144,6 +148,7 @@ fn io_values(inflight: Reading<u64>, delta: &Reading<DeviceDelta>) -> IoValues {
         latency: delta.map(|d| d.latency),
         read_bytes_per_s: delta.map(|d| per_s(d.read_bytes, d.interval_ms)),
         write_bytes_per_s: delta.map(|d| per_s(d.write_bytes, d.interval_ms)),
+        requests_per_s: delta.map(|d| per_s(d.completed, d.interval_ms)),
         utilisation_permille: delta.map(|d| d.utilisation_permille),
     }
 }
@@ -240,8 +245,13 @@ impl TelemetrySource for KernelTelemetry {
             .iter()
             .map(|(key, kind)| if *kind == NetKind::Nfs { Self::nfs_totals(&ms, key) } else { Reading::Unsupported })
             .collect();
-        let cgroup_read_bytes =
-            cg.as_ref().and_then(|c| c.io_stat()).and_then(|v| Reading::parsed(v.iter().try_fold(0u64, |s, e| s.checked_add(e.rbytes))));
+        let cgroup_io = cg.as_ref().and_then(|c| c.io_stat());
+        let cgroup_read_bytes = cgroup_io.as_ref().and_then(|v| Reading::parsed(v.iter().try_fold(0u64, |s, e| s.checked_add(e.rbytes))));
+        let cgroup_requests =
+            cgroup_io.as_ref().and_then(|v| Reading::parsed(v.iter().try_fold(0u64, |s, e| s.checked_add(e.rios)?.checked_add(e.wios))));
+        let host_cpu = cpus::read_host_ticks(proc_root);
+        let own_cpu = Reading::parsed(crate::platform::cpu_ticks(proc_root));
+        let own_io = diskstats::read_self_io(proc_root);
 
         let mut prev = self.prev.lock().unwrap_or_else(PoisonError::into_inner);
         let interval_ms = match prev.as_ref().map(|p| now.duration_since(p.at).as_millis()) {
@@ -327,11 +337,37 @@ impl TelemetrySource for KernelTelemetry {
             })
         };
         let (pages_in_per_s, pages_out_per_s) = (swap_rate(|c| c.pages_in), swap_rate(|c| c.pages_out));
+        // Own use and that of the host. The ticks of all CPUs are the measure, so that both have the same clock.
+        let before = prev.as_ref();
+        let ticks = host_cpu.zip_with(before.map_or(Reading::Unknown, |p| p.host_cpu), |a, b| {
+            Some((a.busy.checked_sub(b.busy)?, a.total.checked_sub(b.total).filter(|t| *t > 0)?))
+        });
+        let ticks = ticks.and_then(Reading::parsed);
+        let permille = |n: u64, all: u64| (u128::from(n) * 1000 / u128::from(all)).min(1000) as u32;
+        let busy_permille = ticks.map(|(busy, all)| permille(busy, all));
+        let used = own_cpu.zip_with(before.map_or(Reading::Unknown, |p| p.own_cpu), u64::saturating_sub);
+        let own_permille = used.zip_with(ticks, |n, (_, all)| permille(n, all));
+        let rate = |now: Reading<u64>, then: Reading<u64>| {
+            now.zip_with(then, u64::checked_sub).and_then(Reading::parsed).zip_with(interval_ms, per_s)
+        };
+        let io_before = before.map_or(Reading::Unknown, |p| p.own_io);
+        let moved = |io: SelfIo| io.read_bytes.saturating_add(io.write_bytes);
+        let own_bytes_per_s = rate(own_io.map(moved), io_before.map(moved));
+        // Nothing else counts them. The calls of the process are no measure: most need no request.
+        let own_requests_per_s = if cgroup_requests.is_known() {
+            rate(cgroup_requests, before.map_or(Reading::Unknown, |p| p.cgroup_requests))
+        } else {
+            Reading::Unsupported
+        };
 
         *prev = Some(Previous {
             at: now,
             disks: cur_disks.iter().filter_map(|c| c.known().cloned()).collect(),
             swap: vm,
+            host_cpu,
+            own_cpu,
+            own_io,
+            cgroup_requests,
             nfs: self.endpoints.iter().zip(&cur_nfs).filter_map(|((k, _), c)| c.known().map(|t| (k.clone(), *t))).collect(),
         });
         drop(prev);
@@ -342,6 +378,8 @@ impl TelemetrySource for KernelTelemetry {
                 online: cpus::read_online(&self.sys_root),
                 affinity: cpus::read_affinity(proc_root),
                 quota_millicpus: cgv(Cgroup::cpu_quota_millicpus),
+                busy_permille,
+                own_permille,
                 pressure: PressurePair { host: host(Resource::Cpu), cgroup: cgp(Resource::Cpu) },
             },
             memory: MemorySample {
@@ -351,6 +389,7 @@ impl TelemetrySource for KernelTelemetry {
                 cgroup_max_bytes: cgv(Cgroup::memory_max),
                 cgroup_high_bytes: cgv(Cgroup::memory_high),
                 cgroup_headroom_bytes: cgv(Cgroup::memory_headroom),
+                own_bytes: Reading::parsed(crate::platform::rss_of(proc_root)),
                 pressure: PressurePair { host: host(Resource::Memory), cgroup: cgp(Resource::Memory) },
             },
             swap: SwapSample {
@@ -364,8 +403,10 @@ impl TelemetrySource for KernelTelemetry {
             },
             io: IoSample {
                 pressure: PressurePair { host: host(Resource::Io), cgroup: cgp(Resource::Io) },
-                own_read_bytes: diskstats::read_self_io(proc_root).map(|io| io.read_bytes),
+                own_read_bytes: own_io.map(|io| io.read_bytes),
                 cgroup_read_bytes,
+                own_bytes_per_s,
+                own_requests_per_s,
             },
             cgroup: CgroupSample {
                 version: cg.as_ref().map(|c| c.version()),

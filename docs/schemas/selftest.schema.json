@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:imvscan:schema:selftest:2",
+  "title": "imvscan selftest --json output",
+  "description": "JSON written to stdout by `imvscan selftest --json`. Generated from src/cli_schemas.rs; do not edit.",
+  "x-imvscan-schema-version": "2",
+  "type": "object",
+  "properties": {
+    "result": {
+      "type": "string",
+      "enum": [
+        "PASSED",
+        "FAILED",
+        "NOT_RUN"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "enum": [
+        "PASSED",
+        "FAILED",
+        "NOT_RUN"
+      ]
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string",
+            "enum": [
+              "private_directory",
+              "engine_start",
+              "rule_loading",
+              "hash_match",
+              "literal_match",
+              "yara_match",
+              "test_file",
+              "negative_control",
+              "report",
+              "exit_codes"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_RUN"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "installed_rules": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "NOT_PREPARED",
+            "FAILED",
+            "NOT_CHECKED"
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rules_active": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "generation",
+        "rules_active",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "interrupted": {
+      "type": "boolean"
+    },
+    "exit_code": {
+      "type": "integer"
+    },
+    "meaning": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "result",
+    "engine",
+    "steps",
+    "installed_rules",
+    "interrupted",
+    "exit_code",
+    "meaning"
+  ],
+  "additionalProperties": false
+}

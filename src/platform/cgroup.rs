@@ -248,6 +248,13 @@ fn required<T>(r: Reading<T>) -> Reading<T> {
     }
 }
 
+/// The memory limit of the cgroup of this process and of those above it, and the memory that is free on the server.
+pub fn own_memory() -> (Reading<u64>, Reading<u64>) {
+    let proc = Path::new("/proc");
+    let limit = Cgroup::locate(proc, Path::new("/sys/fs/cgroup")).and_then(|c| c.memory_max());
+    (limit, super::meminfo::read(proc).available_bytes)
+}
+
 impl Cgroup {
     /// Locate the own cgroup from `<proc_root>/self/cgroup` and the hierarchy under
     /// `cgroup_root` (normally `/sys/fs/cgroup`). No `/proc/self/cgroup` (a kernel without

@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-report-html 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-report-html 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-report\-html \- Report of a scan as one HTML page (default: latest)
 .SH SYNOPSIS
@@ -8,11 +8,17 @@ imvscan\-report\-html \- Report of a scan as one HTML page (default: latest)
 .SH DESCRIPTION
 Report of a scan as one HTML page (default: latest).
 .PP
+Example: sudo imvscan report html \-\-output /root/imvscan\-report.html
+.PP
+The page names files of the server and what was found in them. Keep it private: do not write it into a directory that the web server publishes. With \-\-output only the owner and the group can read the file; a redirection with > uses the default permissions of the shell, which often let every user read it.
+.PP
 The page is static and self\-contained: no script and no remote resource. It holds the paths and SHA\-256 of the detected files, so keep it as private as the report itself.
 .SH OPTIONS
 .TP
 \fB\-\-output\fR \fI<FILE>\fR
-Write the page to this file atomically (mode 0640) instead of stdout
+Write the page to this file (atomically, mode 0640) instead of stdout.
+
+An existing file is replaced and gets no more permissions than it had. A symbolic link or a device is refused (exit code 3).
 .TP
 \fB\-\-root\fR \fI<DIR>\fR
 Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)

@@ -1,7 +1,7 @@
 {
   "provider": "signature-base",
-  "id": "bundled-20261210-a64d7083c604-1fb764ec",
-  "imported_at": "2026-12-10T06:06:23Z",
+  "id": "bundled-20261225-1e703c529e2c-9133b9d2",
+  "imported_at": "2026-12-25T08:48:16Z",
   "files": [
     {
       "name": "apt_laudanum_webshells.yar",
@@ -44,6 +44,12 @@
       "format": "yara",
       "size": 1181,
       "sha256": "75649e7170ace01986ee1f6d8f1bdcf8f8af194bd71530ef94cf42a77c8706c0"
+    },
+    {
+      "name": "apt_virtualizor_compromise_aug26.yar",
+      "format": "yara",
+      "size": 1598,
+      "sha256": "9e225674e42818627078e36fef497f36c49bbb7e99dda82c3d758ac7974d661e"
     },
     {
       "name": "apt_webshell_chinachopper.yar",
@@ -94,6 +100,24 @@
       "sha256": "d33bc05b7c620c6ccbdba36d4aa70c247c456e8deb67590cf9ea4104e7f285b9"
     },
     {
+      "name": "expl_copy_fail_cve_2026_31431.yar",
+      "format": "yara",
+      "size": 5602,
+      "sha256": "9c0e98c630b845c29506e8863eb6a57243930c6f51ec6b95237a51449e06c57d"
+    },
+    {
+      "name": "expl_ghostscript_cve_2026_125396_nov26.yar",
+      "format": "yara",
+      "size": 1032,
+      "sha256": "296f9821a3039bfa17fac2bdc0bbfda24099ca894b4c86339a9294c7eb007482"
+    },
+    {
+      "name": "expl_lnx_dirtyfrag.yar",
+      "format": "yara",
+      "size": 2837,
+      "sha256": "bd187bb311d377f28db0c843374926cf6bac20c461457869f85dfe3321884dc5"
+    },
+    {
       "name": "gen_cn_webshells.yar",
       "format": "yara",
       "size": 31923,
@@ -132,8 +156,14 @@
     {
       "name": "imvscan.ign2",
       "format": "ign2",
-      "size": 248,
-      "sha256": "6f0027799120438d35f1444800751591f1127b699eaa04c68743047ccd7bb5d0"
+      "size": 336,
+      "sha256": "0bf430a47bdb2a4aa9a3ee4751ac7d9447e60bea98dfd2181030dd087d45fe3d"
+    },
+    {
+      "name": "mal_lnx_anacron_backdoor_dec26.yar",
+      "format": "yara",
+      "size": 4192,
+      "sha256": "845543a8453e91ed25846e6d7934b4463a09ed3063c0cd2f4c58bcc3f4a3047d"
     },
     {
       "name": "mal_lnx_barracuda_cve_2023_2868.yar",
@@ -160,6 +190,12 @@
       "sha256": "b7b1f9aca344cd120329762dda90ec7e9dc48cec6f396754b2e3ca25904191c5"
     },
     {
+      "name": "mal_npm_supply_chain_mar26.yar",
+      "format": "yara",
+      "size": 1610,
+      "sha256": "20dd1065f99a03bb928cac7b777aa73eed89ec3a0f0125071743ca431bf672d5"
+    },
+    {
       "name": "mal_perfctl_oct24.yar",
       "format": "yara",
       "size": 1702,
@@ -176,6 +212,12 @@
       "format": "yara",
       "size": 2087,
       "sha256": "9c938ef92945923253ccc44098740c2ede8eea38d666ca902f4e37a8935eca84"
+    },
+    {
+      "name": "mal_teampcp_mar26.yar",
+      "format": "yara",
+      "size": 1259,
+      "sha256": "7cf49978d3fc5164507467876d4b8b8bc08a5e089d714edc7ea4dc340dab7cba"
     },
     {
       "name": "mal_xlogin_nov24.yar",

@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-db 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-db 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-db \- Operational state database
 .SH SYNOPSIS
@@ -23,7 +23,7 @@ imvscan\-db\-info(1)
 Schema version, size and record counts (JSON)
 .TP
 imvscan\-db\-check(1)
-Integrity check of the state database (JSON; exit 0: ok; 3: problems found)
+Integrity check of the state database (JSON; exit 0: ok; 2: not finished, for example because a scan was running; 3: problems found)
 .TP
 imvscan\-db\-migrate(1)
 Migrate an older database schema to the current version (JSON)

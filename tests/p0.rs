@@ -68,8 +68,16 @@ fn sha256(b: &[u8]) -> String {
     hex(&sha2::Sha256::digest(b))
 }
 
-fn run(args: &[&str], extra: &[&Path]) -> (i32, Value) {
+/// With a root of its own: without one the program uses the installed iMVScan or the directories of the user, where only one scan runs at a time.
+fn program() -> (Command, PrivateDir) {
+    let root = PrivateDir::new("root");
     let mut c = Command::new(env!("CARGO_BIN_EXE_imvscan"));
+    c.arg("--root").arg(&root);
+    (c, root)
+}
+
+fn run(args: &[&str], extra: &[&Path]) -> (i32, Value) {
+    let (mut c, _home) = program();
     c.args(args);
     for p in extra {
         c.arg(p);
@@ -406,7 +414,7 @@ fn file_changed_after_discovery_is_flagged() {
 }
 
 fn run_env(env: (&str, &str), args: &[&str], extra: &[&Path]) -> (i32, String, String) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_imvscan"));
+    let (mut c, _home) = program();
     c.env(env.0, env.1).args(args);
     for p in extra {
         c.arg(p);

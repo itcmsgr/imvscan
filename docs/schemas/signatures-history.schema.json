@@ -59,6 +59,12 @@
           },
           "readable": {
             "type": "boolean"
+          },
+          "not_used": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/not_used"
+            }
           }
         },
         "required": [
@@ -73,7 +79,8 @@
           "global_exclusion_providers",
           "load_peak_rss_bytes",
           "compiled_size_bytes",
-          "readable"
+          "readable",
+          "not_used"
         ],
         "additionalProperties": false
       }
@@ -82,5 +89,56 @@
   "required": [
     "generations"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "not_used": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "withdrawn_by_admin",
+            "unauthorized",
+            "revoked",
+            "expired",
+            "withdrawal_required",
+            "not_supported",
+            "settings_invalid",
+            "not_recorded"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules_not_used": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_generation": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "state",
+        "reasons",
+        "rules_not_used",
+        "in_generation"
+      ],
+      "additionalProperties": false
+    }
+  }
 }

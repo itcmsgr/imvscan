@@ -1,14 +1,14 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-scan 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-scan 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
 imvscan\-scan \- Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted)
 .SH SYNOPSIS
-\fBimvscan scan\fR [\fB\-\-root\fR] [\fB\-\-rules\fR] [\fB\-\-generation\fR] [\fB\-\-user\fR] [\fB\-\-full\fR] [\fB\-\-no\-cache\fR] [\fB\-\-workers\fR] [\fB\-\-max\-body\-size\fR] [\fB\-\-yara\-timeout\fR] [\fB\-\-cross\-mounts\fR] [\fB\-\-sparse\-hole\-base\fR] [\fB\-\-sparse\-hole\-factor\fR] [\fB\-\-duplicates\fR] [\fB\-\-duplicates\-min\-size\fR] [\fB\-\-all\fR] [\fB\-\-format\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATHS\fR] 
+\fBimvscan scan\fR [\fB\-\-root\fR] [\fB\-\-rules\fR] [\fB\-\-generation\fR] [\fB\-\-user\fR] [\fB\-\-full\fR] [\fB\-\-no\-cache\fR] [\fB\-\-workers\fR] [\fB\-\-max\-body\-size\fR] [\fB\-\-yara\-timeout\fR] [\fB\-\-cross\-mounts\fR] [\fB\-\-sparse\-hole\-base\fR] [\fB\-\-sparse\-hole\-factor\fR] [\fB\-\-max\-duration\fR] [\fB\-\-wait\-admission\fR] [\fB\-\-cms\-reference\fR] [\fB\-\-cms\-integrity\fR] [\fB\-\-cms\-store\fR] [\fB\-\-baseline\fR] [\fB\-\-fail\-on\-change\fR] [\fB\-\-duplicates\fR] [\fB\-\-duplicates\-min\-size\fR] [\fB\-\-observations\fR] [\fB\-\-no\-php\-analysis\fR] [\fB\-\-all\fR] [\fB\-\-format\fR] [\fB\-\-output\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPATHS\fR] 
 .SH DESCRIPTION
 Scan files and directories (read\-only, report\-only: nothing is modified, moved or deleted).
 .PP
-SIGINT or SIGTERM interrupts the scan cleanly: files in progress finish, no new file is started, and the partial result is reported (`complete: false`, `interrupted`) with exit 1 if anything was detected, otherwise 2 (never a clean 0). A stateful scan also keeps the partial report (`reports/<scan_id>.partial.json`) and records the job as interrupted. Further signals are absorbed while it stops; SIGKILL leaves a stale record that the next scan recovers as interrupted.
+SIGINT or SIGTERM interrupts the scan cleanly: no new file is started, a file in progress can be cut off and is then reported as not fully checked, and the partial result is reported (`complete: false`, `interrupted`) with exit 1 if anything was detected or is suspicious, otherwise 2 (never a clean 0). A stateful scan also keeps the partial report (`reports/<scan_id>.partial.json`) and records the job as interrupted. The time limit \-\-max\-duration ends a scan in the same way. Further signals are absorbed while it stops; SIGKILL leaves a stale record that the next scan recovers as interrupted.
 .SH OPTIONS
 .TP
 \fB\-\-root\fR \fI<DIR>\fR
@@ -24,7 +24,7 @@ Pin the scan to this generation id instead of `current`
 User mode: XDG directories
 .TP
 \fB\-\-full\fR
-Ignore cached results (every file is read; fresh results are cached)
+Read every file again and store the new results (the cache stays on). Files over the size limit are still not examined in full
 .TP
 \fB\-\-no\-cache\fR
 Do not use the incremental cache at all
@@ -39,13 +39,44 @@ Bounded body buffer in bytes (config: scan.max_body_size). Larger files: hashes 
 Per\-file YARA\-X timeout in seconds (config: scan.yara_timeout_s)
 .TP
 \fB\-\-cross\-mounts\fR
-Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs (config: scan.cross_mounts)
+Descend into other mounted filesystems, never into pseudo filesystems such as proc or sysfs, nor into network filesystems such as NFS or SMB: name their directory to scan them (config: scan.cross_mounts)
 .TP
 \fB\-\-sparse\-hole\-base\fR \fI<BYTES|unlimited>\fR
 Sparse\-file hole budget base in bytes, or `unlimited` to disable the budget (config: scan.sparse_hole_base). Hole zeros hashed per file are bounded by base + factor x data bytes read; a file over it is PARTIAL hash_incomplete. Applies only where the filesystem reports holes (SEEK_DATA); elsewhere holes are read like data
 .TP
 \fB\-\-sparse\-hole\-factor\fR \fI<N>\fR
 Sparse\-file hole budget: hole bytes allowed per data byte read (config: scan.sparse_hole_factor)
+.TP
+\fB\-\-max\-duration\fR \fI<SECONDS>\fR
+Stop the scan this many seconds after its start; 0 = no limit (config: scan.max_duration_s).
+
+A file in progress can be cut off and is then reported as not fully checked; a YARA scan that has started may run up to its own time limit, so the scan can end a little later. The result is DETECTED, SUSPICIOUS or INCOMPLETE, never clean, and the partial result is reported as for an interrupted scan. If all files are scanned and only the comparison with a CMS reference is stopped, the result of the scan stays and that part says "incomplete".
+.TP
+\fB\-\-wait\-admission\fR \fI<SECONDS>\fR [default: 0]
+Only one scan runs at a time (config: limits.coordination, default "exclusive"). Wait up to this many seconds for the running scan to end, and with governor.preset "auto" for a server that is too loaded. Without it the scan is deferred at once: exit 2, no report; `imvscan status` names it
+.TP
+\fB\-\-cms\-reference\fR \fI<PATH>\fR
+Also compare WordPress, Joomla, Drupal and PrestaShop with this official release (repeatable; nothing is downloaded).
+
+PATH is a directory with the unpacked official release, or a checksum list as md5sum or sha256sum writes it, with the lines "# application: NAME" and "# version: VERSION", or the XML list that PrestaShop publishes. The report says which files of the program are VERIFIED (equal to this reference, which does not mean harmless), MODIFIED, MISSING, UNEXPECTED or UNVERIFIABLE, and names PHP files in places where the application has none of its own. It never changes the result or the exit code. A reference that does not exist, cannot be read or is damaged, that group or others can write, that has links in it, or that belongs to the owner of a scanned path, unless that is root, stops the command before the scan starts (exit code 3).
+.TP
+\fB\-\-cms\-integrity\fR
+Also list WordPress, Joomla, Drupal and PrestaShop with their PHP files outside the program, and WordPress plugins and themes.
+
+Without a reference every one of them is UNVERIFIABLE: nothing can be said about its files. \-\-cms\-reference includes this list. It never changes the result or the exit code.
+.TP
+\fB\-\-cms\-store\fR \fI<DIR>\fR
+Also compare WordPress plugins and themes with the references in this directory (nothing is downloaded).
+
+It has "plugins/NAME/VERSION.json", the checksum list as WordPress.org publishes it, and "plugins/NAME/VERSION/" and "themes/NAME/VERSION/", the unpacked packages. It includes \-\-cms\-integrity. A directory that group or others can write, that has links in it, or that belongs to the owner of a scanned path, unless that is root, stops the command before the scan starts (exit code 3).
+.TP
+\fB\-\-baseline\fR \fI<NAME>\fR
+Scan the directory of this local baseline and also report what is new, missing or different since it was made.
+
+A baseline is made with `imvscan baseline create NAME DIR`. It shows the state of that time and can contain malware from before: a file that is equal to it is scanned like any other. Every file is read. A difference is no detection and does not change the exit code. If an object cannot be compared, for example because a mount is missing, the result is INCOMPLETE (exit 2) unless there are files to review. A baseline that does not exist or whose seal does not match stops the command before the scan starts (exit code 3).
+.TP
+\fB\-\-fail\-on\-change\fR
+With \-\-baseline: exit 5 instead of 0 if an object is new, missing or different
 .TP
 \fB\-\-duplicates\fR
 Also report exact duplicate files (report only: nothing is deleted, moved or linked).
@@ -54,6 +85,16 @@ Files of equal size are compared by SHA\-256 in the same scan; files the scan di
 .TP
 \fB\-\-duplicates\-min\-size\fR \fI<BYTES>\fR
 Smallest file size to compare with \-\-duplicates [default: 1]. Empty files are never duplicates
+.TP
+\fB\-\-observations\fR
+Also report files that are unusual by their place or name, such as PHP code in an upload directory.
+
+Observations are listed apart from the detections and never change the result or the exit code. They come from the bytes that the scan reads anyway; files reused from the incremental cache are not read and are counted as not examined (use \-\-full to include them).
+.TP
+\fB\-\-no\-php\-analysis\fR
+Do not analyse PHP code: suspicious files are then not looked for.
+
+By default the scan also follows data through the code of PHP files, without executing it. A file in which request data, decoded data or remote content is run as code is SUSPICIOUS (exit code 1), also when no rule matched; so is one that includes code from a ZIP archive or by an encoded path. Without the analysis the report says that this check did not run and that the number of suspicious files is not known.
 .TP
 \fB\-\-all\fR
 Include NO_MATCH and SKIPPED files and not\-unpacked containers in the report (otherwise counted only)
@@ -72,7 +113,9 @@ human
 .RE
 .TP
 \fB\-\-output\fR \fI<FILE>\fR
-Write the report to this file (atomically) instead of stdout
+Write the report to this file (atomically) instead of stdout.
+
+Only the owner and the group can read a new file (mode 0640). An existing file is replaced and gets no more permissions than it had. A symbolic link or a device is refused before the scan starts (exit code 3).
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)
@@ -80,6 +123,6 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 [\fIPATHS\fR]
 Paths to scan (default: config scan.roots).
 
-Symlinks in a given path are resolved once, with or without a trailing slash, and the report keeps both forms; symlinks below it are never followed. A dangling or looping symlink is an error for that path.
+Symlinks in a given path are resolved once, with or without a trailing slash, and the report keeps both forms; symlinks below it are never followed. A looping symlink is an error for that path. A path that does not exist is named; the other paths are scanned and the scan is INCOMPLETE. If none of the paths exists, no scan starts (exit code 3).
 .SH "IMPLEMENTATION STATUS"
 implemented (P0/P2)

@@ -19,7 +19,7 @@
 //! the class decides how the job is admitted. A new subsystem adds a [`JobKind`] and maps
 //! it to an existing class; a new class is an additive change.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// How a job is admitted and governed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -35,7 +35,7 @@ pub enum JobClass {
     Maintenance,
     /// Network acquisition of feeds: concurrency and rate from policy and measurement.
     Acquisition,
-    /// Small bookkeeping (retention, cache housekeeping): no admission; deferred on severe host pressure.
+    /// Small bookkeeping (retention, cache housekeeping): no admission.
     Light,
     /// Database reads only: never admitted, never blocked.
     DbOnly,
@@ -65,7 +65,7 @@ impl JobClass {
 }
 
 /// The product's resource-relevant workloads. Each maps to one [`JobClass`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum JobKind {
@@ -90,6 +90,27 @@ pub enum JobKind {
 }
 
 impl JobKind {
+    /// For messages.
+    pub fn text(self) -> &'static str {
+        match self {
+            JobKind::SignatureCompile => "signature compile",
+            JobKind::SignatureActivate => "signature activation",
+            JobKind::SignatureVerify => "signature verification",
+            JobKind::FeedDownload => "signature download",
+            JobKind::FeedImport => "signature import",
+            JobKind::FullVerify => "full verification",
+            JobKind::DbCheck => "database check",
+            JobKind::DbMaintenance | JobKind::CacheMaintenance => "maintenance",
+            JobKind::Reporting | JobKind::VerifyingReport => "report",
+            _ => "scan",
+        }
+    }
+
+    /// A job that others wait for without being asked, because it takes minutes at most.
+    pub fn is_short(self) -> bool {
+        !matches!(self.class(), JobClass::Reader)
+    }
+
     pub const ALL: [JobKind; 17] = [
         JobKind::MalwareScan,
         JobKind::DeepAnalysis,

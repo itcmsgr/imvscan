@@ -24,7 +24,7 @@ maintainer scripts, purge-data helper and the expected inventory.
 
   pkgtool.py validate                          manifest rules (exit 1 on a violation)
   pkgtool.py self-test                         every validate rule must reject a mutated manifest
-  pkgtool.py stage   --target T --out DIR --binary BIN --version V --db-schema N
+  pkgtool.py stage   --target T --out DIR --binary BIN --updater BIN --version V --db-schema N
                      --provenance FILE [--test-fail preinst|postinst] [--test-template-rev S]
   pkgtool.py deb     --stage DIR --version V --out FILE.deb       (dpkg-deb, needs SOURCE_DATE_EPOCH)
   pkgtool.py spec    --stage DIR --version V --out FILE.spec      (built by rpmbuild in an EL container)
@@ -51,7 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 MANIFEST = os.path.join(HERE, "manifest.toml")
 KINDS = {"file", "glob", "dir", "state-dir", "admin-dir", "runtime-dir"}
-CLASSES = {"binary", "helper", "doc", "man", "completion", "license", "data", "state", "admin", "secret", "runtime"}
+CLASSES = {"binary", "helper", "unit", "doc", "man", "completion", "license", "data", "state", "admin", "secret", "runtime"}
 TARGETS = ("deb", "rpm", "portable")
 DB_FILE = "/var/lib/imvscan/db/state.sqlite"  # src/platform/paths.rs (Paths::db_file)
 
@@ -150,6 +150,12 @@ def violations(m):
                     if d not in have:
                         have.add(d)
                         out.append(f"M16 target {t}: directory {d} is not declared and would stay after removal")
+    # Closed paths of the services in the RPM: a file that SELinux refuses keeps the service from starting, a missing directory opens keys.
+    if not out:
+        for e in entries(m, "rpm"):
+            if e["cls"] == "unit" and e["path"].endswith((".service", ".conf")):
+                with open(os.path.join(REPO, e["src"]), encoding="utf-8") as fh:
+                    out += [f"M18 target rpm: {e['path']} {x}" for x in closed_paths_wrong(os.path.basename(e["path"]), fh.read())]
     # A link in an installed document leads to an installed file, or it is a full address.
     if not out:
         for t in m["target"]:
@@ -221,16 +227,19 @@ def self_test():
         ("internal reference in shipped text", mut(lambda m: m["package"].update(description=m["package"]["description"] + "\nSee ADR-" + "000."))),
         ("undeclared directory", mut(lambda m: m["path"].remove(rec(m, "/usr/share/imvscan/signatures")))),
         ("link to a document that is not installed", mut(lambda m: m["path"].remove(rec(m, "{docdir}/docs/operations/REPORTS.md")))),
+        ("file for password files and sockets in the RPM package", mut(lambda m: rec(m, "/usr/lib/systemd/system/imvscan-.service.d").update(targets=["deb", "rpm"]))),
         ("bad mode", mut(lambda m: rec(m, "/usr/bin/imvscan").update(mode="755"))),
     ]
     bad = [n for n, m in cases if not violations(m)]
     bad += licence_self_test(base)
+    units_bad, units_cases = closed_paths_self_test()
+    bad += units_bad
     if not internal_refs("#   validation; ADR-" + "000 as revised)"):
         bad.append("internal reference in a shipped script")
     if bad:
         print("self-test: FAIL, mutations not detected: " + ", ".join(bad))
         return 1
-    print(f"self-test: OK ({len(cases) + 1} mutations of the manifest and {LICENCE_CASES} of the licence metadata detected)")
+    print(f"self-test: OK ({len(cases) + 1} mutations of the manifest, {units_cases} of the closed paths and {LICENCE_CASES} of the licence metadata detected)")
     return 0
 
 
@@ -325,6 +334,49 @@ def entries(m, target):
     return out
 
 
+# What a service in the RPM closes, exactly: directories that systemd could close with SELinux enforcing, each tried alone on Rocky Linux 9.
+# Password files and sockets were refused there (226/NAMESPACE). A new path is first tried there, then added here.
+SELINUX_CLOSES = {"/etc/imvscan/secrets.d", "/etc/ssh", "/etc/ssl/private", "/etc/pki/tls/private", "/etc/letsencrypt", "/run/credentials", "/run/dbus"}
+
+
+# ProtectSystem=strict alone leaves /run writable together with RuntimeDirectory= and ProtectControlGroups= (systemd 252).
+READ_ONLY = "/run -/dev/shm"
+
+
+def closed_paths_wrong(name, text):
+    """What is wrong with InaccessiblePaths= and ReadOnlyPaths= in this unit of the RPM; the download alone needs the keys of the providers."""
+    lines = re.findall(r"^\s*InaccessiblePaths\s*=(.*)$", text, re.M)
+    want = SELINUX_CLOSES - ({"/etc/imvscan/secrets.d"} if name == "imvscan-update.service" else set())
+    have = " ".join(lines).split()
+    out = [f"closes {p}, not proven with SELinux: the service may not start" for p in have if p.lstrip("-") not in SELINUX_CLOSES]
+    out += [f"closes {p} without the minus sign: without that path the service would not start" for p in have if not p.startswith("-")]
+    out += [f"does not close {p}" for p in sorted(want - {p.lstrip("-") for p in have})]
+    if name == "imvscan-update.service" and "-/etc/imvscan/secrets.d" in have:
+        out.append("closes the keys that the download needs")
+    if any(not x.strip() for x in lines):
+        out.append("opens the closed paths again")
+    if re.findall(r"^\s*ReadOnlyPaths\s*=(.*)$", text, re.M) != [READ_ONLY]:
+        out.append(f"has not exactly ReadOnlyPaths={READ_ONLY}: /run with the units of systemd, or /dev/shm, would be writable")
+    return out
+
+
+def closed_paths_self_test():
+    """Faults in a unit of the RPM that must be refused; returns those that were not, and the number of cases."""
+    line = f"[Service]\nReadOnlyPaths={READ_ONLY}\nInaccessiblePaths=" + " ".join("-" + p for p in sorted(SELINUX_CLOSES)) + "\n"
+    download = line.replace("-/etc/imvscan/secrets.d ", "")
+    cases = [(f"closes {p}", "x.service", line + f"InaccessiblePaths=-{p}\n")
+             for p in ("/etc/shadow", "/etc/gshadow-", "/run/systemd/private", "/run/docker.sock", "/etc/other")]
+    cases += [(f"does not close {p}", "x.service", line.replace("-" + p + " ", "").replace(" -" + p + "\n", "\n")) for p in sorted(SELINUX_CLOSES)]
+    cases += [("no closed path", "x.service", "[Service]\n"), ("opened again", "x.service", line + "InaccessiblePaths=\n"),
+              ("/run is writable", "x.service", line.replace(f"ReadOnlyPaths={READ_ONLY}\n", "")),
+              ("/run is writable again", "x.service", line + "ReadOnlyPaths=\n"), ("/dev/shm is writable", "x.service", line.replace(" -/dev/shm", "")),
+              ("without minus", "x.service", line.replace("-/etc/ssh", "/etc/ssh")), ("download without its keys", "imvscan-update.service", line)]
+    bad = [f"RPM service {n}" for n, name, text in cases if not closed_paths_wrong(name, text)]
+    if closed_paths_wrong("x.service", line) or closed_paths_wrong("imvscan-update.service", download):
+        bad.append("a right RPM service was refused")
+    return bad, len(cases)
+
+
 def pkg_version(m, cargo_version, exp):
     return f"{cargo_version}{m['package']['version_suffix']}{exp}"
 
@@ -346,7 +398,7 @@ def script_vars(m, target, version, db_schema):
     explicit = [e["path"] for e in es if e["purge"] == "explicit"]
     roots = [p for p in explicit if not any(p != q and p.startswith(q + "/") for q in explicit)]
     runtime = [e["path"] for e in es if e["kind"] == "runtime-dir"]
-    helper = next((e["path"] for e in es if e["path"].endswith("/imvscan-purge-data")), "")
+    units = [e["path"] for e in es if e["cls"] == "unit" and e["path"].endswith((".service", ".timer"))]
     v = [
         ("IMV_PKG_VERSION", version),
         ("IMV_FORMAT", target),
@@ -354,17 +406,20 @@ def script_vars(m, target, version, db_schema):
         ("IMV_GLIBC_FLOOR", glibc),
         ("IMV_DB_SCHEMA", str(db_schema)),
         ("IMV_BIN", "/usr/bin/imvscan"),
+        ("IMV_BIN_UPDATE", next(e["path"] for e in es if e["src"] == "@updater")),
+        ("IMV_UNIT_DIR", next((os.path.dirname(p) for p in units), "")),
+        ("IMV_UNITS", " ".join(map(os.path.basename, units))),
+        ("IMV_SYSTEMD_RUNNING", "/run/systemd/system"),
+        ("IMV_TIMER_LINKS", " ".join(f"/etc/systemd/system/timers.target.wants/{os.path.basename(p)}" for p in units if p.endswith(".timer"))),
+        ("IMV_TIMER_SINCE", "0.3.0~"),
         ("IMV_DB_FILE", DB_FILE),
         ("IMV_CONFIG_FILE", "/etc/imvscan/imvscan.toml"),
         ("IMV_CONFIG_KEEP", "/etc/imvscan/.imvscan.toml.kept-by-upgrade"),
         ("IMV_CREATE_DIRS", "\n".join(f"{e['mode']:04o} {e['path']}" for e in created)),
         ("IMV_PURGE_RMDIRS", " ".join(rmdirs)),
         ("IMV_RUNTIME_DIRS", " ".join(runtime)),
-        ("IMV_STATE_ROOT", " ".join(roots)),
         ("IMV_PURGE_DATA", " ".join(roots)),
         ("IMV_PURGE_CONFIG", "/etc/imvscan"),
-        ("IMV_PURGE_HELPER", helper),
-        ("IMV_PURGE_DOC", f"{helper} --plan --config"),
     ]
     return "\n".join(f"{k}={shq(val)}" for k, val in v) + "\n"
 
@@ -514,7 +569,7 @@ def deb_copyright(m):
             "Files: *\n"
             f"Copyright: {own}\n"
             "License: MPL-2.0\n\n"
-            "Files: usr/bin/imvscan\n"
+            "Files: usr/bin/imvscan\n usr/bin/imvscan-update\n"
             f"Copyright: {own}\n"
             f" and the third-party copyright holders listed in {texts}\n"
             "License: MPL-2.0 and third-party-components\n\n"
@@ -551,7 +606,7 @@ TEST_DROPPED_FILE = "/usr/share/imvscan/lifecycle-test-dropped-in-release.txt"
 TEST_CONFFILE = "/etc/imvscan/imvscan.toml"
 
 
-def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None, template_rev=None):
+def stage(m, target, out, binary, updater, version, db_schema, provenance, test_fail=None, template_rev=None):
     epoch = int(os.environ["SOURCE_DATE_EPOCH"])
     root = os.path.join(out, "root")
     if os.path.exists(out):
@@ -561,7 +616,7 @@ def stage(m, target, out, binary, version, db_schema, provenance, test_fail=None
     # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     os.chmod(root, 0o755)
     generated = {
-        "@binary": None,
+        "@updater": open(updater, "rb").read(),
         "@generated:provenance": open(provenance, "rb").read(),
         "@generated:purge-data": purge_helper(m, target, version, db_schema).encode(),
         "@generated:debian-changelog": deb_changelog(m, version, epoch).encode(),
@@ -683,6 +738,7 @@ def build_deb(m, stage_dir, version, out):
         f"Package: {pkg['name']}\nVersion: {version}\nArchitecture: {t['arch']}\n"
         f"Maintainer: {pkg['maintainer']}\nInstalled-Size: {(size + 1023) // 1024}\n"
         + (f"Depends: {', '.join(t['depends'])}\n" if t.get("depends") else "")
+        + (f"Suggests: {', '.join(t['suggests'])}\n" if t.get("suggests") else "")
         + f"Section: {pkg['section']}\nPriority: {pkg['priority']}\nHomepage: {pkg['homepage']}\n"
         f"Description: {pkg['summary']}\n{long}\n"
     )
@@ -769,6 +825,7 @@ Requires(post): /bin/sh coreutils sed
 Requires(preun): /bin/sh coreutils
 Requires(postun): /bin/sh coreutils
 Requires(posttrans): /bin/sh coreutils sed
+Suggests:       {' '.join(t['suggests'])}
 
 %description
 {desc}
@@ -803,7 +860,7 @@ cp -a %{{stage_root}}/. %{{buildroot}}/
 # SBOM (CycloneDX 1.5 JSON) from the dependency graph cargo actually resolves for one target
 # ---------------------------------------------------------------------------------------------
 SBOM_SPEC = "1.5"
-SBOM_KEY_CRATES = ("rusqlite",)
+SBOM_KEY_CRATES = ("rusqlite", "imvscan-update", "rustls", "aws-lc-sys")
 
 
 def lock_packages(path):
@@ -842,6 +899,11 @@ def sbom_build(triple, version, epoch, commit, out, lock_path="Cargo.lock"):
         ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", triple],
         check=True, capture_output=True, text=True).stdout)
     pkgs = {p["id"]: p for p in meta["packages"]}
+    # The metadata also lists crates that only a switched-off option of another crate names. The tree has what is built.
+    tree = subprocess.run(
+        ["cargo", "tree", "--workspace", "--locked", "--target", triple, "-e", "normal,build", "--prefix", "none", "-f", "{p}"],
+        check=True, capture_output=True, text=True).stdout
+    built = {tuple(x.split()[:2]) for x in tree.splitlines() if x.strip()}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     root = meta["resolve"]["root"]
     if root is None or pkgs[root]["name"] != "imvscan":
@@ -849,14 +911,18 @@ def sbom_build(triple, version, epoch, commit, out, lock_path="Cargo.lock"):
     lock = lock_packages(lock_path)
     # Walk normal and build edges (dev-dependencies are never compiled into the artifact).
     # A crate reached only through build edges runs at build time and is not in the binary.
-    kind = {root: "normal"}
+    # The package has two programs: the updater is an application beside the scanner.
+    updater = [i for i, p in pkgs.items() if p["name"] == "imvscan-update"]
+    if len(updater) != 1:
+        raise ManifestError("cargo metadata: no imvscan-update package")
+    todo = [root] + updater
+    kind = dict.fromkeys(todo, "normal")
     edges = {}
-    todo = [root]
     while todo:
         cur = todo.pop()
         for d in nodes[cur]["deps"]:
             ks = {k["kind"] for k in d["dep_kinds"]} - {"dev"}
-            if not ks:
+            if not ks or (pkgs[d["pkg"]]["name"], "v" + pkgs[d["pkg"]]["version"]) not in built:
                 continue
             edges.setdefault(cur, set()).add(d["pkg"])
             k = "normal" if (None in ks and kind[cur] == "normal") else "build"
@@ -871,7 +937,7 @@ def sbom_build(triple, version, epoch, commit, out, lock_path="Cargo.lock"):
         if kind[pid] == "normal" and all("proc-macro" in t["kind"] for t in p["targets"] if "lib" in t["kind"] or "proc-macro" in t["kind"]) \
                 and any("proc-macro" in t["kind"] for t in p["targets"]):
             kind[pid] = "proc-macro"
-        c = {"type": "library", "bom-ref": purl(p["name"], p["version"]), "name": p["name"],
+        c = {"type": "application" if pid in updater else "library", "bom-ref": purl(p["name"], p["version"]), "name": p["name"],
              "version": p["version"], "purl": purl(p["name"], p["version"]),
              "scope": "required" if kind[pid] == "normal" else "excluded"}
         lp = lock.get((p["name"], p["version"]))
@@ -1052,8 +1118,8 @@ def main(argv):
         print("pkgtool: manifest invalid:\n  " + "\n  ".join(v))
         return 1
     if cmd == "stage":
-        o = opts(rest, {"target", "out", "binary", "version", "db-schema", "provenance", "test-fail", "test-template-rev"})
-        stage(m, o["target"], o["out"], o["binary"], o["version"], int(o["db_schema"]), o["provenance"],
+        o = opts(rest, {"target", "out", "binary", "updater", "version", "db-schema", "provenance", "test-fail", "test-template-rev"})
+        stage(m, o["target"], o["out"], o["binary"], o["updater"], o["version"], int(o["db_schema"]), o["provenance"],
               o.get("test_fail"), o.get("test_template_rev"))
         return 0
     if cmd == "deb":

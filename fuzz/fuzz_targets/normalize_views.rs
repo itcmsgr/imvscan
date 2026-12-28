@@ -21,7 +21,7 @@
 //! together stay within the work budget of the content.
 #![no_main]
 
-use imvscan::platform::Stop;
+use imvscan::governor::Stop;
 use imvscan::signatures::normalize::{Tags, Work, has_view, html, looks_like_html, text};
 use libfuzzer_sys::fuzz_target;
 

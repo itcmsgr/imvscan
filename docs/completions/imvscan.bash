@@ -16,11 +16,17 @@ _imvscan() {
             ",$1")
                 cmd="imvscan"
                 ;;
+            imvscan,baseline)
+                cmd="imvscan__subcmd__baseline"
+                ;;
             imvscan,completion)
                 cmd="imvscan__subcmd__completion"
                 ;;
             imvscan,config)
                 cmd="imvscan__subcmd__config"
+                ;;
+            imvscan,credits)
+                cmd="imvscan__subcmd__credits"
                 ;;
             imvscan,db)
                 cmd="imvscan__subcmd__db"
@@ -37,6 +43,9 @@ _imvscan() {
             imvscan,license)
                 cmd="imvscan__subcmd__license"
                 ;;
+            imvscan,maintenance)
+                cmd="imvscan__subcmd__maintenance"
+                ;;
             imvscan,metrics)
                 cmd="imvscan__subcmd__metrics"
                 ;;
@@ -52,6 +61,9 @@ _imvscan() {
             imvscan,scan)
                 cmd="imvscan__subcmd__scan"
                 ;;
+            imvscan,selftest)
+                cmd="imvscan__subcmd__selftest"
+                ;;
             imvscan,signatures)
                 cmd="imvscan__subcmd__signatures"
                 ;;
@@ -63,6 +75,18 @@ _imvscan() {
                 ;;
             imvscan,version)
                 cmd="imvscan__subcmd__version"
+                ;;
+            imvscan__subcmd__baseline,create)
+                cmd="imvscan__subcmd__baseline__subcmd__create"
+                ;;
+            imvscan__subcmd__baseline,delete)
+                cmd="imvscan__subcmd__baseline__subcmd__delete"
+                ;;
+            imvscan__subcmd__baseline,list)
+                cmd="imvscan__subcmd__baseline__subcmd__list"
+                ;;
+            imvscan__subcmd__baseline,show)
+                cmd="imvscan__subcmd__baseline__subcmd__show"
                 ;;
             imvscan__subcmd__config,schema)
                 cmd="imvscan__subcmd__config__subcmd__schema"
@@ -88,8 +112,14 @@ _imvscan() {
             imvscan__subcmd__feeds,list)
                 cmd="imvscan__subcmd__feeds__subcmd__list"
                 ;;
+            imvscan__subcmd__feeds,status)
+                cmd="imvscan__subcmd__feeds__subcmd__status"
+                ;;
             imvscan__subcmd__license,show)
                 cmd="imvscan__subcmd__license__subcmd__show"
+                ;;
+            imvscan__subcmd__maintenance,run)
+                cmd="imvscan__subcmd__maintenance__subcmd__run"
                 ;;
             imvscan__subcmd__metrics,publish)
                 cmd="imvscan__subcmd__metrics__subcmd__publish"
@@ -158,12 +188,118 @@ _imvscan() {
 
     case "${cmd}" in
         imvscan)
-            opts="-h -V --root --user --help --version version help completion scan report stats status doctor paths config db metrics feeds signatures rules license"
+            opts="-h -V --root --user --help --version version help completion scan baseline report maintenance stats status doctor selftest credits paths config db metrics feeds signatures rules license"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__baseline)
+            opts="-h --root --user --help create list show delete"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__baseline__subcmd__create)
+            opts="-h --cross-mounts --format --output --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__baseline__subcmd__delete)
+            opts="-h --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__baseline__subcmd__list)
+            opts="-h --format --json --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__baseline__subcmd__show)
+            opts="-h --format --json --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -265,6 +401,24 @@ _imvscan() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        imvscan__subcmd__credits)
+            opts="-h --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         imvscan__subcmd__db)
             opts="-h --root --user --help info check migrate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -320,7 +474,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__db__subcmd__migrate)
-            opts="-h --if-needed --lock-timeout --root --user --help"
+            opts="-h --if-needed --lock-timeout --plan --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -360,7 +514,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__feeds)
-            opts="-h --root --user --help list import"
+            opts="-h --root --user --help status list import"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -396,12 +550,38 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__feeds__subcmd__list)
-            opts="-h --root --user --help"
+            opts="-h --format --json --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__feeds__subcmd__status)
+            opts="-h --format --json --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -456,6 +636,46 @@ _imvscan() {
                 return 0
             fi
             case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__maintenance)
+            opts="-h --root --user --help run"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__maintenance__subcmd__run)
+            opts="-h --expect-scan-within --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --expect-scan-within)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -656,7 +876,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__report__subcmd__health)
-            opts="-h --json --full-verify --root --user --help"
+            opts="-h --json --full-verify --record --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -808,7 +1028,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__scan)
-            opts="-h --rules --generation --full --no-cache --workers --max-body-size --yara-timeout --cross-mounts --sparse-hole-base --sparse-hole-factor --duplicates --duplicates-min-size --all --format --output --root --user --help"
+            opts="-h --rules --generation --full --no-cache --workers --max-body-size --yara-timeout --cross-mounts --sparse-hole-base --sparse-hole-factor --max-duration --wait-admission --cms-reference --cms-integrity --cms-store --baseline --fail-on-change --duplicates --duplicates-min-size --observations --no-php-analysis --php-analysis --all --format --output --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -842,6 +1062,26 @@ _imvscan() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --max-duration)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --wait-admission)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --cms-reference)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --cms-store)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --baseline)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --duplicates-min-size)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -854,6 +1094,24 @@ _imvscan() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        imvscan__subcmd__selftest)
+            opts="-h --json --root --user --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -956,12 +1214,16 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__signatures__subcmd__status)
-            opts="-h --root --user --help"
+            opts="-h --format --json --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "json human" -- "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -1032,7 +1294,7 @@ _imvscan() {
             return 0
             ;;
         imvscan__subcmd__version)
-            opts="-h --json --root --user --help"
+            opts="-h --json --verbose --root --user --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

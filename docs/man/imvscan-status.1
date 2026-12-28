@@ -1,12 +1,14 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH imvscan-status 1  "imvscan 0.2.0" "iMVScan Manual"
+.TH imvscan-status 1  "imvscan 0.3.0" "iMVScan Manual"
 .SH NAME
-imvscan\-status \- Operational summary: mode, paths, generation, last scans, database, metrics
+imvscan\-status \- The installation at a glance: scanner, rules, health, last scan and next step
 .SH SYNOPSIS
 \fBimvscan status\fR [\fB\-\-json\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
-Operational summary: mode, paths, generation, last scans, database, metrics
+The installation at a glance: scanner, rules, health, last scan and next step.
+.PP
+The state of the installation does not depend on what the last scan found. "Not checked" and "Not performed" mean what they say: this command reads records and verifies no content.
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
@@ -19,6 +21,6 @@ Portable mode: resolve every application path below this directory (also IMVSCAN
 User mode: XDG directories
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .SH "IMPLEMENTATION STATUS"
 implemented (P2)

@@ -64,6 +64,39 @@ pub fn read_online(sys_root: &Path) -> Reading<u32> {
     }
 }
 
+/// CPU time of the whole host since the start, all CPUs together, in clock ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostTicks {
+    /// Everything but idle time and waiting for a disk. Time that a hypervisor took counts as busy.
+    pub busy: u64,
+    pub total: u64,
+}
+
+/// Byte cap for `/proc/stat` (one number per interrupt, one line per CPU).
+const STAT_CAP: usize = 1024 * 1024;
+
+/// The first line of `/proc/stat`.
+pub fn read_host_ticks(proc_root: &Path) -> Reading<HostTicks> {
+    match read_bounded(&proc_root.join("stat"), STAT_CAP) {
+        Ok(s) => Reading::parsed(parse_host_ticks(&s)),
+        Err(e) => Reading::from_io_error(&e),
+    }
+}
+
+/// user nice system idle iowait irq softirq steal; the guest times after them are part of user and nice.
+pub fn parse_host_ticks(s: &str) -> Option<HostTicks> {
+    let mut t = s.lines().next()?.split_ascii_whitespace();
+    if t.next()? != "cpu" {
+        return None;
+    }
+    let mut v = [0u64; 8];
+    for slot in &mut v {
+        *slot = digits(t.next()?)?;
+    }
+    let total = v.iter().try_fold(0u64, |a, n| a.checked_add(*n))?;
+    Some(HostTicks { busy: total - v[3] - v[4], total })
+}
+
 /// CPUs this process may run on, from `<proc_root>/self/status`. A status file without the
 /// key is `Unsupported`; a repeated or malformed key is `Error`.
 pub fn read_affinity(proc_root: &Path) -> Reading<u32> {

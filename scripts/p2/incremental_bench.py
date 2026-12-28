@@ -125,6 +125,8 @@ def main():
     g, t = compile_()
     print(json.dumps({"phase": "compile", "rules_hex": a.hex + 1, "rules_hash": a.hashes + len(hash_targets),
                       "compile_wall_s": round(t, 3), "load_peak_rss_mib": round(g["load_peak_rss_bytes"] / 2**20, 1)}), flush=True)
+    # The result of a file is kept only when the file is at least 60 s old.
+    time.sleep(61)
     cold = scan("cold")
     warm = scan("warm")
     assert detections(cold) == detections(warm), "warm detections differ"

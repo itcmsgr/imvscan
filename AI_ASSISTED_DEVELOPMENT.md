@@ -156,4 +156,4 @@ AI-assisted work passes the same gates as any other contribution: `make check` b
 
 Copyright © 2026 Antonios Voulvoulis / ITCMS, to the extent permitted by applicable law.
 
-iMVScan is distributed under the **Mozilla Public License 2.0 (MPL-2.0)**; see `LICENSE`. Third-party dependencies, signature databases, commercial feeds and other external assets remain under their own licences and ownership (`THIRD_PARTY_NOTICES.md`, `docs/feeds/FEED_REGISTER.md`). AI assistance is not a copyright assignment and grants no rights to any AI tool or provider.
+iMVScan is distributed under the **Mozilla Public License 2.0 (MPL-2.0)**; see `LICENSE`. Third-party dependencies, signature databases, commercial feeds and other external assets remain under their own licences and ownership (`THIRD_PARTY_NOTICES.md`, `docs/feeds/PROVIDERS.md`). AI assistance is not a copyright assignment and grants no rights to any AI tool or provider.

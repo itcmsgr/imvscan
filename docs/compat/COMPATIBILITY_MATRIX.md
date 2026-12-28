@@ -7,7 +7,7 @@ This file has two kinds of evidence: the packages, tested in containers of each 
 
 ## Packages tested in containers
 
-The [packaging workflow](https://github.com/itcmsgr/imvscan/actions/workflows/packaging.yml) installs, upgrades and removes the DEB or the RPM (x86_64) with the package manager of the distribution in each of these images. It also upgrades from the published release 0.1.0 there. The results are in the runs of that workflow.
+The [packaging workflow](https://github.com/itcmsgr/imvscan/actions/workflows/packaging.yml) installs, upgrades and removes the DEB or the RPM (x86_64) with the package manager of the distribution in each of these images. It also upgrades from the published releases 0.1.0 and 0.2.0 there. The results are in the runs of that workflow.
 
 - `ubuntu:22.04`
 - `ubuntu:24.04`
@@ -44,6 +44,8 @@ Sizes are unstripped release binaries (line-table debug info, `profile.release`)
 | x86_64-musl | `x86_64-unknown-linux-musl` | musl (static) | BUILDABLE | 58320856 | static | — | `x86_64-musl.json` |
 
 ## Program tested on complete hosts
+
+These tests are of a build of 2026-12-06, not of 0.3.0.
 
 | OS / distribution | Arch | Artifact | Level | Runtime evidence |
 |---|---|---|---|---|

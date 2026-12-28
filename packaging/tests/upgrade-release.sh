@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
 #
-# Purpose: Upgrade from the published release 0.1.0 to the packages of this build, with the distribution package manager
+# Purpose: Upgrade from the published releases 0.1.0 and 0.2.0 to the packages of this build, with the distribution package manager
 # Implements: ADR-018, ADR-042
 #
 # meta:type="test"
@@ -17,7 +17,7 @@
 # Assisted-by: Claude Code (Anthropic) — real upgrade cases, download check and negative tests
 # =============================================================================
 #   upgrade-release.sh fetch DIR                             download the published packages (curl), compare
-#                                                            them with published.tsv
+#                                                            them with published.tsv; one directory for each version
 #   upgrade-release.sh run --published DIR --artifacts DIR   as root in a disposable container: apt-get,
 #                                                            dnf or zypper, without repositories
 #   fakeroot upgrade-release.sh run ... --root R             the DEB through dpkg --root (build host)
@@ -35,9 +35,10 @@ export T_SUITE=upgrade-release
 export LC_ALL=C
 RECORD=$here/published.tsv
 URL=https://github.com/itcmsgr/imvscan/releases/download
-OLD=0.1.0
-# 2 before the cases, 20 in each of the two cases, 1 for this number.
-EXPECTED=43
+RELEASES='0.1.0 0.2.0'
+OLD=0.1.0 # the release that rows and verified speak about
+# 3 before the cases, 20 in each of the two cases of each of the two releases, 1 for this number.
+EXPECTED=84
 
 usage() { echo "usage: upgrade-release.sh fetch DIR | run --published DIR --artifacts DIR [--root R] | self-test" >&2; exit 2; }
 
@@ -59,7 +60,7 @@ EOF
     done
 }
 
-fetch() {
+fetch() { # DIR: the files of $OLD
     mkdir -p "$1" || exit 1
     rows | while read -r f _; do
         curl -fsSL --proto '=https' --retry 3 -o "$1/$f" "$URL/v$OLD/$f" || { echo "download failed: $f" >&2; exit 1; }
@@ -74,6 +75,10 @@ self_test() {
     t_case self-test
     rows > "$W/real"
     check "three files on record for $OLD, each with a full digest" [ "$(grep -cE '^[^ /]+ [0-9a-f]{64}$' "$W/real")" -eq 3 ]
+    OLD=0.2.0
+    check "three files on record for $OLD, each with a full digest" [ "$(rows | grep -cE '^[^ /]+ [0-9a-f]{64}$')" -eq 3 ]
+    check_not "the releases have different packages" sh -c "awk -F'\t' '!/^#/ && NF == 3 {print \$3}' '$RECORD' | sort | uniq -d | grep ."
+    OLD=0.1.0
     RECORD=$W/record
     good() {
         rm -rf "$W/d"; mkdir "$W/d"
@@ -92,7 +97,7 @@ self_test() {
 mode=${1:-}
 [ $# -eq 0 ] || shift
 case $mode in
-    fetch) [ $# -eq 1 ] || usage; fetch "$1"; exit 0 ;;
+    fetch) [ $# -eq 1 ] || usage; for OLD in $RELEASES; do fetch "$1/$OLD"; done; exit 0 ;;
     self-test) self_test; exit $? ;;
     run) ;;
     *) usage ;;
@@ -125,10 +130,12 @@ one() { # DIR: the one package of this format, versioned name
     # shellcheck disable=SC2086  # the pattern is meant to expand
     (cd "$1" && set -- $glob && [ $# -eq 1 ] && [ -f "$1" ] && readlink -f -- "$1")
 }
-check "the published packages have the recorded digests" verified "$PUB"
+for OLD in $RELEASES; do check "the published packages of $OLD have the recorded digests" verified "$PUB/$OLD"; done
 [ "$T_FAIL" -eq 0 ] || { t_summary; exit $?; } # an unknown package is not installed
-P0=$(one "$PUB") P1=$(one "$ART")
-if [ -z "$P0" ] || [ -z "$P1" ]; then t_precond "not exactly one package $glob in $PUB and in $ART"; t_summary; exit $?; fi
+P1=$(one "$ART")
+for OLD in $RELEASES; do
+    if [ -z "$(one "$PUB/$OLD")" ] || [ -z "$P1" ]; then t_precond "not exactly one package $glob in $PUB/$OLD and in $ART"; t_summary; exit $?; fi
+done
 check "the package of this build is the one in its SHA256SUMS" sh -c "cd '$ART' && grep -F '  ${P1##*/}' SHA256SUMS | sha256sum -c --quiet"
 ETC=$R/etc/imvscan CF=$R/etc/imvscan/imvscan.toml VAR=$R/var/lib/imvscan
 if [ -e "$R/usr/bin/imvscan" ] || [ -e "$R/etc/imvscan" ] || [ -e "$VAR" ]; then t_precond "imvscan is already present"; t_summary; exit $?; fi
@@ -181,11 +188,14 @@ mkdir "$W/tree"
 printf '<?php eval(gzinflate(base64_decode($_POST["x"]))); ?>\n' > "$W/tree/shell.php"
 printf 'plain text\n' > "$W/tree/clean.txt"
 
-for s in unedited edited; do
-    t_case "$s"
+upgrade() { # CASE: from $OLD, with a configuration file that is unedited or edited
+    s=$1 P0=$(one "$PUB/$OLD")
+    t_case "$OLD-$s"
     step "$FE installs the published $OLD" pm install "$P0"
     check "$OLD is on record" [ "$(installed)" = "$OLD" ]
-    check "$OLD installed imvscan.toml" [ -s "$CF" ]
+    # From 0.2.0 on no package has a file below /etc: the administrator copies the template.
+    if [ "$OLD" = 0.1.0 ]; then check "$OLD installed imvscan.toml" [ -s "$CF" ]
+    else check "$OLD has no imvscan.toml, only a template" sh -c "[ ! -e '$CF' ] && cp '$R/usr/share/imvscan/examples/imvscan.toml' '$CF'"; fi
     workers=2 origin=default
     if [ "$s" = edited ]; then printf '\n# edited by the administrator\n[scan]\nworkers = 3\n' >> "$CF"; workers=3 origin=$CF; fi
     scan_works "$OLD"
@@ -208,6 +218,10 @@ for s in unedited edited; do
     case $FE in apt) dpkg -P imvscan ;; dpkg) dpkg_root -P imvscan ;; esac > /dev/null 2>&1
     chmod -R u+w "$VAR" 2> /dev/null
     rm -rf "$ETC" "$VAR"
+}
+for OLD in $RELEASES; do
+    upgrade unedited
+    upgrade edited
 done
 
 t_case complete

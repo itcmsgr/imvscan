@@ -45,7 +45,8 @@ SECRET_RES = [re.compile(p) for p in [
     rb"gh[pousr]_[A-Za-z0-9]{36,}", rb"github_pat_[A-Za-z0-9_]{60,}",
     rb"xox[abprs]-[A-Za-z0-9-]{10,}", rb"sk-(proj-|ant-)?[A-Za-z0-9_-]{32,}",
     rb"AIza[0-9A-Za-z_-]{35}", rb"glpat-[A-Za-z0-9_-]{20,}",
-    rb"https?://[^/\s:@]+:[^/\s@]+@",
+    # A URL with a password is text: the control characters keep machine code of a program out.
+    rb"https?://[^/\s:@\x00-\x1f\x7f]+:[^/\s@\x00-\x1f\x7f]+@",
     rb"securiteinfo\.com/get/signatures/[0-9a-fA-F]{16,}",
     rb"(receipt|token|api[_-]?key|password|passwd|secret)\s*[=:]\s*.?[A-Za-z0-9+/_-]{16,}",
 ]]

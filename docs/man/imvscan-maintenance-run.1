@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-maintenance-run 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-maintenance\-run \- One run, for a timer or cron. It starts no scan and reads none of your files
+.SH SYNOPSIS
+\fBimvscan maintenance run\fR [\fB\-\-expect\-scan\-within\fR] [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+One run, for a timer or cron. It starts no scan and reads none of your files.
+.PP
+It settles the records of scans whose process is gone, names every new failure once on stderr, removes records and reports older than state.retention_days or beyond state.max_reports (at most once a day; the newest completed scan stays), and publishes the metrics. A scan that is running is not disturbed. The cause of a killed scan is not known here.
+.PP
+Exit 0: no new failure; 2: another maintenance run is active, nothing was done; 3: a new failure, a scan is expected but the scan history is switched off, or the state database is missing or needs a migration; 4: the state database cannot be used, or a step did not work.
+.SH OPTIONS
+.TP
+\fB\-\-expect\-scan\-within\fR \fI<HOURS>\fR
+Also name it when no scan has completed for so many hours. iMVScan does not know when your scans start
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "IMPLEMENTATION STATUS"
+implemented (v0.3.0)

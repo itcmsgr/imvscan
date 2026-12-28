@@ -175,6 +175,70 @@ fn non_root_portable_root_keeps_working() {
     assert_eq!(m.mode() & 0o777, 0o700);
 }
 
+/// ADR-019: the directories of an ordinary user, and nothing but the command line and the environment moves them.
+#[test]
+fn the_directories_of_a_user_follow_xdg_and_no_setting_moves_them() {
+    let t = Tmp::new("xdg");
+    let home = t.dir("home");
+    let ask = |args: &[&str], env: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_imvscan"));
+        let o = c.env_clear().env("HOME", &home).envs(env.iter().copied()).args(args).output().unwrap();
+        (o.status.code(), serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null))
+    };
+    let paths = |args: &[&str], env: &[(&str, &str)]| {
+        let (c, v) = ask(&[args, &["paths"]].concat(), env);
+        assert_eq!(c, Some(0), "{v}");
+        ["mode", "config_file", "db_dir", "locks", "share_feeds"].map(|k| v[k].as_str().unwrap().to_string())
+    };
+    let own = |rel: &str| home.join(rel).to_str().unwrap().to_string();
+    let share = "/usr/share/imvscan/feeds".to_string();
+    let user = |config: String, state: String, run: String| {
+        let sub = |d: String, rel: &str| format!("{d}/imvscan/{rel}");
+        ["user".to_string(), sub(config, "imvscan.toml"), sub(state, "db"), sub(run, "locks"), share.clone()]
+    };
+    let default = user(own(".config"), own(".local/state"), own(".local/state/imvscan/run"));
+    assert_eq!(paths(&["--user"], &[]), default);
+    let set = |a, b, c| [("XDG_CONFIG_HOME", a), ("XDG_STATE_HOME", b), ("XDG_RUNTIME_DIR", c)];
+    assert_eq!(paths(&["--user"], &set("/x/c", "/x/s", "/x/r")), user("/x/c".into(), "/x/s".into(), "/x/r".into()));
+    assert_eq!(paths(&["--user"], &set("c", "../s", "r")), default, "a relative value is no value");
+    let root = t.dir("root");
+    let portable = paths(&["--user", "--root", root.to_str().unwrap()], &set("/x/c", "/x/s", "/x/r"));
+    assert_eq!((portable[0].as_str(), portable[2].as_str()), ("portable", root.join("var/lib/imvscan/db").to_str().unwrap()));
+    fs::create_dir_all(home.join(".config/imvscan")).unwrap();
+    for setting in ["[paths]\ndb_dir = \"/x\"\n", "[state]\ndir = \"/x\"\n", "db_dir = \"/x\"\n"] {
+        fs::write(home.join(".config/imvscan/imvscan.toml"), setting).unwrap();
+        assert_eq!(ask(&["--user", "config", "validate"], &[]).0, Some(3), "{setting}");
+    }
+}
+
+/// Without an option and without a variable: root, and everyone on a server with an installation, uses its directories; another user has
+/// own ones. `make test` sets IMVSCAN_ROOT for the other tests, so this one takes it away. The tests of the packages scan as root.
+#[test]
+fn without_options_the_program_uses_the_installation_or_the_directories_of_its_user() {
+    let t = Tmp::new("plain");
+    let home = t.dir("home");
+    let ask = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_imvscan")).env_clear().env("HOME", &home).args(args).output().unwrap();
+        (
+            o.status.code(),
+            serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (_, v, e) = ask(&["paths"]);
+    if rustix::process::geteuid().is_root() || Path::new("/etc/imvscan").exists() {
+        assert_eq!((v["mode"].as_str(), v["db_dir"].as_str()), (Some("system"), Some("/var/lib/imvscan/db")), "{v} {e}");
+        eprintln!("NOT EXECUTED: the scan of a user without an installation (root, or /etc/imvscan is there)");
+        return;
+    }
+    assert_eq!((v["mode"].as_str(), v["db_dir"].as_str()), (Some("user"), home.join(".local/state/imvscan/db").to_str()), "{v} {e}");
+    fs::write(t.dir("rules").join("x.ndb"), "Test.Plain:0:*:706c61696e2d6d61726b6572\n").unwrap();
+    fs::write(t.dir("tree").join("a"), "plain-marker").unwrap();
+    let (c, v, e) = ask(&["scan", "--rules", t.p("rules").to_str().unwrap(), t.p("tree").to_str().unwrap()]);
+    assert_eq!((c, v["result"].as_str()), (Some(1), Some("DETECTED")), "{v} {e}");
+    assert!(home.join(".local/state/imvscan/run/imvscan/locks").is_dir(), "the scan of this user has its own lock: {e}");
+}
+
 #[test]
 fn symlinked_state_dir_is_refused_before_any_write() {
     let t = Tmp::new("symlink");
@@ -268,11 +332,12 @@ fn component_swapped_for_symlink_after_validation_is_not_followed() {
 /// Events of a walk of `root`: (kind, path, reason as JSON).
 fn walk_events(root: &Path, cross_mounts: bool) -> Vec<(&'static str, PathBuf, Value)> {
     let mut out = Vec::new();
-    walk(&[root.to_path_buf()], WalkOptions { cross_mounts }, |ev| {
+    walk(&[root.to_path_buf()], WalkOptions { cross_mounts, ..Default::default() }, |ev| {
         out.push(match ev {
             WalkEvent::File(c) => ("file", c.path, Value::Null),
             WalkEvent::Skipped { path, reason, .. } => ("skipped", path, serde_json::to_value(reason).unwrap()),
             WalkEvent::Error { path, reason } => ("error", path, serde_json::to_value(reason).unwrap()),
+            WalkEvent::Object(_) | WalkEvent::NotListed { .. } | WalkEvent::FuseEntered(_) => unreachable!("not asked for"),
         });
     });
     out

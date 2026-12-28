@@ -18,6 +18,7 @@
 # Assisted-by: Claude Code (Anthropic) — recorded checkout prerequisites in every container job
 # Assisted-by: Claude Code (Anthropic) — actions pinned to commit SHAs (W7)
 # Assisted-by: Claude Code (Anthropic) — zypper exit 106 in the checkout prerequisite step
+# Assisted-by: Claude Code (Anthropic) — artifacts checked against a digest from outside the artifact (W8)
 # =============================================================================
 """Check that no CI step can hide another one. Run as `python3 -I scripts/ci/check-workflow-steps.py
 [check|self-test] [WORKFLOW]` (default: every .github/workflows/*.yml; none found is an error).
@@ -34,7 +35,9 @@ Rules, per job:
       rendered from the checkout rows of packaging/prereqs.tsv;
   W6  every job that runs in a container starts with that step (minimal images lack tar);
   W7  every uses: entry names a full 40-hex commit SHA, never a tag or branch (a moved tag
-      cannot change what runs; the tag goes in a comment).
+      cannot change what runs; the tag goes in a comment);
+  W8  every artifact that a job downloads is checked in the next step against a digest that the job which
+      uploaded it put out as a job output, taken from artifacts.sh seal or reseal right before the upload.
 Exit: 0 pass, 1 rule violation, 2 the gate could not run (also a failure).
 """
 import copy
@@ -43,7 +46,7 @@ import sys
 
 COND = "${{ !cancelled() && steps.ready.outcome == 'success' }}"
 SETUP_PREFIXES = ("actions/checkout@", "actions/download-artifact@", "rustup show", "cargo install ",
-                  "packaging/tests/ci-setup.sh ", "# prereq:checkout")
+                  "packaging/tests/ci-setup.sh ", "packaging/artifacts.sh verify ", "# prereq:checkout")
 PREREQ_MARK = "# prereq:checkout"
 PREREQS = "packaging/prereqs.tsv"
 PREREQ_TEMPLATE = (
@@ -54,6 +57,7 @@ PREREQ_TEMPLATE = (
     "apt-get -y -q install --no-install-recommends {apt}\n"
     "else echo 'no supported package manager' >&2; exit 2; fi\n")
 _rendered = None
+NEEDED = re.compile(r"^\$\{\{ needs\.([a-z-]+)\.outputs\.([a-z-]+) \}\}$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
 
@@ -105,6 +109,32 @@ def violations(doc):
         for s in checks:
             if s.get("if") != COND:
                 out.append(f"{name}: W3 step can be masked by an earlier failure: {s.get('name') or s.get('run')}")
+    return out + handed_on(doc)
+
+
+def handed_on(doc):
+    """W8: every download of an artifact is followed by its check against the digest that the uploading job put out."""
+    out = []
+    for name, job in doc["jobs"].items():
+        steps, needs = job.get("steps") or [], job.get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        for i, s in enumerate(steps):
+            if not str(s.get("uses") or "").startswith("actions/download-artifact@"):
+                continue
+            want, path = s.get("with") or {}, (s.get("with") or {}).get("path")
+            check = steps[i + 1] if i + 1 < len(steps) else {}
+            m = NEEDED.match(str((check.get("env") or {}).get("DIGEST")))
+            if check.get("run") != f'packaging/artifacts.sh verify {path} "$DIGEST"' or not m or "if" in check or "continue-on-error" in check:
+                out.append(f"{name}: W8 download of {want.get('name')} without artifacts.sh verify as the next step")
+                continue
+            source = doc["jobs"].get(m.group(1)) or {}
+            before = source.get("steps") or []
+            up = [k for k, u in enumerate(before) if str(u.get("uses") or "").startswith("actions/upload-artifact@")
+                  and (u.get("with") or {}).get("name") == want.get("name")]
+            seal = before[up[0] - 1] if len(up) == 1 and up[0] else {}
+            if m.group(1) not in needs or not re.match(rf"packaging/artifacts\.sh (re)?seal {re.escape(str((before[up[0]]['with'] if up else {}).get('path')))} ", str(seal.get("run") or "")) \
+                    or (source.get("outputs") or {}).get(m.group(2)) != "${{ steps.%s.outputs.digest }}" % seal.get("id"):
+                out.append(f"{name}: W8 the digest for {want.get('name')} is not that of the list which {m.group(1)} wrote before its upload")
     return out
 
 
@@ -136,6 +166,23 @@ def self_test(path):
         m = copy.deepcopy(doc); s = m["jobs"][uj]["steps"][ui]; s["uses"] = s["uses"].split("@")[0] + "@v4"; cases.append(("W7 tag instead of SHA", m))
         m = copy.deepcopy(doc); s = m["jobs"][uj]["steps"][ui]; s["uses"] = s["uses"].split("@")[0] + "@main"; cases.append(("W7 branch instead of SHA", m))
         m = copy.deepcopy(doc); s = m["jobs"][uj]["steps"][ui]; s["uses"] = s["uses"][:-1]; cases.append(("W7 short SHA", m))
+    dj, di = next(((n, i) for n, j in doc["jobs"].items() for i, s in enumerate(j.get("steps") or []) if "download-artifact@" in str(s.get("uses"))), (None, None))
+    if dj is not None:
+        source = NEEDED.match(doc["jobs"][dj]["steps"][di + 1]["env"]["DIGEST"]).group(1)
+
+        def chain(label, change):
+            m = copy.deepcopy(doc)
+            change(m["jobs"][dj]["steps"], m["jobs"][source])
+            cases.append(("W8 " + label, m))
+        at = next(i for i, s in enumerate(doc["jobs"][source]["steps"]) if "upload-artifact@" in str(s.get("uses")))
+        chain("check removed", lambda s, j: s.pop(di + 1))
+        chain("check of another directory", lambda s, j: s[di + 1].update(run='packaging/artifacts.sh verify target/other "$DIGEST"'))
+        chain("check that may fail", lambda s, j: s[di + 1].update({"continue-on-error": True}))
+        chain("a step between download and check", lambda s, j: s.insert(di + 1, {"run": "rustup show"}))
+        chain("digest from the artifact itself", lambda s, j: s[di + 1].update(env={"DIGEST": "$(cat digest)"}))
+        chain("no output in the building job", lambda s, j: j.pop("outputs"))
+        chain("no list in the building job", lambda s, j: j["steps"].pop(at - 1))
+        chain("a step between list and upload", lambda s, j: j["steps"].insert(at, {"run": "make fmt", "if": COND}))
     bad = [n for n, d in cases if not violations(d)]
     if bad:
         print("self-test: FAIL, mutations not detected: " + ", ".join(bad))

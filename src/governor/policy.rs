@@ -83,8 +83,8 @@ pub struct ObjectLimits {
     /// end somewhat after it. Hit: PARTIAL `yara_timeout`.
     pub yara_timeout_s: u64,
     /// Per-object stall backstop on elapsed processing time (wall clock minus governor
-    /// wait), seconds; `None` = no backstop. Hit: PARTIAL `stalled_timeout`. Its producer
-    /// and initial value arrive with the engine hooks.
+    /// wait), seconds; `None` = no backstop. Hit: PARTIAL `stalled_timeout`. The engine
+    /// enforces it; the configuration sets none, because no measurement supports a value yet.
     pub stall_timeout_s: Option<u64>,
 }
 
@@ -138,10 +138,41 @@ impl Default for ObjectLimits {
     }
 }
 
+/// What follows when a YARA-X scan ended at its clock limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YaraLimit {
+    /// The scan used the time that the file may have: `yara_timeout`.
+    Spent,
+    /// The scan got too little of the CPU. Once more, with this clock limit.
+    Again(Duration),
+    /// Too little of the CPU again, or no time left for another try: `stalled_timeout`.
+    Stalled,
+}
+
 impl LimitPolicy {
+    /// YARA-X has a clock limit only, so on a busy server a harmless file can reach it without having used its time. `cpu` is
+    /// the CPU time of the scan that ended there, `left` the time until the deadline of the job. A file gets one more try. Its
+    /// clock limit grows with what the first try lacked, at most to ten times the limit, so a file that is made to be slow
+    /// gains little. Unknown CPU time counts as used.
+    pub fn after_yara_limit(&self, cpu: Option<Duration>, first: bool, left: Option<Duration>) -> YaraLimit {
+        let limit = self.yara_timeout();
+        // YARA-X counts in ticks of one second, and the first one can come early.
+        let used = (limit * 9 / 10).min(limit.saturating_sub(Duration::from_secs(1))).max(limit / 2);
+        let Some(cpu) = cpu.filter(|c| *c < used) else { return YaraLimit::Spent };
+        if !first {
+            return YaraLimit::Stalled;
+        }
+        let times = (2 * limit.as_millis() / cpu.as_millis().max(1)).clamp(2, 10);
+        let next = limit * u32::try_from(times).unwrap_or(10);
+        match left {
+            Some(left) if left < limit => YaraLimit::Stalled,
+            left => YaraLimit::Again(left.map_or(next, |l| l.min(next))),
+        }
+    }
+
     /// The policy that today's configuration expresses: body limit, YARA timeout and hole
     /// budget from `scan.*`; Standard profile; decoder limits at their defaults (no
-    /// decoder runs yet); no job-level limits.
+    /// decoder runs yet); the job deadline from `scan.max_duration_s` (0 = none).
     pub fn from_config(cfg: &crate::config::Config) -> Self {
         let s = &cfg.scan;
         LimitPolicy {
@@ -152,7 +183,7 @@ impl LimitPolicy {
                 hole: s.sparse_hole_base.bytes().map(|base| HoleLimit { base, factor: s.sparse_hole_factor }),
                 ..ObjectLimits::default()
             },
-            job: JobLimits { decoded_bytes: None, entries: None, max_duration_s: None },
+            job: JobLimits { decoded_bytes: None, entries: None, max_duration_s: (s.max_duration_s > 0).then_some(s.max_duration_s) },
         }
     }
 
@@ -226,6 +257,23 @@ mod tests {
     use crate::config::{ByteLimit, Config};
 
     #[test]
+    fn a_second_yara_scan_stays_within_the_time_that_is_left() {
+        let s = Duration::from_secs;
+        let p = |limit| {
+            let mut p = LimitPolicy::from_config(&Config::default());
+            p.object.yara_timeout_s = limit;
+            p
+        };
+        let first = |limit, cpu_ms, left| p(limit).after_yara_limit(Some(Duration::from_millis(cpu_ms)), true, left);
+        assert_eq!(first(30, 0, None), YaraLimit::Again(s(300)), "at most ten times the limit");
+        assert_eq!(first(30, 3000, Some(s(100))), YaraLimit::Again(s(100)));
+        assert_eq!(first(30, 3000, Some(s(29))), YaraLimit::Stalled);
+        assert_eq!((first(30, 26_900, None), first(30, 27_000, None)), (YaraLimit::Again(s(60)), YaraLimit::Spent));
+        // A limit of one second: the first tick can come at once.
+        assert_eq!((first(1, 400, None), first(1, 500, None)), (YaraLimit::Again(s(5)), YaraLimit::Spent));
+    }
+
+    #[test]
     fn canonical_form_is_stable() {
         let p = LimitPolicy::from_config(&Config::default());
         // Golden value: a change here changes recorded policies; bump LIMIT_POLICY_VERSION
@@ -270,6 +318,9 @@ mod tests {
         assert_eq!(p.yara_timeout(), Duration::from_secs(5));
         assert_eq!(p.hole_budget(), None);
         assert!(p.canonical().contains(";hole=none;"));
+        assert_eq!(p.job.max_duration_s, None, "0 is no limit, not a limit of zero");
+        cfg.scan.max_duration_s = 90;
+        assert_eq!(LimitPolicy::from_config(&cfg).job.max_duration_s, Some(90));
         cfg.scan.sparse_hole_base = ByteLimit::Bytes(10);
         cfg.scan.sparse_hole_factor = 2;
         assert_eq!(LimitPolicy::from_config(&cfg).hole_budget(), Some(HoleBudget { base: 10, factor: 2 }));

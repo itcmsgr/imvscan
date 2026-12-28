@@ -30,6 +30,7 @@
 # purge for RPM. Run it BEFORE removing the package. Interim helper until the product command `imvscan purge-data` exists.
 # shellcheck disable=SC2154  # IMV_* variables are generated in front of this file
 set -eu
+unset CDPATH
 LC_ALL=C
 export LC_ALL
 
@@ -88,7 +89,13 @@ if [ "$mode" = plan ]; then
         printf '  delete %s  (%s entries, %s KiB)\n' "$p" "$n" "$s"
     done
     echo "plan digest: $digest"
-    echo "to delete exactly this: imvscan-purge-data --apply --confirm $digest$([ "$config" -eq 1 ] && printf ' --config')${R:+ --root $R}"
+    # The line is made to be copied into a shell of root: a root with other than plain characters stands below it.
+    # The helper is in no directory of PATH, so the line names it with the path of this copy.
+    shown=$R self=$(cd -- "$(dirname -- "$0")" && pwd)/imvscan-purge-data
+    case $R in *[!A-Za-z0-9/._+,:@%=-]*) shown=ROOT ;; esac
+    case $self in *[!A-Za-z0-9/._+,:@%=-]*) self=./imvscan-purge-data ;; esac
+    echo "to delete exactly this: $self --apply --confirm $digest$([ "$config" -eq 1 ] && printf ' --config')${R:+ --root $shown}"
+    [ "$shown" = "$R" ] || printf 'ROOT: %s\n' "$(printf %s "$R" | tr '\001-\037\177' '?')"
     exit 0
 fi
 
@@ -101,7 +108,7 @@ fi
 for p in /proc/[0-9]*; do
     e=$(readlink "$p/exe" 2>/dev/null || true)
     case $e in
-        "$R$IMV_BIN" | "$R$IMV_BIN (deleted)")
+        "$R$IMV_BIN" | "$R$IMV_BIN (deleted)" | "$R$IMV_BIN_UPDATE" | "$R$IMV_BIN_UPDATE (deleted)")
             echo "imvscan-purge-data: refused: imvscan is running (pid ${p#/proc/}); nothing was deleted" >&2
             exit 3 ;;
     esac

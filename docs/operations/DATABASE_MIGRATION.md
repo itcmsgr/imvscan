@@ -2,10 +2,7 @@
 <!-- SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr> -->
 # iMVScan: State Database Upgrades, Backups and Recovery
 
-**Document:** IMVSCAN-OPS-DBM-001 | **Revision:** 1.0 (draft, P3) | **Date:** 2026-12-20
-**Status:** Draft for owner review. **Related:** ADR-059 (revised: automatic migration), ADR-058
-(exit codes), ADR-063 (upgrade and rollback), [exit codes](../reference/exit-codes.md),
-[monitoring](MONITORING.md).
+See also: [exit codes](https://github.com/itcmsgr/imvscan/blob/main/docs/reference/exit-codes.md), [monitoring](MONITORING.md).
 
 The state database (`<state dir>/state.sqlite`, for example `/var/lib/imvscan/db/state.sqlite`)
 has a schema version (`imvscan db info`: `schema_version`). A newer iMVScan release may use a
@@ -101,8 +98,13 @@ even when the package manager reported success.
 | Exit | Meaning | Database |
 |---|---|---|
 | 0 | migrated (JSON `migrated: true`, `from`, `to`, `backup`), or nothing to do (`migrated: false`, `reason`: `already current` or `no state database`) | migrated, or untouched |
-| 3 | refused: newer schema than this binary, damaged or foreign file, or a scan job still running after `--lock-timeout` | unchanged |
+| 3 | refused: newer schema than this binary, damaged or foreign file, a database on a network file system, or a scan job still running after `--lock-timeout` | unchanged |
 | 4 | the migration failed and was rolled back (free space, backup, step or validation failure); stderr names the kept backup; the status file records `MIGRATION_FAILED` | unchanged (old schema) |
+
+`imvscan db migrate --plan` shows beforehand, as JSON, what a migration would do now: the steps, the rows of each table, the free and
+the needed space, the name of the backup, and in `blocked_by` what stands in its way (running scans, too little space, missing
+write permission, a newer database). It writes, creates and locks nothing. Exit 0: ready, or nothing to do; 3: blocked. The
+migration checks everything again itself.
 
 The JSON result is on stdout. Messages are on stderr, prefixed `imvscan:`, or
 `imvscan: OPERATIONAL FAILURE:` for exit 4.
@@ -111,15 +113,17 @@ The JSON result is on stdout. Messages are on stderr, prefixed `imvscan:`, or
 
 An older binary refuses a newer schema. It cannot know about backups made by newer releases, so
 **restoring the database alone does not bring back the older binary**, and downgrading the
-package alone leaves a database it refuses. A rollback needs both:
+package first is not possible: the older package refuses the newer database and nothing changes. A rollback
+needs both, in this order. The test `packaging/tests/lifecycle.sh` takes the bold step names and the
+commands from this list and runs them in the order written here.
 
-1. Stop scans: disable the timer and wait for any running `imvscan scan`.
-2. Find the backup that matches the **older** release's schema. It is the `backup` path in
+1. **Stop scans.** Stop the scans that you scheduled yourself, for example in cron, and the timers (`systemctl disable --now imvscan-update.timer imvscan-maintenance.timer`),
+   and wait for any running `imvscan`.
+2. **Find the backup.** Find the backup that matches the **older** release's schema. It is the `backup` path in
    `state.sqlite.migration.json` (the migration from that schema), or the newest
    `state.sqlite.v<OLD>-*Z.bak` in the state directory. A binary that refuses a newer schema
-   names the newest matching backup it finds.
-3. Downgrade the package to the older release.
-4. Restore the backup:
+   names the newest matching backup it finds, and so does a package that refuses it.
+3. **Restore the backup.** Run no command of the newer version that writes from here on, because it would migrate again:
 
    ```
    cd /var/lib/imvscan/db
@@ -128,7 +132,9 @@ package alone leaves a database it refuses. A rollback needs both:
    cp --preserve=mode,ownership state.sqlite.v<OLD>-<TS>Z.bak state.sqlite
    ```
 
-5. Verify with `imvscan db info` (`schema_version` = the older schema) and `imvscan db check`,
+4. **Install the older package.** Use the package manager, for example `dnf downgrade ./imvscan-<OLD VERSION>.x86_64.rpm`
+   or `apt-get install --allow-downgrades ./imvscan_<OLD VERSION>_amd64.deb`. 0.2.0 and older have no update timer.
+5. **Verify** with `imvscan db info` (`schema_version` = the older schema) and `imvscan db check`,
    then re-enable scans.
 
 Scans recorded after the migration are not in the backup. Their reports remain in the reports

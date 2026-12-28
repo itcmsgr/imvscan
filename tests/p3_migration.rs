@@ -57,7 +57,12 @@ impl Root {
     }
     fn raw(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_imvscan"));
-        c.env("IMVSCAN_TEST", "1").env_remove("IMVSCAN_FAULT").arg("--root").arg(&self.0).args(args);
+        c.env("IMVSCAN_TEST", "1")
+            .env("IMVSCAN_TEST_CLOCK_AHEAD", "3600")
+            .env_remove("IMVSCAN_FAULT")
+            .arg("--root")
+            .arg(&self.0)
+            .args(args);
         for (k, v) in env {
             c.env(k, v);
         }
@@ -107,6 +112,19 @@ impl Root {
             .collect();
         v.sort();
         v
+    }
+    /// The same installation as a build with schema `v` (4 or 5) left it.
+    fn fixture_of(&self, v: i64) {
+        self.v3_fixture();
+        let db = self.db();
+        for m in &imvscan::state::MIGRATIONS[3..v as usize] {
+            db.execute_batch(m).unwrap();
+        }
+        db.execute("UPDATE scans SET policy = 'p', incomplete_by_reason = '{\"size_limit\":1}'", []).unwrap();
+        if v == 5 {
+            db.execute("UPDATE scans SET files_suspicious = 2", []).unwrap();
+        }
+        db.pragma_update(None, "user_version", v).unwrap();
     }
     fn status_file(&self) -> Option<Value> {
         fs::read(self.db_dir().join("state.sqlite.migration.json")).ok().map(|b| serde_json::from_slice(&b).unwrap())
@@ -235,6 +253,9 @@ fn read_only_commands_never_migrate_and_report_migration_pending() {
     let (c, v, e) = r.json(&["status", "--json"], &[]);
     assert_eq!(c, 0, "{e}");
     assert_eq!(v["migration"]["state"], "MIGRATION_PENDING");
+    assert_eq!(v["not_known"][0]["what"], "scan_history", "{v}");
+    let t = r.raw(&["status"], &[]).1;
+    assert!(t.contains("Not checked: the scan history cannot be read") && !t.contains("No previous scan"), "{t}");
     let (c, o, e) = r.raw(&["metrics", "show"], &[]);
     assert_eq!(c, 0, "{e}");
     assert_eq!(prom_value(&o, "imvscan_state_migration_pending"), Some(1.0), "{o}");
@@ -372,6 +393,70 @@ fn not_enough_free_space_refuses_before_any_backup() {
     assert_eq!((st["state"].as_str(), st["backup"].as_str()), (Some("MIGRATION_FAILED"), None));
 }
 
+/// The plan says what the migration then does, and why it cannot start; it writes nothing, not even a lock file.
+#[test]
+fn a_plan_shows_the_steps_and_what_blocks_them_and_writes_nothing() {
+    let r = Root::new("plan");
+    let plan = |env: &[(&str, &str)]| {
+        let (c, v, e) = r.json(&["db", "migrate", "--plan"], env);
+        assert_eq!(c, if v["ready"] == true { 0 } else { 3 }, "{v} {e}");
+        v
+    };
+    let v = plan(&[]);
+    assert_eq!((&v["needed"], &v["current_schema"], &v["ready"]), (&Value::Bool(false), &Value::Null, &Value::Bool(true)));
+    assert!(!r.db_path().exists(), "nothing created");
+    r.v3_fixture();
+    let before = r.listing();
+    let v = plan(&[]);
+    assert_eq!((&v["needed"], &v["ready"], v["current_schema"].as_i64()), (&Value::Bool(true), &Value::Bool(true), Some(3)), "{v}");
+    let steps = v["steps"].as_array().unwrap();
+    assert_eq!((steps.len() as i64, steps[0]["from"].as_i64()), (DB_SCHEMA_VERSION - 3, Some(3)));
+    assert_eq!(steps.last().unwrap()["to"].as_i64(), Some(DB_SCHEMA_VERSION));
+    assert_eq!((v["rows"]["scans"].as_i64(), v["preconditions"]["exclusive_lock_obtainable"].as_bool()), (Some(1), Some(true)), "{v}");
+    let blocked = |v: &Value, what: &str| {
+        let b = v["blocked_by"].as_array().unwrap();
+        assert!(v["ready"] == false && b.len() == 1 && b[0].as_str().unwrap().contains(what), "{what}: {v}");
+    };
+    if cfg!(debug_assertions) {
+        blocked(&plan(&[("IMVSCAN_FAULT", "error:state_migrate_free_space")]), "not enough free space");
+    }
+    assert_eq!(r.listing(), before, "no lock, backup or status file");
+    let (c, _, _) = r.raw(&["db", "migrate", "--plan", "--if-needed"], &[]);
+    assert_eq!(c, 3, "a plan and an order exclude each other");
+    // The lock of a scan, seen without touching it.
+    let lock = fs::File::create(r.db_dir().join("state.sqlite.lock")).unwrap();
+    assert_eq!(plan(&[])["ready"], true, "a lock file that nobody holds");
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockShared).unwrap();
+    blocked(&plan(&[]), "in use");
+    drop(lock);
+    let me = std::process::id();
+    let start = imvscan::platform::process_stat(me).unwrap().unwrap().start_ticks as i64;
+    let row = |id: &str, start: i64| {
+        r.db()
+            .execute(
+                "INSERT INTO scans(id, started_at, started_unix, status, pid, boot_id, proc_start, mode, roots) \
+                 VALUES (?4, '2026-12-02T00:00:00.000Z', 1796169600, 'running', ?1, ?2, ?3, 'portable', '[]')",
+                rusqlite::params![me, imvscan::state::boot_id(), start, id],
+            )
+            .unwrap();
+    };
+    row("SCAN-GONE", start + 1);
+    let v = plan(&[]);
+    assert_eq!((&v["ready"], v["preconditions"]["interrupted_scans"].as_i64()), (&Value::Bool(true), Some(1)), "{v}");
+    row("SCAN-RUNNING", start);
+    let v = plan(&[]);
+    blocked(&v, "SCAN-RUNNING");
+    assert_eq!(v["preconditions"]["active_jobs"], serde_json::json!(["SCAN-RUNNING"]));
+    r.db().execute("DELETE FROM scans WHERE id = 'SCAN-RUNNING'", []).unwrap();
+    // What was planned is what happens.
+    let (c, m, e) = r.json(&["db", "migrate"], &[]);
+    assert_eq!((c, &m["from"], &m["to"]), (0, &v["current_schema"], &v["target_schema"]), "{e}");
+    let v = plan(&[]);
+    assert_eq!((&v["needed"], &v["steps"], &v["preconditions"]), (&Value::Bool(false), &serde_json::json!([]), &Value::Null), "{v}");
+    r.db().pragma_update(None, "user_version", DB_SCHEMA_VERSION + 1).unwrap();
+    blocked(&plan(&[]), "is newer than this build supports");
+}
+
 #[test]
 fn if_needed_is_a_no_op_without_a_database_or_on_a_current_one() {
     let r = Root::new("noop");
@@ -429,7 +514,7 @@ fn a_newer_schema_is_refused_unchanged_and_the_recorded_backup_restores_service(
     let (c, e) = r.scan(&[]);
     assert_eq!(c, 3, "{e}");
     assert!(e.contains("newer than this build supports") && e.contains(backup.to_str().unwrap()), "{e}");
-    assert!(e.contains("downgrade the package AND restore"), "{e}");
+    assert!(e.contains("first restore the matching backup") && e.contains("then install the package"), "{e}");
     let (c, _, e) = r.raw(&["db", "migrate", "--if-needed"], &[]);
     assert_eq!(c, 3, "never downgraded: {e}");
     assert_eq!(main_files(r.listing()), newer, "nothing changed");
@@ -446,4 +531,26 @@ fn a_newer_schema_is_refused_unchanged_and_the_recorded_backup_restores_service(
     assert_eq!(c, 0, "{e}");
     let scans_after: i64 = r.db().query_row("SELECT COUNT(*) FROM scans", [], |x| x.get(0)).unwrap();
     assert_eq!(scans_after, scans_before + 1, "history from the backup kept");
+}
+
+/// Every step on the way to the current schema starts from what the builds before it left: nothing that was
+/// recorded is lost, and what was not recorded stays unknown.
+#[test]
+fn a_database_of_schema_4_and_of_schema_5_reaches_the_current_one() {
+    for (from, suspicious) in [(4, None), (5, Some(2))] {
+        let r = Root::new(&format!("from-v{from}"));
+        r.fixture_of(from);
+        let (c, _, e) = r.raw(&["db", "migrate"], &[]);
+        assert_eq!((c, r.version()), (0, DB_SCHEMA_VERSION), "{from}: {e}");
+        let row: (Option<i64>, Option<i64>, i64, String) = r
+            .db()
+            .query_row("SELECT files_suspicious, files_test, files_scanned, policy FROM scans WHERE id = 'SCAN-V3-1'", [], |x| {
+                Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(row, (suspicious, None, 9, "p".to_string()), "from {from}");
+        let backups = r.backups();
+        assert_eq!(backups.len(), 1, "one backup: {backups:?}");
+        assert!(backups[0].file_name().unwrap().to_str().unwrap().starts_with(&format!("state.sqlite.v{from}-")), "{backups:?}");
+    }
 }

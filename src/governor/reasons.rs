@@ -148,7 +148,8 @@ pub enum Domain {
 #[non_exhaustive]
 pub enum Control {
     Workers,
-    ReadRate,
+    /// Percent of the time.
+    ReadShare,
     InflightReads,
     MetadataRate,
     SqliteBatch,

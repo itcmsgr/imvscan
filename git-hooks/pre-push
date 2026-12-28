@@ -37,5 +37,7 @@ while read -r _ sha remote_ref remote_sha; do
         done
         [ -n "$base" ] || refuse "no base commit found for $remote_ref"
     fi
+    # A tag or a new branch on the newest commit of the base brings no new commit: that commit itself is checked then.
+    [ "$base" != "$commit" ] || base=$commit^
     sh "$T/attribution.sh" --require-signoff "$base..$commit" || refuse "attribution or sign-off incomplete in $base..$commit"
 done

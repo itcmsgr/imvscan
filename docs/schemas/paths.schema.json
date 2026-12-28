@@ -15,6 +15,12 @@
     "share_signatures": {
       "type": "string"
     },
+    "baseline_set": {
+      "type": "string"
+    },
+    "share_rules": {
+      "type": "string"
+    },
     "etc_feeds": {
       "type": "string"
     },
@@ -28,6 +34,9 @@
       "type": "string"
     },
     "signatures": {
+      "type": "string"
+    },
+    "rule_sets": {
       "type": "string"
     },
     "locks": {
@@ -50,24 +59,31 @@
     },
     "metrics": {
       "type": "string"
+    },
+    "baselines": {
+      "type": "string"
     }
   },
   "required": [
     "mode",
     "share_feeds",
     "share_signatures",
+    "baseline_set",
+    "share_rules",
     "etc_feeds",
     "secrets",
     "rules_d",
     "feeds_state",
     "signatures",
+    "rule_sets",
     "locks",
     "defaults_file",
     "config_file",
     "conf_d",
     "db_dir",
     "reports",
-    "metrics"
+    "metrics",
+    "baselines"
   ],
   "additionalProperties": false,
   "$defs": {

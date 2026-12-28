@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH imvscan-baseline 1  "imvscan 0.3.0" "iMVScan Manual"
+.SH NAME
+imvscan\-baseline \- Local integrity baselines: what a directory was like at one time, to see later what changed
+.SH SYNOPSIS
+\fBimvscan baseline\fR [\fB\-\-root\fR] [\fB\-\-user\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Local integrity baselines: what a directory was like at one time, to see later what changed.
+.PP
+A baseline is made only by `create` and compared only with `imvscan scan \-\-baseline NAME`. It is never made, replaced or trusted automatically, and no scanned file is changed.
+.SH OPTIONS
+.TP
+\fB\-\-root\fR \fI<DIR>\fR
+Portable mode: resolve every application path below this directory (also IMVSCAN_ROOT)
+.TP
+\fB\-\-user\fR
+User mode: XDG directories
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH SUBCOMMANDS
+.TP
+imvscan\-baseline\-create(1)
+Scan a directory and record its files, directories and links as a new baseline
+.TP
+imvscan\-baseline\-list(1)
+List the baselines. Seals are not checked here
+.TP
+imvscan\-baseline\-show(1)
+Show one baseline and check its seal (exit 3: it does not match or there is no such baseline)
+.TP
+imvscan\-baseline\-delete(1)
+Delete one baseline, also a damaged one. Nothing else is deleted

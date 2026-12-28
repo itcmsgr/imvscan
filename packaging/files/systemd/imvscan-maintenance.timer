@@ -1,0 +1,20 @@
+# =============================================================================
+# iMVScan — Intelligent Malware & Virus Scanner
+# =============================================================================
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Antonios Voulvoulis / ITCMS <contact@itcms.gr>
+#
+# Hourly maintenance between scans. Not enabled by the package:
+#   systemctl enable --now imvscan-maintenance.timer
+# =============================================================================
+[Unit]
+Description=Hourly maintenance of iMVScan
+Documentation=man:imvscan-maintenance(1)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
