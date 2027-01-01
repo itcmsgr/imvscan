@@ -34,7 +34,7 @@ jobs:
     name: ci/quality
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show   # installs the toolchain pinned in rust-toolchain.toml
       # Setup marker: every check below runs whenever setup succeeded, even if an earlier
       # check failed, so one failure never hides another (the job still fails).
@@ -68,7 +68,7 @@ jobs:
     name: ci/tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
       # Debug build: unit, grammar fixtures, malformed input, deterministic compiler,
       # immutable-generation lifecycle and fault-injection tests.
@@ -99,7 +99,7 @@ jobs:
     name: ci/security-policy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - run: rustup show
